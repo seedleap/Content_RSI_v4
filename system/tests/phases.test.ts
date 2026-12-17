@@ -38,8 +38,7 @@ function fixture(t:TestContext) {
   const root=realpathSync(mkdtempSync(join(tmpdir(),'Content_RSI_v4-phases-')))
   const bin=join(root,'bin'), home=join(root,'home'), games=join(root,'games'), temp=join(root,'tmp')
   for(const path of [bin,home,games,temp])mkdirSync(path)
-  const log=join(root,'calls.jsonl'), plan=join(root,'plan.json'), shell=join(root,'headless-shell')
-  writeFileSync(shell,'#!/bin/sh\n',{mode:0o700})
+  const log=join(root,'calls.jsonl'), plan=join(root,'plan.json')
   writeFileSync(join(bin,'codex'),`#!${process.execPath}
 const fs=require('node:fs'),path=require('node:path')
 const log=${JSON.stringify(log)},planFile=${JSON.stringify(plan)}
@@ -68,14 +67,14 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:3,output_t
 `,{mode:0o700})
   const original=process.env
   process.env={PATH:bin,HOME:home,CODEX_HOME:home,TMPDIR:temp,LANG:'zh_CN.UTF-8',
-    CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_HEADLESS_SHELL:shell,...secrets}
+    CONTENT_RSI_V4_GAMES_DIR:games,...secrets}
   t.after(()=>{
     process.env=original
     rmSync(root,{recursive:true,force:true})
   })
   const calls=()=>existsSync(log)?readFileSync(log,'utf8').trim().split('\n').map(s=>JSON.parse(s) as Call):[]
   const queue=(steps:Step[])=>writeFileSync(plan,JSON.stringify(steps))
-  return {root,home,games,temp,shell,calls,queue}
+  return {root,home,games,temp,calls,queue}
 }
 const option=(call:Call,key:string)=>{
   const value=call.args.find(a=>a.startsWith(key+'='))
@@ -85,8 +84,10 @@ const option=(call:Call,key:string)=>{
 const instructions=(call:Call)=>JSON.parse(option(call,'developer_instructions')) as string
 const inside=(path:string,root:string)=>path===root || path.startsWith(root+sep)
 
-// Every round gets the same locked-down CLI: no project docs, memories, Loopit
-// MCP or release credentials, and only the whitelisted environment.
+// Every round gets the same clean CLI: no project docs, memories, Loopit MCP or
+// release credentials, and only the whitelisted environment. Writers run without
+// a sandbox or play instructions; the original sentence bounds what they read.
+const boundary='请不要查看当前工作目录以外的文件。'
 function common(call:Call,home:string,hidden:string[]) {
   assert.equal(call.args[call.args.indexOf('-C')+1],'.')
   assert.ok(!call.args.includes(call.cwd))
@@ -95,7 +96,10 @@ function common(call:Call,home:string,hidden:string[]) {
   for(const flag of ['mcp_servers.loopit.enabled=false','project_doc_max_bytes=0','model_reasoning_effort="high"'])
     assert.ok(call.args.includes(flag),flag)
   assert.equal(call.args[call.args.indexOf('--disable')+1],'memories')
-  assert.equal(call.args[call.args.indexOf('--sandbox')+1],'workspace-write')
+  assert.equal(call.args[call.args.indexOf('--sandbox')+1],'danger-full-access')
+  assert.ok(!call.args.some(arg=>arg.startsWith('sandbox_workspace_write.')))
+  assert.ok(instructions(call).endsWith(boundary))
+  for(const key of ['PLAYWRIGHT_HEADLESS_SHELL','npm_config_cache','npm_config_store_dir'])assert.ok(!(key in call.env),key)
   assert.equal(call.env.CODEX_HOME,home)
   for(const key of Object.keys(secrets))assert.ok(!(key in call.env),key+' 不应传给制作会话')
   assert.ok(!Object.keys(call.env).some(key=>/^CONTENT_RSI|^LOOPIT/i.test(key)))
@@ -114,25 +118,14 @@ test('round one sees only the review, round two only the prototype and foundatio
     {write:{'loopit/NOTES.md':'repaired'},read:['loopit/NOTES.md']},
   ])
   let checks=0
-  const probed:string[]=[]
   const ready=await runTurns(dir,g,signal,()=>{},invoke,async()=>{
     if(++checks===1)throw new Error('needs fix: 缺少游戏专属的双端同步测试')
     return verified
-  },async(_source,_digest,_signal,draft)=>{probed.push(draft)})
+  })
   const [first,second,repair]=f.calls()
   assert.equal(f.calls().length,3)
   const hidden=[g.gameId,g.run.runId,title,f.games,secrets.CONTENT_RSI_V4_STAGING_HOME,secrets.CONTENT_RSI_V4_PROD_HOME]
   for(const call of [first,second,repair])common(call,f.home,hidden)
-  // Every writer can play its own build inside the sandbox. Package caches stay
-  // in excluded folders of its workspace, so they are never sealed or digested.
-  for(const call of [first,second,repair]){
-    assert.equal(call.env.PLAYWRIGHT_HEADLESS_SHELL,f.shell)
-    assert.equal(call.env.npm_config_cache,join(call.cwd,'.npm'))
-    assert.equal(call.env.npm_config_store_dir,join(call.cwd,'.pnpm-store'))
-    assert.match(instructions(call),/PLAYWRIGHT_HEADLESS_SHELL.*--single-process/)
-  }
-  // The seal's offline install reads the caches the session filled in its draft.
-  assert.deepEqual(probed,[first.cwd])
 
   // Round one: a fresh session in an empty folder outside the repository and
   // the game library. It has the review link and nothing about the foundation.
@@ -187,7 +180,7 @@ test('the same review made twice opens a new session that cannot see the earlier
     const g=create(f.games,review,actor,{id})
     const dir=gamePath(f.games,id)
     f.queue([{thread,write:{'index.html':body}},{read:['index.html']}])
-    await runTurns(dir,g,signal,()=>{},invoke,async()=>verified,async()=>{})
+    await runTurns(dir,g,signal,()=>{},invoke,async()=>verified)
     return dir
   }
   const one=await make('game_1217_0001',A,html('一'))
@@ -220,7 +213,38 @@ test('round one cannot hand in foundation files, so nothing is sealed or integra
   const g=create(f.games,review,actor,{id:'game_1217_0001'})
   const dir=gamePath(f.games,g.gameId)
   f.queue([{thread:A,write:{'index.html':html('甲'),'loopit/INTEGRATION.md':'early'}}])
-  await assert.rejects(runTurns(dir,g,signal,()=>{},invoke,async()=>verified,async()=>{}),/预留的 loopit/)
+  await assert.rejects(runTurns(dir,g,signal,()=>{},invoke,async()=>verified),/预留的 loopit/)
+  assert.equal(f.calls().length,1)
+  assert.equal(readGame(dir).status,'blocked')
+  assert.ok(!existsSync(join(dir,'prototype')))
+  assert.ok(!existsSync(join(dir,'work')))
+})
+
+// No browser, entry file or launch check stands between round one and the seal.
+// Whatever the session left is sealed as is and handed to the same session.
+test('round one is sealed as handed in, without an index.html or a browser check',posix,async t=>{
+  const f=fixture(t)
+  const g=create(f.games,review,actor,{id:'game_1217_0001'})
+  const dir=gamePath(f.games,g.gameId)
+  const files={'game/main.js':'export const play=()=>"tap"','game/notes.md':'自由试玩记录'}
+  f.queue([{thread:A,write:files},{read:Object.keys(files)}])
+  const ready=await runTurns(dir,g,signal,()=>{},invoke,async()=>verified)
+  const [first,second]=f.calls()
+  assert.equal(f.calls().length,2)
+  assert.deepEqual(second.files,files)
+  assert.equal(ready.status,'ready')
+  assert.ok(!existsSync(join(dir,'prototype','index.html')))
+  for(const [file,body] of Object.entries(files))assert.equal(readFileSync(join(dir,'prototype',file),'utf8'),body)
+  assert.equal(digestSource(join(dir,'prototype')),ready.prototype?.digest)
+  assert.ok(!existsSync(dirname(first.cwd)))
+})
+
+test('a round one that leaves no source file is not sealed or integrated',posix,async t=>{
+  const f=fixture(t)
+  const g=create(f.games,review,actor,{id:'game_1217_0001'})
+  const dir=gamePath(f.games,g.gameId)
+  f.queue([{thread:A,write:{'node_modules/x/index.js':'cache only'}}])
+  await assert.rejects(runTurns(dir,g,signal,()=>{},invoke,async()=>verified),/没有可封存的源文件/)
   assert.equal(f.calls().length,1)
   assert.equal(readGame(dir).status,'blocked')
   assert.ok(!existsSync(join(dir,'prototype')))
