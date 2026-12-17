@@ -1,0 +1,118 @@
+import { execFile } from 'node:child_process'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
+import { promisify } from 'node:util'
+import { CommandFailure } from './diagnostics.ts'
+
+export type Target = 'staging' | 'prod'
+export type Json = Record<string, any>
+export function check(ok: unknown, reason: string): asserts ok {
+  if (!ok) throw new Error(reason)
+}
+export function parse(text: string): Json {
+  try {
+    // Node 22 的 source 保留 JSON 数字原文，不能先转成双精度再转回字符串。
+    return JSON.parse(text, (_k, value, ctx?: {source:string}) => {
+      if (typeof value !== 'number') return value
+      if (ctx?.source) return ctx.source
+      check(Number.isSafeInteger(value), '编号超出安全范围')
+      return String(value)
+    })
+  } catch { throw new Error('JSON 无效或编号精度不足') }
+}
+export function id(value: unknown, label: string): string {
+  check(typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value), label + ' 无效或缺失')
+  return value
+}
+export function regular(file:string, label:string, max = Infinity) {
+  const st=lstatSync(file, {throwIfNoEntry:false})
+  check(st?.isFile() && st.size > 0 && st.size <= max, label + ' 缺失、为空、超限或不是普通文件')
+}
+export function project(source:string) {
+  const path = join(source,'.loopit/local/project.json')
+  regular(path,'本地项目绑定', 65536)
+  const data=parse(readFileSync(path,'utf8'))
+  return {
+    projectId:id(data.project_id,'项目编号'),
+    taskId:data.base_task_id == null ? undefined : id(data.base_task_id,'提交任务编号')
+  }
+}
+export function inspectSource(source:string) {
+  check(!existsSync(join(source,'.loopit/local')), '隔离工作区不应带有原项目绑定')
+  for (const path of ['package.json','pnpm-lock.yaml','server/package.json','server/pnpm-lock.yaml','public/colyseus.json']) {
+    regular(join(source,path),path)
+  }
+  const file = join(source,'README.md')
+  regular(file,'根目录 README.md（上限 64 KiB）',65536)
+  const readme = new TextDecoder('utf-8',{fatal:true}).decode(readFileSync(file))
+  check(!/^(?:ok(?:ay)?|done|完成|好[的]?|继续[吧]?|continue|yes|no)?$/i.test(readme.replace(/[\s#。.!！?？]/g,'')), 'README.md 需说明玩法和操作')
+}
+
+// 仅传入必要环境。Loopit 自行读取显式账号，构建过程不传递 Loopit 授权。
+const exec=promisify(execFile)
+export function commands(home:string, temp:string, signal?:AbortSignal, binary=process.env.CONTENT_RSI_V4_LOOPIT_BIN) {
+  if(binary!==undefined) check(isAbsolute(binary),'CONTENT_RSI_V4_LOOPIT_BIN 必须是可执行文件的绝对路径')
+  const env={PATH:process.env.PATH, LANG:process.env.LANG, HOME:temp, CI:'true', TMPDIR:process.env.TMPDIR}
+  async function run(cwd:string, tool:'pnpm'|'loopit', args:string[]) {
+    const start=performance.now()
+    const deadline=AbortSignal.timeout(args[0]==='deploy-colyseus'?1_500_000:1_200_000)
+    const stop=signal?AbortSignal.any([signal,deadline]):deadline
+    let result
+    try {
+      stop.throwIfAborted()
+      result=await exec(tool==='loopit' && binary ? binary : tool,args,{
+        cwd, signal:stop, env:tool==='loopit' ? {...env,LOOPIT_HOME:home,LOOPIT_NO_BROWSER:'1',LOOPIT_SKIP_DENO_CHECK:'1'} : env,
+        encoding:'utf8', maxBuffer:8*1024*1024, killSignal:'SIGKILL'
+      })
+    } catch (e) {
+      const stopped=!stop.aborted ? undefined : deadline.aborted&&stop.reason===deadline.reason ? 'timeout' : 'interrupted'
+      throw new CommandFailure(tool,args[0],performance.now()-start,e,stopped)
+    }
+    // 部分版本的工具将错误放在 JSON 中，进程仍正常退出。
+    if(tool==='loopit' && (args[0]==='publish'||args[0]==='deploy-colyseus')){
+      let response
+      try { response=parse(result.stdout) } catch { response=null }
+      if(!response||typeof response!=='object'||Array.isArray(response))
+        throw new CommandFailure(tool,args[0],performance.now()-start,{code:0,...result},'invalidResponse')
+      if(response.error||response.isError||response.status==='failed')
+        throw new CommandFailure(tool,args[0],performance.now()-start,{code:0,...result})
+    }
+    return result.stdout
+  }
+  return {
+    async build(cwd:string) {
+      for(const folder of [cwd,join(cwd,'server')]) {
+        await run(folder,'pnpm',['install','--prefer-offline','--frozen-lockfile','--prod=false'])
+      }
+      await run(cwd,'pnpm',['run','build'])
+      regular(join(cwd,'dist/index.html'),'构建输出 dist/index.html')
+    },
+    call:(cwd:string, name:string,...args:string[]) => run(cwd,'loopit',[name,'--workspace',cwd,...args])
+  }
+}
+
+export type BuildSource = 'publication' | 'upload' | 'taskId'
+export function verifyReceipt(raw:string, expected:{projectId?:string, taskId?:string, build?:string, buildSource?:BuildSource}) {
+  const json=parse(raw)
+  const results = Array.isArray(json) ? json : json?.results ?? json?.games
+  check(Array.isArray(results) && results.length===1,'需要且仅接受一份发布回执')
+  const r=results[0], pub=r?.publication
+  check(pub && !r.error && (r.status==='live'||r.status==='in_review') && pub.state===r.status,'尚未证实公开发布或送审')
+  check(pub.visibility==null||pub.visibility==='public','平台回执不是公开发布')
+  check((r.projectId ?? r.project_id ?? pub.project_id ?? pub.projectId)===expected.projectId,'发布项目不符')
+  for (const actual of [r.projectId,r.project_id,pub.project_id,pub.projectId]) {
+    if(actual!=null) check(actual===expected.projectId,'发布项目不符')
+  }
+  const task=pub.task_id ?? pub.taskId ?? r.taskId ?? r.task_id
+  const reported=pub.build_id ?? pub.buildId ?? r.build_id ?? r.buildId
+  const known=expected.buildSource==='taskId' ? undefined : expected.build
+  check(expected.taskId && (task!=null ? task===expected.taskId : reported===(known??expected.taskId)), '回执未对应本次提交')
+  check([pub.task_id,pub.taskId,r.task_id,r.taskId].every(v=>v==null||v===expected.taskId),'回执未对应本次提交')
+  check([pub.build_id,pub.buildId,r.build_id,r.buildId].every(v=>v==null||v===reported) &&
+    (reported==null || !known || reported===known),'发布构建号不符')
+  const build=id(reported ?? known ?? task,'发布构建号')
+  const buildSource:BuildSource = reported!=null?'publication':known ? (expected.buildSource??'upload'):'taskId'
+  const published=pub.published_at ?? pub.publishedAt ?? r.liveAt
+  const liveAt=typeof published==='string' && Number.isFinite(Date.parse(published)) ? published : undefined
+  return {status:r.status as 'live'|'in_review',build,buildSource,liveAt:r.status==='live'?liveAt:undefined}
+}

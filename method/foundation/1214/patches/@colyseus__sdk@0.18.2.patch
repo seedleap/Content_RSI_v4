@@ -1,0 +1,109 @@
+diff --git a/build/transport/WebSocketTransport.cjs b/build/transport/WebSocketTransport.cjs
+index 602170a5e01ea5627b424663a0dee095289e3065..a42bacf778e4a3dc42e1b07771ab12c835959c4a 100644
+--- a/build/transport/WebSocketTransport.cjs
++++ b/build/transport/WebSocketTransport.cjs
+@@ -45,14 +45,20 @@ class WebSocketTransport {
+      * @param headers custom headers to send with the connection (only supported in Node.js. Web Browsers do not allow setting custom headers)
+      */
+     connect(url, headers) {
+-        try {
+-            // Node or Bun environments (supports custom headers)
+-            this.ws = new WebSocket(url, { headers, protocols: this.protocols });
+-        }
+-        catch (e) {
+-            // browser environment (custom headers not supported)
++        if (typeof window !== 'undefined' && typeof document !== 'undefined') {
++            // Web browsers accept a list of subprotocols, never a headers object.
+             this.ws = new WebSocket(url, this.protocols);
+         }
++        else {
++            try {
++                // Node or Bun environments (supports custom headers)
++                this.ws = new WebSocket(url, { headers, protocols: this.protocols });
++            }
++            catch (e) {
++                // browser environment (custom headers not supported)
++                this.ws = new WebSocket(url, this.protocols);
++            }
++        }
+         this.ws.binaryType = 'arraybuffer';
+         this.ws.onopen = (event) => { var _a, _b; return (_b = (_a = this.events).onopen) === null || _b === void 0 ? void 0 : _b.call(_a, event); };
+         this.ws.onmessage = (event) => { var _a, _b; return (_b = (_a = this.events).onmessage) === null || _b === void 0 ? void 0 : _b.call(_a, event); };
+diff --git a/build/transport/WebSocketTransport.mjs b/build/transport/WebSocketTransport.mjs
+index 5b1d99fbc672c168a5123cc03c9f1aa2f367ea95..1c715d7928af3816d7e61b3e82ed5f697a6fbb29 100644
+--- a/build/transport/WebSocketTransport.mjs
++++ b/build/transport/WebSocketTransport.mjs
+@@ -46,14 +46,28 @@ class WebSocketTransport {
+      * @param headers custom headers to send with the connection (only supported in Node.js. Web Browsers do not allow setting custom headers)
+      */
+     connect(url, headers) {
+-        try {
+-            // Node or Bun environments (supports custom headers)
+-            this.ws = new WebSocket(url, { headers, protocols: this.protocols });
+-        }
+-        catch (e) {
+-            // browser environment (custom headers not supported)
++        if (typeof window !== 'undefined' && typeof document !== 'undefined') {
++            // Web browsers accept a list of subprotocols, never a headers object.
++            const mark = detail => {
++                try { window.dispatchEvent(new CustomEvent('workshop:transport', { detail })); } catch {}
++            };
++            mark('socket');
+             this.ws = new WebSocket(url, this.protocols);
++            try {
++                this.ws.addEventListener('open', () => mark('open'), { once: true });
++            } catch {}
++            // Keep the SDK's own onopen handler untouched.
+         }
++        else {
++            try {
++                // Node or Bun environments (supports custom headers)
++                this.ws = new WebSocket(url, { headers, protocols: this.protocols });
++            }
++            catch (e) {
++                // browser environment (custom headers not supported)
++                this.ws = new WebSocket(url, this.protocols);
++            }
++        }
+         this.ws.binaryType = 'arraybuffer';
+         this.ws.onopen = (event) => this.events.onopen?.(event);
+         this.ws.onmessage = (event) => this.events.onmessage?.(event);
+diff --git a/build/Client.mjs b/build/Client.mjs
+--- a/build/Client.mjs
++++ b/build/Client.mjs
+@@ -19,4 +19,8 @@
+     ? `${window.location.protocol.replace("http", "ws")}//${window.location.hostname}${(window.location.port && `:${window.location.port}`)}`
+     : "ws://127.0.0.1:2567";
++// Timings contain no URLs, messages, player identifiers or credentials.
++function workshopPhase(detail) {
++    try { window.dispatchEvent(new CustomEvent('workshop:transport', { detail })); } catch {}
++}
+ class ColyseusSDK {
+     static VERSION = "0.18";
+@@ -152,4 +156,5 @@
+             room.onError.once(onError);
+             room['onJoin'].once(() => {
++                workshopPhase('joined');
+                 room.onError.remove(onError);
+                 // Surface the connected room to `@colyseus/sdk/debug` (buffered
+@@ -231,4 +236,5 @@
+                 throw new Error("Must provide a room name");
+             }
++            workshopPhase('matchmake');
+             const httpResponse = await this.http.post(`/matchmake/${method}/${roomName}`, {
+                 headers: {
+@@ -238,4 +244,5 @@
+                 body: options
+             });
++            workshopPhase('matched');
+             const response = httpResponse.data;
+             // forward reconnection token during "reconnect" methods.
+diff --git a/build/Room.mjs b/build/Room.mjs
+--- a/build/Room.mjs
++++ b/build/Room.mjs
+@@ -508,4 +508,5 @@
+             this.#lastUnreliableSeq = 0;
+             this.serializer.setState(buffer, it);
++            try { window.dispatchEvent(new CustomEvent('workshop:transport', { detail: 'snapshot' })); } catch {}
+             this.onStateChange.invoke(this.serializer.getState());
+         }

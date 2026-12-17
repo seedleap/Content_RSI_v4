@@ -1,0 +1,148 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Full-screen layout — prevent height collapse causing black screen */
+html, body, #root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+:root {
+  /* Feed 卡片已由宿主定位，不再重复扣除整机刘海和底栏。 */
+  --safe-top: 0px;
+  --safe-right: 0px;
+  --safe-bottom: 0px;
+  --safe-left: 0px;
+  --lp-capsule-width: 200px;
+  --lp-capsule-height: 68px;
+  --loopit-safe-capsule-w: var(--lp-capsule-width);
+  --loopit-safe-capsule-h: var(--lp-capsule-height);
+}
+
+:root[data-lp-fullscreen] {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+}
+
+[data-game-stage] {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  --lp-hud-top: calc(var(--safe-top) + var(--lp-capsule-height) + 8px);
+  --lp-hud-left: calc(max(var(--safe-left), var(--_lp-feed-left, 0px)) + 8px);
+  --lp-hud-right: calc(max(var(--safe-right), var(--_lp-feed-right, 0px)) + 8px);
+  --lp-hud-bottom: calc(max(var(--safe-bottom), var(--_lp-feed-bottom, 0px)) + 8px);
+}
+
+/* 空布局层不遮挡画布输入。Canvas 自绘交互可读取这两个区域的 getBoundingClientRect()。 */
+[data-lp-hud] {
+  position: absolute;
+  inset: var(--lp-hud-top) var(--lp-hud-right) var(--lp-hud-bottom) var(--lp-hud-left);
+  pointer-events: none;
+}
+
+[data-lp-hud="top-left"] {
+  top: calc(var(--safe-top) + 8px);
+  right: calc(var(--lp-hud-right) + var(--lp-capsule-width));
+  bottom: auto;
+  height: calc(var(--lp-capsule-height) - 8px);
+  overflow: clip;
+}
+
+:where([data-lp-hud]) > * {
+  pointer-events: auto;
+}
+
+/* Mobile behavior guards */
+* {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+html {
+  touch-action: manipulation;
+}
+body {
+  overscroll-behavior: none;
+}
+/* 只限制实时控件，保留背包、商店等面板的原生滚动。 */
+[data-lp-stick], [data-lp-action] {
+  touch-action: none;
+}
+img {
+  -webkit-user-drag: none;
+  user-drag: none;
+}
+canvas {
+  display: block;       /* remove inline-block bottom gap */
+  touch-action: none;   /* game canvas intercepts all touches */
+  outline: none;
+}
+
+/* Network, rewards and guidance share one safe slot. It never reserves canvas space. */
+[data-lp-notice] {
+  position:absolute;
+  z-index:100;
+  top:var(--lp-notice-y, var(--lp-hud-top));
+  left:var(--lp-hud-left);
+  right:var(--lp-hud-right);
+  margin-inline:auto;
+  width:fit-content;
+  max-width:var(--lp-notice-width, calc(100% - var(--lp-hud-left) - var(--lp-hud-right)));
+  box-sizing:border-box;
+  padding:7px 13px;
+  border:2px solid var(--lp-notice-edge, #0f233d);
+  background:var(--lp-notice-fill, #173653);
+  color:var(--lp-notice-text, white);
+  box-shadow:inset 0 1px #ffffff42,0 2px #1020384d;
+  border-radius:20px;
+  font:700 clamp(12px,3.5vw,16px)/1.25 system-ui,sans-serif;
+  text-align:center;
+  pointer-events:none;
+  overflow-wrap:anywhere;
+}
+[data-lp-notice] button {
+  display:block;
+  min-height:44px;
+  margin:6px auto 0;
+  border-radius:12px;
+  padding-inline:12px;
+  background:#ffd351;
+  color:#102440;
+  touch-action:manipulation;
+  pointer-events:auto;
+}
+[data-game-stage]:has([data-lp-notice]) [data-lp-guide] {visibility:hidden}
+
+[data-lp-heads] {
+  position:absolute;
+  inset:0;
+  overflow:hidden;
+  pointer-events:none;
+  z-index:var(--lp-head-z, 2);
+}
+[data-lp-head]:not([hidden]) {
+  position:absolute;
+  top:0;
+  left:0;
+  box-sizing:border-box;
+  width:max-content;
+  max-width:min(32%, 148px);
+  padding:2px 7px;
+  border-radius:9px;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  color:white;
+  background:#102539d9;
+  font:700 12px/16px system-ui,sans-serif;
+  box-shadow:0 1px 3px #0004;
+}
+[data-lp-head][data-own=true] {color:#ffe486}

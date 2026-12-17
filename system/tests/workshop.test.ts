@@ -1,0 +1,273 @@
+import { test, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join, sep } from 'node:path'
+import { tmpdir } from 'node:os'
+import { bind, create, check, instructions, integrate, savePrototype, reviewLink } from '../workshop/game.ts'
+import { preview } from '../workshop/preview.ts'
+import { openDraft } from '../workshop/workspace.ts'
+import { codexArgs, runTurns, type Request } from '../workshop/codex.ts'
+import { copySource, digestSource, gamePath, newGameId, nextGameId, repo, validGame, withLock, writeJSON } from '../workshop/files.ts'
+import { checkHash, readGame, readMethod, recoverSwitch } from '../workshop/ledger.ts'
+
+const a='ab000000-1234-1234-1234-123456789abc'
+const b='ab000000-1234-1234-1234-123456789def'
+const actor={model:'test-model',effort:'high'}
+const link='https://example.org/review'
+const html='<button>Tap</button><script>document.querySelector("button").onclick=e=>e.target.innerText="ok"</script>'
+const signal=new AbortController().signal
+const noop=()=>{}
+async function accept(){}
+function setup(t:TestContext){
+  const root=mkdtempSync(join(tmpdir(),'Content_RSI_v4-unit-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const g=create(root,link,actor,{id:'sample'})
+  const dir=gamePath(root,g.gameId)
+  const work=join(dir,'work')
+  const events=()=>readFileSync(join(dir,'runs.jsonl'),'utf8').trim().split('\n').map(s=>JSON.parse(s))
+  const open=()=>{
+    openDraft(dir,g)
+    bind(g,a)
+    const draft=instructions(dir,g).work
+    writeFileSync(join(draft,'index.html'),html)
+    return draft
+  }
+  t.after(()=>{
+    if(g.draft)rmSync(dirname(g.draft),{recursive:true,force:true})
+  })
+  async function first(){
+    open()
+    await savePrototype(dir,g,signal,accept)
+  }
+  async function author(req:Request){
+    req.onThread(a)
+    if(!req.thread)writeFileSync(join(req.cwd,'index.html'),html)
+    return {id:a,result:'ok',tokens:undefined}
+  }
+  return {root,g,dir,work,events,open,first,author}
+}
+test('dated game directories use local month and day, four digits and no zero ID',t=>{
+  const {root}=setup(t)
+  for(const id of ['game_0101_0001','game_0229_0001','game_0430_0009','game_1231_9999']){
+    assert.ok(newGameId.test(id))
+    assert.ok(validGame.test(id))
+  }
+  for(const id of ['game_0001_0001','game_0132_0001','game_0230_0001','game_0431_0001','game_1301_0001','game_1214_0000','game_1214_001','game_1214_10000']){
+    assert.ok(!newGameId.test(id))
+    assert.ok(!validGame.test(id))
+  }
+  assert.ok(validGame.test('first-game')&&!newGameId.test('first-game'))
+  const lastDay=new Date(2026,11,31,23,59)
+  mkdirSync(join(root,'game_1231_0001'))
+  assert.equal(nextGameId(root,lastDay,['game_1231_0002']),'game_1231_0003')
+  assert.equal(nextGameId(root,new Date(2027,0,1,0,1)),'game_0101_0001')
+  const used=Array.from({length:9998},(_,i)=>'game_1231_'+String(i+1).padStart(4,'0'))
+  assert.equal(nextGameId(root,lastDay,used),'game_1231_9999')
+  assert.throws(()=>nextGameId(root,lastDay,[...used,'game_1231_9999']),/已用完/)
+})
+test('public references only, stable link and method across fresh productions',t=>{
+  assert.equal(reviewLink('https://bilibili.com/video/BV1234567890?share=x&p=2'),'https://www.bilibili.com/video/BV1234567890/?p=2')
+  for(const u of ['http://example.org','https://localhost/x','https://user:pass@example.org','https://a.b.com/?token=x'])assert.throws(()=>reviewLink(u))
+  const {root,g,dir}=setup(t)
+  const other=create(root,link,actor)
+  assert.equal(g.url,other.url)
+  assert.equal(g.run.methodId,other.run.methodId)
+  assert.notEqual(g.gameId,other.gameId)
+  assert.notEqual(g.run.runId,other.run.runId)
+  assert.throws(()=>create(root,link,actor,{id:g.gameId}))
+  assert.throws(()=>gamePath(root,'..'))
+  assert.throws(()=>create(root,link,actor,{id:'../a'}))
+  assert.equal(readMethod(dir,g.run.methodId).checksHash,checkHash())
+  for(const title of ['   ','  --new','甲\n乙'])assert.throws(()=>create(root,link,actor,{title}),/标题无效/)
+  assert.equal(create(root,link,actor,{title:'  云上小岛 '}).title,'云上小岛')
+})
+test('first turn is isolated and integration is tied to the exact session',async t=>{
+  const {dir,g,events,root}=setup(t)
+  g.title='尚未公开的标题'
+  const template=readFileSync(join(repo,'method/prompts/create.md'),'utf8')
+  const expected=template.replace('{{review_url}}',link)
+  const calls:Request[]=[]
+  const next=await runTurns(dir,g,signal,noop,async req=>{
+    calls.push(req)
+    req.onThread(a)
+    if(!req.thread){
+      assert.deepEqual(readdirSync(req.cwd),[])
+      assert.deepEqual(readdirSync(dirname(req.cwd)),['work'])
+      assert.ok(!req.cwd.startsWith(repo+sep)&&!req.cwd.startsWith(root+sep))
+      assert.equal(req.prompt,expected)
+      assert.match(req.prompt,/仅参考通用玩法/)
+      assert.match(req.prompt,/浏览器/)
+      assert.deepEqual(req.actor,actor)
+      assert.ok(!req.cwd.includes(g.gameId))
+      assert.ok(!req.cwd.includes(g.run.runId))
+      assert.doesNotMatch(req.prompt,/1214|loopit|底座/i)
+      writeFileSync(join(req.cwd,'index.html'),html)
+    }else{
+      assert.equal(req.thread,a)
+      assert.match(req.prompt,/1214/)
+      assert.match(req.prompt,/竖屏下触控试玩一局/)
+      assert.ok(existsSync(join(req.cwd,'loopit','INTEGRATION.md')))
+    }
+    return {id:a,tokens:{input_tokens:42,output_tokens:1},result:'ok'}
+  },accept,accept)
+  assert.equal(calls.length,2)
+  assert.notEqual(calls[0].cwd,calls[1].cwd)
+  assert.ok(!existsSync(calls[0].cwd))
+  assert.equal(calls[1].cwd,join(dir,'work'))
+  assert.equal(readFileSync(join(calls[1].cwd,'index.html'),'utf8'),html)
+  assert.equal(readGame(dir).draft,undefined)
+  assert.equal(next.status,'ready')
+  assert.equal(next.run.inputTokens,84)
+  assert.equal(events().at(-1).current.digest,digestSource(join(dir,'current')))
+  assert.ok(!existsSync(join(dir,'prototype','loopit')))
+  assert.deepEqual(codexArgs(dir,actor,a).slice(-3),['resume',a,'-'])
+})
+test('draft stays isolated after failed probe, cannot be rebound or replaced with local files',async t=>{
+  const {dir,g,work,open}=setup(t)
+  const draft=open()
+  assert.throws(()=>instructions(dir,{...g,draft:work}),/首轮工作区/)
+  assert.throws(()=>instructions(dir,{...g,run:{...g.run,runId:b}}),/首轮工作区/)
+  await assert.rejects(savePrototype(dir,g,signal,async()=>{throw Error('probe failed')}),/probe failed/)
+  assert.equal(instructions(dir,readGame(dir)).work,draft)
+  assert.equal(readFileSync(join(draft,'index.html'),'utf8'),html)
+  await assert.rejects(savePrototype(dir,g,signal,async()=>{
+    writeFileSync(join(draft,'index.html'),html+'<!--new-->')
+  }),/存档/)
+  rmSync(draft,{recursive:true})
+  mkdirSync(work)
+  writeFileSync(join(work,'index.html'),html)
+  await assert.rejects(savePrototype(dir,g,signal,accept),/首轮工作区缺失/)
+  assert.ok(!existsSync(join(dir,'prototype')))
+})
+test('blocked reviews never produce a game, even with an index.html',async t=>{
+  const {dir,g,author}=setup(t)
+  await assert.rejects(runTurns(dir,g,signal,noop,async req=>({
+    ...await author(req),result:'无法观看测评'
+  }),accept,accept),/测评无法观看/)
+  assert.equal(readGame(dir).status,'blocked')
+  assert.equal(readGame(dir).run.repairs,0)
+  assert.ok(!existsSync(join(dir,'prototype')))
+})
+test('a different thread can neither integrate nor repair the prototype',async t=>{
+  const {dir,g,author}=setup(t)
+  await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
+    if(!req.thread)return author(req)
+    req.onThread(b)
+    return {id:b,result:'',tokens:undefined}
+  },accept,accept),/不一致/)
+  assert.equal(readGame(dir).threadId,a)
+  assert.ok(!readGame(dir).current)
+})
+test('one automatic repair at most, with both failures recorded',async t=>{
+  const {dir,g,author,events}=setup(t)
+  const calls:Request[]=[]
+  let attempts=0
+  await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
+    calls.push(req)
+    return author(req)
+  },async()=>{attempts++;throw Error('build failed')},accept),/build failed/)
+  assert.equal(attempts,2)
+  assert.deepEqual(calls.map(c=>c.thread),[undefined,a,a])
+  assert.equal(calls[1].cwd,calls[2].cwd)
+  assert.match(calls[2].prompt,/build failed/)
+  assert.equal(events().filter(e=>e.action==='failed').length,2)
+  assert.equal(readGame(dir).run.repairs,1)
+  assert.ok(!existsSync(join(dir,'current')))
+  await assert.rejects(runTurns(dir,readGame(dir),signal,noop,author,accept,accept),/重复执行/)
+})
+test('a repaired build is checked from scratch and archived once',async t=>{
+  const {dir,g,author,events}=setup(t)
+  const locations:string[]=[]
+  const done=await runTurns(dir,g,signal,noop,async req=>{
+    if(req.prompt.includes('fix this')){
+      assert.equal(readGame(dir).run.repairs,1)
+      writeFileSync(join(req.cwd,'loopit','README.md'),'fixed')
+    }
+    return author(req)
+  },async cwd=>{
+    locations.push(cwd)
+    if(locations.length===1)throw Error('fix this')
+    assert.equal(readFileSync(join(cwd,'README.md'),'utf8'),'fixed')
+  },accept)
+  assert.notEqual(locations[0],locations[1])
+  assert.ok(locations.every(path=>!existsSync(path)))
+  assert.equal(events().filter(e=>e.action==='accepted').length,1)
+  assert.equal(done.current?.digest,digestSource(join(dir,'current')))
+  assert.equal(done.run.repairs,1)
+  await assert.rejects(runTurns(dir,done,signal,noop,author,accept,accept),/重复执行/)
+  assert.throws(()=>integrate(dir,done),/新作/)
+})
+test('repair invocation failure cannot start an extra repair on restart',async t=>{
+  const {dir,g,author}=setup(t)
+  await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
+    if(req.prompt.includes('bad build'))throw Error('writer failed')
+    return author(req)
+  },async()=>{throw Error('bad build')},accept),/writer failed/)
+  assert.equal(readGame(dir).run.repairs,1)
+  assert.equal(readGame(dir).status,'blocked')
+  assert.ok(!readGame(dir).current)
+})
+test('never overwrite local edits while integrating a sealed prototype',async t=>{
+  const {dir,g,first,work}=setup(t)
+  await first()
+  mkdirSync(work)
+  writeFileSync(join(work,'draft.md'),'my draft')
+  assert.throws(()=>integrate(dir,g),/拒绝覆盖/)
+  assert.equal(readFileSync(join(work,'draft.md'),'utf8'),'my draft')
+  assert.equal(readGame(dir).status,'prototype')
+})
+test('an altered archive never boots, even when work/ is valid',async t=>{
+  const {dir,first,g}=setup(t)
+  await first()
+  integrate(dir,g)
+  await check(dir,g,signal,noop,accept)
+  writeFileSync(join(dir,'current','README.md'),'tampered')
+  await assert.rejects(preview(dir,'current',signal),/存档与验收记录不符/)
+})
+test('a changed original or source edits during checks block acceptance',async t=>{
+  const {dir,first,work,g}=setup(t)
+  await first()
+  integrate(dir,g)
+  await assert.rejects(check(dir,g,signal,noop,async()=>{
+    writeFileSync(join(work,'loopit','bad'),'edit')
+  }),/存档/)
+  writeFileSync(join(dir,'prototype','index.html'),'tampered')
+  await assert.rejects(check(dir,g,signal,noop,accept),/存档/)
+  assert.ok(!readGame(dir).current)
+})
+test('recover the accepted snapshot exactly once on either side of the rename',async t=>{
+  for(const renamed of [false,true]){
+    const {dir,first,g,work,events}=setup(t)
+    await first()
+    integrate(dir,g)
+    const tx=join(dir,'.switch')
+    mkdirSync(tx)
+    const {runId,methodId}=g.run
+    const source=join(work,'loopit')
+    const digest=digestSource(source)
+    copySource(source,renamed?join(dir,'current'):join(tx,'next'))
+    writeJSON(join(tx,'intent.json'),{runId,methodId,digest})
+    recoverSwitch(dir)
+    recoverSwitch(dir)
+    assert.equal(readGame(dir).current?.digest,digest)
+    assert.equal(digestSource(join(dir,'current')),digest)
+    assert.equal(events().filter(e=>e.action==='accepted').length,1)
+  }
+})
+test('concurrent mutations refuse a second writer and snapshots reject symlinks',async t=>{
+  const {open,dir,g}=setup(t)
+  await withLock(dir,async()=>assert.rejects(withLock(dir,async()=>{}),/操作在进行/))
+  const draft=open()
+  symlinkSync(join(draft,'index.html'),join(draft,'leak'))
+  await assert.rejects(savePrototype(dir,g,signal,accept),/软链接/)
+})
+test('a changed method or template cannot skip checks on an in-flight work copy',async t=>{
+  const {dir,g,first,work}=setup(t)
+  await first()
+  integrate(dir,g)
+  const method=readMethod(dir,g.run.methodId)
+  assert.equal(method.foundationHash,digestSource(join(work,'loopit')))
+  writeJSON(join(dir,'method.json'),{...method,checksHash:'stale'})
+  await assert.rejects(check(dir,g,signal,noop,accept),/方法记录已变更/)
+  assert.ok(!readGame(dir).current)
+})

@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { invoke, type Request } from '../workshop/codex.ts'
+
+const id = '01020304-0102-0304-0506-070809101112'
+const other = '01020304-0102-0304-0506-070809101113'
+const started = { type:'thread.started', thread_id:id }
+const usage = { input_tokens:143, output_tokens:57 }
+const finished = { type:'turn.completed', usage }
+const message = (text:string) => ({ type:'item.completed', item:{type:'agent_message',text} })
+const posix = { skip:process.platform === 'win32' && 'The fake CLI requires a POSIX shebang' }
+
+// Node runs this file in an isolated test process. Give it only a temporary
+// PATH with two entries: the test stub and this exact Node executable.
+function fixture(t:TestContext) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'Content_RSI_v4-fake-codex-')))
+  const bin = join(root, 'bin')
+  const cwd = join(root, '空 工作区')
+  const home = join(root, 'home')
+  for (const path of [bin, cwd, home]) mkdirSync(path)
+  const original = process.env
+  process.env = { PATH:bin, HOME:home, CODEX_HOME:home }
+  t.after(() => {
+    process.env = original
+    rmSync(root, { recursive:true, force:true })
+  })
+  symlinkSync(process.execPath, join(bin, 'node'))
+  writeFileSync(join(bin, 'codex'), `#!/usr/bin/env node
+const fs = require('node:fs')
+const mock = JSON.parse(fs.readFileSync('mock.json','utf8'))
+fs.writeFileSync('call.json', JSON.stringify({
+  args:process.argv.slice(2), cwd:process.cwd(), prompt:fs.readFileSync(0,'utf8'),
+  home:process.env.HOME, path:process.env.PATH
+}))
+for (const line of mock.lines) console.log(typeof line === 'string' ? line : JSON.stringify(line))
+if (mock.stderr) console.error(mock.stderr)
+process.exitCode = mock.code
+`, { mode:0o700 })
+
+  const ids:string[] = [], logs:string[] = []
+  const request: Request = {
+    cwd, actor:{ model:'fixture-only', effort:'high' },
+    prompt:'第一行\n「空格」 $TEST & --help\n', signal:new AbortController().signal,
+    log:s => logs.push(s), onThread:value => ids.push(value),
+  }
+  function run(lines:unknown[], thread?:string, code=0, stderr='') {
+    writeFileSync(join(cwd, 'mock.json'), JSON.stringify({lines,code,stderr}))
+    return invoke({ ...request, thread })
+  }
+  function call() {
+    const recorded = JSON.parse(readFileSync(join(cwd, 'call.json'),'utf8'))
+    assert.equal(recorded.home, home)
+    assert.equal(recorded.path, bin)
+    assert.equal(recorded.cwd, cwd)
+    assert.equal(recorded.prompt, request.prompt)
+    const args:string[] = recorded.args
+    assert.equal(args[args.indexOf('-C') + 1], cwd)
+    assert.equal(args[args.indexOf('-m') + 1], request.actor.model)
+    assert.ok(args.includes('model_reasoning_effort="high"'))
+    assert.ok(args.includes('--json'))
+    assert.equal(args.at(-1), '-')
+    return args
+  }
+  return { run, call, ids, logs }
+}
+
+test('new turn delivers stdin, captures the thread, last agent message and JSON usage', posix, async t => {
+  const stub = fixture(t)
+  const reply = await stub.run(['local banner', started, message('准备中'),
+    {type:'item.completed',item:{type:'command_execution',text:'ignored'}}, message('已完成'), finished])
+  assert.deepEqual(reply, { id, result:'已完成', tokens:usage })
+  assert.deepEqual(stub.ids, [id])
+  assert.deepEqual(stub.logs, ['准备中','已完成'])
+  assert.ok(!stub.call().includes('resume'))
+})
+
+test('resume uses the exact thread and keeps unavailable usage unknown', posix, async t => {
+  const stub = fixture(t)
+  const reply = await stub.run([started, message('接入'), {type:'turn.completed'}], id)
+  assert.deepEqual(stub.call().slice(-3), ['resume',id,'-'])
+  assert.deepEqual(stub.ids, [id])
+  assert.equal(reply.tokens, undefined)
+})
+
+test('wrong or changing thread is rejected before binding the offending ID', posix, async t => {
+  const stub = fixture(t)
+  const wrong = {...started,thread_id:other}
+  await assert.rejects(stub.run([wrong, finished], id), /会话校验失败/)
+  assert.deepEqual(stub.ids, [])
+  await assert.rejects(stub.run([started, wrong, finished]), /会话校验失败/)
+  assert.deepEqual(stub.ids, [id])
+})
+
+test('missing thread or missing completion rejects even with a zero exit', posix, async t => {
+  const stub = fixture(t)
+  await assert.rejects(stub.run([message('不完整'), finished]), /未收到完整/)
+  await assert.rejects(stub.run([started, message('不完整'), '{"type":']), /未收到完整/)
+})
+
+test('reported turn failure and nonzero process exit both reject with redacted details', posix, async t => {
+  const stub = fixture(t)
+  await assert.rejects(stub.run([started, {type:'turn.failed', error:{message:'失败 token=mockvalue'}}]),
+    /失败 token \[已隐藏\]/)
+  await assert.rejects(stub.run([started, finished], undefined, 7, 'error: failed token=mockvalue'),
+    /codex 退出 7 .*\[已隐藏\]/)
+  assert.deepEqual(stub.logs, ['error: failed token [已隐藏]'])
+})

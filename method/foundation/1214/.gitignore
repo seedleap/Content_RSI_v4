@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.loopit/
+.env
+.env.*
+*.log
+.DS_Store

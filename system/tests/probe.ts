@@ -1,0 +1,142 @@
+// Optional end-to-end check. Installs the actual foundation in a temporary
+// directory and adds a tiny input, so the untouched template cannot pass.
+import assert from 'node:assert/strict'
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { installBase } from '../workshop/foundation.ts'
+import { verify } from '../workshop/check.ts'
+import { repo } from '../workshop/files.ts'
+
+// Called only by the temporary codex executable in workflow.ts. Each original
+// prompt starts a distinct thread. Only that thread can integrate or repair it.
+export function mockCodex(urls:string[]) {
+  const args = process.argv.slice(2)
+  const prompt = readFileSync(0, 'utf8')
+  const resume = args.indexOf('resume')
+  const work = process.cwd()
+  assert.equal(args[args.indexOf('-C') + 1], work)
+  const template = (phase:string) => readFileSync(join(repo, 'method/prompts', phase + '.md'), 'utf8')
+  const index = resume < 0
+    ? urls.findIndex(url => prompt === template('create').replace('{{review_url}}', url))
+    : urls.indexOf(readFileSync('source.txt', 'utf8'))
+  assert.ok(index >= 0)
+  const thread = '11111111-1111-1111-1111-' + String(index + 1).padStart(12, '0')
+  const project = join(work, 'loopit')
+  const component = join(project, 'src/Game.tsx')
+  let phase:string
+  if (resume < 0) {
+    phase = 'create'
+    assert.deepEqual(readdirSync(work), [])
+    writeFileSync('source.txt', urls[index])
+    writeFileSync('index.html', '<button>0</button><script>document.querySelector("button").onclick=e=>e.target.innerText++</script>')
+  } else {
+    assert.equal(args[resume + 1], thread)
+    if (prompt === template('integrate').trim()) {
+      phase = 'integrate'
+      writeProbe(project)
+      if (index > 0) writeFileSync(component, readFileSync(component, 'utf8').replace('game.firstAction(', 'game.missingAction('))
+    } else {
+      phase = 'repair'
+      assert.match(prompt, /firstAction/)
+      // The middle game still fails after its one repair. The next recovers.
+      if (index === 2) writeFileSync(component, readFileSync(component, 'utf8').replace('game.missingAction(', 'game.firstAction('))
+    }
+  }
+  appendFileSync(join(dirname(process.argv[1]), 'turns.log'), index + ' ' + phase + '\n')
+  console.log(JSON.stringify({type:'thread.started',thread_id:thread}))
+  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Local fixture ' + phase}}))
+  console.log(JSON.stringify({type:'turn.completed'}))
+}
+
+export function writeProbe(cwd: string) {
+  const rulesPath = join(cwd, 'server/rules.ts')
+  const protocol = join(cwd, 'server/shared/protocol.ts')
+  const testPath = join(cwd, 'server/probe.test.ts')
+  const game = join(cwd, 'src/Game.tsx')
+  const rules = readFileSync(rulesPath, 'utf8')
+  const input = readFileSync(protocol, 'utf8')
+  if (!input.includes('type Input = never') || !rules.includes('applyInput() {}') ||
+    !readFileSync(game, 'utf8').includes('useGameReady({ ready: false })') || existsSync(testPath))
+    throw new Error('测试仅用于新安装的空底座')
+
+  writeFileSync(join(cwd,'release.en.json'), JSON.stringify({title:'Tap Together',description:'Tap to score with friends.'}))
+  writeFileSync(join(cwd,'README.md'), 'Tap the counter and watch the score change in a shared room.')
+  writeFileSync(protocol, input.replace('type Input = never', 'type Input = "tap"'))
+  writeFileSync(rulesPath, rules
+    .replace('(_raw): _raw is Input => false', "(raw): raw is Input => raw === 'tap'")
+    .replace('applyInput() {}', 'applyInput(state, id) { state.players.get(id)!.score++ }'))
+  writeFileSync(game, `import { useEffect } from 'react'
+import { useGameReady } from '@seedleap/loopit-runtime'
+import type { Session } from './useSession'
+import { SharedScene } from './SharedScene'
+
+export function Game({ game }: { game: Session }) {
+  useGameReady({ ready: true })
+  const score = game.room.me?.score ?? 0
+  useEffect(() => {
+    const lang = navigator.language
+    document.documentElement.lang = ['en-US', 'zh-CN', 'pt-BR', 'es-ES', 'id-ID'].includes(lang) ? lang : 'en-US'
+  }, [])
+  useEffect(() => {
+    if (score === 1) game.firstAction('tap')
+    if (score === 2) game.milestone('pair')
+  }, [score, game])
+  return <><SharedScene game={game} /><button data-probe-tap data-lp-single="点地移动和点按计数均为单次操作"
+    style={{position:"relative", minWidth:44, minHeight:44}}
+    disabled={!game.canAct} onClick={() => {
+      game.setName(game.room.me?.seat === 0 ? '松果🍃' : 'Orbit')
+      game.send('tap')
+    }}>{score}</button></>
+}
+`)
+  writeFileSync(testPath, `import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { Server } from '@colyseus/core'
+import { WebSocketTransport } from '@colyseus/ws-transport'
+import { Client } from '@colyseus/sdk'
+import { gamePlugin } from './game.js'
+import { ROOM_NAME } from './rules.js'
+
+test('two clients see both server-side scores', { timeout: 15000 }, async t => {
+  const http = createServer()
+  const server = new Server({ transport: new WebSocketTransport({ server: http }), greet: false, gracefullyShutdown: false })
+  gamePlugin.registerRooms(server)
+  await server.listen(0, '127.0.0.1')
+  t.after(() => server.gracefullyShutdown(false))
+  const addr = http.address()
+  assert.ok(addr && typeof addr !== 'string')
+  const endpoint = 'ws://127.0.0.1:' + addr.port
+  const a = await new Client(endpoint).joinOrCreate(ROOM_NAME)
+  const b = await new Client(endpoint).joinById(a.roomId)
+  const waitFor = async (ok: () => boolean) => {
+    const end = Date.now() + 5000
+    while (!ok()) {
+      assert.ok(Date.now() < end, 'state did not synchronize')
+      await delay(30)
+    }
+  }
+  await waitFor(() => [a,b].every(c => c.state?.phase === 'playing' && c.state.players?.size === 2))
+  a.send('input', 'tap')
+  b.send('input', 'tap')
+  await waitFor(() => [a,b].every(c => [a,b].every(p => c.state.players.get(p.sessionId)?.score === 1)))
+  await Promise.all([a.leave(), b.leave()])
+})
+`, { flag: 'wx' })
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const work = mkdtempSync(join(tmpdir(), 'Content_RSI_v4-probe-'))
+  try {
+    installBase(work)
+    const cwd = join(work, 'loopit')
+    writeProbe(cwd)
+    await verify(cwd, new AbortController().signal, console.log)
+    console.log('1214 联调通过')
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+}

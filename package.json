@@ -1,0 +1,24 @@
+{
+  "name": "Content_RSI_v4",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.16"
+  },
+  "scripts": {
+    "v4": "node --experimental-strip-types system/cli.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck",
+    "test": "node --experimental-strip-types --test system/tests/*.test.ts",
+    "test:workflow": "node --experimental-strip-types system/tests/workflow.ts"
+  },
+  "dependencies": {
+    "playwright": "1.58.2",
+    "vite": "^6.4.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}

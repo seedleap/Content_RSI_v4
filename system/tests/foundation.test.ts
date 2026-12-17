@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { createPlay, retryDelay } from '../../method/foundation/1214/src/continuity.ts'
+import { createPrejoinPractice } from '../../method/foundation/1214/src/prejoinPractice.ts'
+import { digestSource } from '../workshop/files.ts'
+import { foundationDigest, installBase } from '../workshop/foundation.ts'
+
+function fresh(t: TestContext) {
+  const work = mkdtempSync(join(tmpdir(), 'Content_RSI_v4-基础 test-'))
+  t.after(() => rmSync(work, { recursive:true, force:true }))
+  return work
+}
+
+test('1214 template digest matches the installed tree in distinct workspaces', t => {
+  const digest = foundationDigest()
+  assert.match(digest, /^[a-f0-9]{64}$/)
+  for (let i = 0; i < 2; i++) {
+    const work = fresh(t)
+    installBase(work)
+    assert.deepEqual(readdirSync(work), ['loopit'])
+    const base = join(work, 'loopit')
+    assert.match(readFileSync(join(base, 'src/App.tsx'), 'utf8'), /data-lp-version="1214"/)
+    assert.match(readFileSync(join(base, 'server/dev.mjs'), 'utf8'), /CONTENT_RSI_V4_PROBE/)
+    assert.equal(digestSource(base), digest)
+    writeFileSync(join(base, 'src/Game.tsx'), '// edit')
+    assert.notEqual(digestSource(base), digest)
+    assert.equal(foundationDigest(), digest)
+  }
+})
+
+test('base installation refuses to overwrite an existing integration or prototype', t => {
+  const work = fresh(t)
+  writeFileSync(join(work, 'index.html'), '<main>prototype</main>')
+  installBase(work)
+  const before = digestSource(work)
+  assert.throws(() => installBase(work), /已有 loopit/)
+  assert.equal(digestSource(work), before)
+  assert.equal(readFileSync(join(work, 'index.html'), 'utf8'), '<main>prototype</main>')
+})
+
+test('a practice attempt cannot become scored until the next start',()=>{
+  const p=createPlay()
+  p.begin()
+  p.connect(true)
+  p.begin()
+  assert.ok(p.practice)
+  assert.equal(p.submit(),false)
+  p.finish()
+  p.begin()
+  assert.equal(p.submit(),true)
+  assert.equal(p.submit(),false)
+  p.confirm()
+  p.finish()
+  p.begin()
+  p.connect(false)
+  p.connect(true)
+  assert.ok(p.practice)
+  assert.equal(p.submit(),false)
+})
+test('an unresolved submission stays pending without replay, including through another practice',()=>{
+  const p=createPlay()
+  p.connect(true)
+  p.begin()
+  assert.ok(p.submit())
+  p.connect(false)
+  assert.ok(p.pending)
+  p.finish()
+  p.connect(true)
+  p.begin()
+  assert.ok(p.pending && p.practice)
+  p.confirm()
+  assert.ok(!p.pending && p.practice)
+  assert.equal(p.submit(),false)
+  p.finish()
+  p.begin()
+  assert.ok(p.submit())
+  p.reject()
+  assert.ok(p.submit())
+  p.confirm()
+  p.connect(false)
+  assert.ok(!p.pending)
+})
+test('offline registration is independent of real actions, with no queued release on mode change',t=>{
+  const prior=Object.getOwnPropertyDescriptor(globalThis,'document')
+  Object.defineProperty(globalThis,'document',{value:{hidden:false},configurable:true})
+  t.after(()=>{
+    if(prior)Object.defineProperty(globalThis,'document',prior)
+    else Reflect.deleteProperty(globalThis,'document')
+  })
+  const sent:string[]=[]
+  let feedback=0
+  const gate=createPrejoinPractice<string>(v=>sent.push(v),()=>()=>{})
+  const motion=gate.createMotion<{x:number},number>({
+    spawn:()=>({x:10}),
+    advance:(p,h,dt)=>{p.x+=(h??0)*dt},
+    live:(_,h,p)=>({x:(p?.x??0)+(h??0)}),
+  })
+  gate.setMode('practice')
+  motion.hold(2)
+  motion.frame(50)
+  const spot=motion.frame(100)!.x
+  gate.submit('upgrade',()=>feedback++)
+  gate.setMode('live')
+  assert.equal(motion.frame(120)!.x,spot+2)
+  assert.equal(feedback,1)
+  assert.deepEqual(sent,[])
+  gate.submit('next')
+  assert.deepEqual(sent,['next'])
+  gate.setMode('blocked')
+  gate.submit('hidden',()=>feedback++)
+  assert.equal(feedback,1)
+  assert.deepEqual(sent,['next'])
+})
+test('a single notice queue ignores duplicates, expired timers and old hints',()=>{
+  const p=createPlay()
+  p.notify('earned',100,'one')
+  const m=p.message!
+  p.notify('repeated',200,'one')
+  p.notify('second')
+  p.explain('needs connection')
+  p.connect(true)
+  assert.equal(p.hint,undefined)
+  p.dismiss(m)
+  p.dismiss(m)
+  assert.equal(p.message?.text,'second')
+  p.dismiss(p.message!)
+  assert.equal(p.message,undefined)
+  assert.deepEqual([0,1,2,3,4,1000].map(retryDelay),[1200,2400,4800,9600,15000,15000])
+})

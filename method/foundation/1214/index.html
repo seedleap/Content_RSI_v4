@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/gif" href="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="format-detection" content="telephone=no,email=no,address=no" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="stylesheet" href="/src/index.css" />
+    <title>Loopit Playable Project</title>
+    <style type="text/css">
+      * {
+        -webkit-user-select: none;
+        user-select: none;
+        -webkit-touch-callout: none;
+        -webkit-tap-highlight-color: transparent;
+      }
+      html { touch-action: manipulation; }
+    </style>
+    <script>
+      if (window && typeof window === 'object') {
+        // env initialization
+        window.__Game_Context__ = { language: 'en-US', user_region: 'US', agent_variant: 'standard' }
+
+        // performance timing
+        if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+          window.__MEME_PERF__ = { pageStart: performance.now() }
+          try { performance.mark('meme_page_start') } catch (_) {}
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+    <script>
+      (function() {
+        console.log('Loopit Playable Project loaded successfully!')
+      })();
+    </script>
+  </body>
+</html>

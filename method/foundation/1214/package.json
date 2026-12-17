@@ -1,0 +1,53 @@
+{
+  "name": "loopit-game",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "packageManager": "pnpm@10.13.1",
+  "scripts": {
+    "dev": "node server/dev.mjs",
+    "lint": "eslint src --quiet",
+    "typecheck": "node ./scripts/tsc_diagnostics.mjs --project tsconfig.app.json && pnpm --dir server typecheck",
+    "test": "pnpm --dir server test",
+    "prebuild": "pnpm --dir server install --prod=false --frozen-lockfile && pnpm typecheck && pnpm test && pnpm lint",
+    "build": "LP_RUNTIME_MODE=external node scripts/build-game.mjs && node scripts/check-workshop.mjs && pnpm --dir server build"
+  },
+  "dependencies": {
+    "@colyseus/sdk": "0.18.2",
+    "@colyseus/schema": "5.0.25",
+    "@seedleap/loopit-runtime": "npm:@seedleap-ai/loopit-runtime@0.11.40",
+    "react": "18.2.0",
+    "react-dom": "18.2.0",
+    "@tanstack/react-query": "5.90.21",
+    "@sentry/react": "10.38.0",
+    "tone": "15.0.4",
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.13.0",
+    "@types/react": "18.3.3",
+    "@types/react-dom": "18.3.0",
+    "@vitejs/plugin-react-swc": "3.7.2",
+    "autoprefixer": "10.4.20",
+    "eslint": "9.13.0",
+    "eslint-plugin-react-hooks": "5.0.0",
+    "globals": "15.11.0",
+    "magic-string": "0.30.21",
+    "postcss": "8.5.6",
+    "tailwindcss": "3.4.14",
+    "typescript": "5.6.2",
+    "typescript-eslint": "8.51.0",
+    "vite": "5.4.10",
+    "@seedleap/loopit-codegen": "npm:@seedleap-ai/loopit-codegen@4.0.3"
+  },
+  "pnpm": {
+    "overrides": {
+      "@seedleap/loopit-runtime": "npm:@seedleap-ai/loopit-runtime@0.11.40",
+      "@seedleap/loopit-codegen": "npm:@seedleap-ai/loopit-codegen@4.0.3"
+    },
+    "patchedDependencies": {
+      "vite@5.4.10": "patches/vite@5.4.10.patch",
+      "@colyseus/sdk@0.18.2": "patches/@colyseus__sdk@0.18.2.patch"
+    }
+  }
+}

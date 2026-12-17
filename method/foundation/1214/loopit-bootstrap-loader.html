@@ -1,0 +1,1066 @@
+<!--
+  Loopit external-runtime bootstrap loader (snippet). The
+  `loopit-bootstrap-inject` vite plugin reads this file, substitutes
+  __LP_RUNTIME_MODE__ / __LP_FALLBACK_RUNTIME_URL__ / __LP_DEFAULT_CHANNEL__ /
+  __LP_MANIFEST_URL__, and inlines into the locale index.html's <head>. CANNOT
+  BE CHANGED after a project ships. Design notes: ai-shared-docs/sdk/hot-update/.
+
+  Supports two manifest shapes at fetch time:
+   - unified (schema: "unified"): { schema, apiLevel, default,
+                                    vendor{<name>@<version>: {url, integrity}},
+                                    versions{<v>: {runtime, vendor:[<name>@<version>...], publishedAt}},
+                                    channels{<name>: <v>} }
+     The unified file is the single mutable source for every channel on this
+     api-level. Top-level `vendor` is an append-only shared pack (keyed by
+     <name>@<version>); versions[v].vendor is a string-ref array into that pack.
+     Resolution: channel = debugQuery || meta.manifestChannel ||
+     __LP_DEFAULT_CHANNEL__; v = channels[channel] || channels[default];
+     entry = versions[v]; vendor refs resolved into a flat {bareName: entry}
+     map by resolveUnifiedEntry. applyManifest then injects them (optionally
+     filtered by meta.requiredVendors for vendor selectivity, e.g. 2D-only).
+   - legacy v6 (no `schema` field, or schema !== "unified"): the response IS
+     the full v6 manifest (runtime + vendor + schemaVersion + ...). Hit when
+     a project was scaffolded against the old stable.json URL, or when the
+     CN bucket serves stable.json (phase-1 — no unified there yet).
+
+  ES target: ES2015 (Promise.then chains, NO async/await / optional chaining /
+  nullish coalescing). The bootstrap is the first script the WebView parses;
+  newer syntax would surface as a white screen on iOS Safari 11-13.3 or
+  older Android WebView. Newer features belong in the runtime IIFE / project
+  entry, which load AFTER this script.
+-->
+<link rel="preload" href="./loopit-project-metadata.json" as="fetch" crossorigin>
+<script data-loopit-room-deployment="2">
+  (function bootstrap() {
+    if ("__LP_RUNTIME_MODE__" !== "external") return;
+
+    const FALLBACK_RUNTIME_URL = "__LP_FALLBACK_RUNTIME_URL__";
+    const DEFAULT_CHANNEL = "__LP_DEFAULT_CHANNEL__" || "stable";
+    const MANIFEST_URL = "__LP_MANIFEST_URL__";
+    const SCHEMA_VERSION_MAX = 1;
+    const LKG_VERSION = 2;
+    const LKG_TTL_MS = 7 * 24 * 3600 * 1000;
+
+    let lkgKey = null;
+    // Cache metadata for emergency fallback path: when start() fails after
+    // fetching meta (e.g. manifest 404 / runtime SRI mismatch), the outer
+    // catch needs `meta.entry` to call loadEntry(meta) after the fallback
+    // runtime injects — otherwise external mode renders a blank page (vite
+    // strips the original index.html entry script for external builds).
+    let cachedMeta = null;
+    let invalidMetaError = null;
+    let optionalVendorsReady = false;
+    const vendorAndRuntimeSpecs = [];
+    let lastLoadedVendors = [];
+    let lastLoadedScene3d = false;
+
+    const safe = (s) => String(s == null ? "" : s).replace(/[<>&]/g, "");
+
+    const showFallback = (msg, detail) => {
+      const root = document.getElementById("root") || document.body;
+      root.innerHTML =
+        `<div><h1>${safe(msg || "Loading failed")}</h1>` +
+        (detail ? `<p>${safe(detail)}</p>` : "") +
+        `</div>`;
+    };
+
+    const hasOwn = Object.prototype.hasOwnProperty;
+    const preloadedScriptUrls = {};
+
+    const canonicalUrl = (url) => {
+      if (typeof url !== "string") return "";
+      const trimmed = url.trim();
+      const base = (typeof document !== "undefined" && document.baseURI)
+        ? document.baseURI
+        : ((typeof window !== "undefined" && window.location && window.location.href)
+          ? window.location.href
+          : "");
+      try {
+        return base ? new URL(trimmed, base).href : new URL(trimmed).href;
+      } catch (e) {
+        try {
+          return new URL(trimmed).href;
+        } catch (e2) {
+          return trimmed;
+        }
+      }
+    };
+
+    const supportsScriptPreload = () => {
+      const l = document.createElement("link");
+      return !!(l && l.relList && typeof l.relList.supports === "function" && l.relList.supports("preload"));
+    };
+    const useIndependentAsync = supportsScriptPreload();
+
+    const supportsScriptIntegrity = () => {
+      try {
+        const s = document.createElement("script");
+        return !!(s && "integrity" in s);
+      } catch (e) {
+        return false;
+      }
+    };
+
+    const isRuntimeCandidate = (val, expectedAPILevel) => {
+      if (!val || typeof val !== "object" || !Array.isArray(val.implementsAPILevels) || !val.implementsAPILevels.length) {
+        return false;
+      }
+      return expectedAPILevel == null || val.implementsAPILevels.indexOf(expectedAPILevel) !== -1;
+    };
+
+    // Observe whether a fallback replay attaches a runtime without deleting
+    // or breaking an existing Studio Preview monotonic capability guard on
+    // window.__LoopitRuntime__.
+    const observeRuntimeAttach = (expectedAPILevel) => {
+      const prior = window.__LoopitRuntime__;
+      if (!prior) {
+        return {
+          hasFreshAttach: () => !!window.__LoopitRuntime__,
+          restore: () => {},
+        };
+      }
+      let assigned = false;
+      const desc = Object.getOwnPropertyDescriptor(window, "__LoopitRuntime__");
+      let wrapped = false;
+      let wrapperGet = null;
+      let currentValue = desc && !desc.get ? desc.value : undefined;
+      if (desc && desc.configurable && (desc.set || (!desc.get && desc.writable !== false))) {
+        try {
+          const getFn = desc.get ? () => desc.get.call(window) : () => currentValue;
+          const setFn = (incoming) => {
+            if (desc.set) {
+              desc.set.call(window, incoming);
+              if (incoming && incoming !== prior) {
+                const after = getFn();
+                const keptStudioGuard =
+                  after === prior &&
+                  prior &&
+                  prior.features &&
+                  prior.features.studioTuneWebParent === 1 &&
+                  isRuntimeCandidate(incoming, expectedAPILevel) &&
+                  !(incoming.features && incoming.features.studioTuneWebParent === 1);
+                if (after === incoming || keptStudioGuard) {
+                  assigned = true;
+                }
+              }
+            } else if (!desc.get) {
+              currentValue = incoming;
+              if (incoming && incoming !== prior) assigned = true;
+            }
+          };
+          Object.defineProperty(window, "__LoopitRuntime__", {
+            configurable: true,
+            enumerable: desc.enumerable !== false,
+            get: getFn,
+            set: setFn,
+          });
+          wrapped = true;
+          wrapperGet = getFn;
+        } catch (e) { /* leave original descriptor untouched */ }
+      }
+      return {
+        hasFreshAttach: () => {
+          const cur = window.__LoopitRuntime__;
+          if (!cur) return false;
+          return assigned || cur !== prior;
+        },
+        restore: () => {
+          if (!wrapped) return;
+          const now = Object.getOwnPropertyDescriptor(window, "__LoopitRuntime__");
+          if (now && now.get === wrapperGet) {
+            try {
+              if (desc.get || desc.set) {
+                Object.defineProperty(window, "__LoopitRuntime__", desc);
+              } else {
+                Object.defineProperty(window, "__LoopitRuntime__", {
+                  configurable: true,
+                  enumerable: desc.enumerable !== false,
+                  writable: desc.writable !== false,
+                  value: currentValue,
+                });
+              }
+            } catch (e) { /* ignore */ }
+          }
+        },
+      };
+    };
+
+    const injectScriptOnce = (spec, independent) => new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = spec.url;
+      if (spec.integrity) s.integrity = spec.integrity;
+      s.crossOrigin = "anonymous";
+      // Sequential steps (all modern preload-backed tiers, LKG, fallback, entry)
+      // use async=true so at most one executable script is in flight at a time
+      // and no stalled script can block or later overwrite fallback globals.
+      // Only the non-preload legacy vendor fallback keeps async=false ordering.
+      s.async = !!independent;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error(`script load failed: ${spec.url}`));
+      document.head.appendChild(s);
+    });
+
+    // If a script preload link hit a transient error, browsers
+    // (Chromium and WebKit) can replay that failed preload onto the matching
+    // script element. Re-fetch with cache:"reload" and the exact SRI hash to clear
+    // the failed entry, then insert the script once more.
+    const recoverPreloadedScript = (spec, independent, originalErr) => {
+      if (typeof fetch !== "function") return Promise.reject(originalErr);
+      const fetchOpts = { cache: "reload", mode: "cors", credentials: "same-origin" };
+      if (spec.integrity) fetchOpts.integrity = spec.integrity;
+      return fetch(spec.url, fetchOpts).then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status} ${spec.url}`);
+        return r.text();
+      }).then(
+        () => injectScriptOnce(spec, independent),
+        () => { throw originalErr; }
+      );
+    };
+
+    const hasStaticScriptPreload = (url) => {
+      if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") {
+        return false;
+      }
+      const target = canonicalUrl(url);
+      const links = document.querySelectorAll('link[rel="preload"][as="script"]');
+      for (let i = 0; i < links.length; i++) {
+        const href = links[i].getAttribute ? links[i].getAttribute("href") : links[i].href;
+        if (href && canonicalUrl(href) === target) return true;
+      }
+      return false;
+    };
+
+    const injectScript = (spec, independent, allowStaticPreloadRetry) => {
+      const key = canonicalUrl(spec.url);
+      return injectScriptOnce(spec, independent).catch((err) => {
+        const wasPreloaded = hasOwn.call(preloadedScriptUrls, key);
+        if (!wasPreloaded && !(allowStaticPreloadRetry && hasStaticScriptPreload(spec.url))) {
+          throw err;
+        }
+        delete preloadedScriptUrls[key];
+        return recoverPreloadedScript(spec, independent, err);
+      });
+    };
+
+    // Start fetching a downstream script early without making it executable until
+    // its prerequisites succeed. Record the URL immediately so preload-error
+    // recovery does not depend on link-vs-script error event ordering.
+    const preloadScript = (spec) => {
+      if (!spec || !spec.url) return;
+      const l = document.createElement("link");
+      if (!l || !l.relList || typeof l.relList.supports !== "function" || !l.relList.supports("preload")) {
+        return;
+      }
+      const key = canonicalUrl(spec.url);
+      preloadedScriptUrls[key] = true;
+      l.rel = "preload";
+      l.as = "script";
+      l.href = spec.url;
+      if (spec.integrity) l.integrity = spec.integrity;
+      l.crossOrigin = "anonymous";
+      document.head.appendChild(l);
+    };
+
+    const injectStylesheet = (spec) => new Promise((resolve, reject) => {
+      const l = document.createElement("link");
+      l.rel = "stylesheet";
+      l.href = spec.href;
+      if (spec.integrity) l.integrity = spec.integrity;
+      l.crossOrigin = "anonymous";
+      l.onload = () => resolve();
+      l.onerror = () => reject(new Error(`stylesheet load failed: ${spec.href}`));
+      document.head.appendChild(l);
+    });
+
+    const fetchJson = (url) => fetch(url).then((r) => {
+      if (!r.ok) throw new Error(`HTTP ${r.status} ${url}`);
+      return r.json();
+    });
+
+    // Channel name allowlist — matches the regex enforced by promote-sdk.mjs
+    // and publish-manifest.mjs (VALID_CHANNEL: /^[a-zA-Z0-9_-]{1,64}$/). Used
+    // to validate the ?runtimeChannel debug override (also implicitly rejects
+    // "__proto__" / "constructor" / etc. prototype-member names).
+    const CHANNEL_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+
+    // ?runtimeChannel=X override — honored only for loopit_debug=1 visitors.
+    // v7 — returns the override string (or null if none/not authorized/invalid).
+    // Charset+length validation prevents (a) prototype-name keys from reaching
+    // channels{} lookup, (b) megabyte payloads bloating later error messages.
+    const resolveDebugChannel = (search) => {
+      const q = search.get("runtimeChannel");
+      if (!q || !CHANNEL_NAME_RE.test(q)) return null;
+      let isDebug = false;
+      try { isDebug = /(?:^|;\s*)loopit_debug=1(?:;|$)/.test(document.cookie || ""); }
+      catch (e) { /* document.cookie may throw in sandbox; treat as not-debug */ }
+      return isDebug ? q : null;
+    };
+
+    // resolve a unified manifest down to a single version entry with a
+    // flat vendor map.
+    //
+    // Channel pick priority: debug override > meta.manifestChannel >
+    // unified.default. Uses Object.prototype.hasOwnProperty to gate channel /
+    // version / vendor lookups so prototype member names (__proto__ /
+    // constructor / toString / valueOf / ...) can never resolve to inherited
+    // Object methods and silently shadow real channels.
+    //
+    // v2 vendor pack: top-level `raw.vendor` is an append-only map keyed by
+    // `<name>@<version>` (e.g. "react-stack@1.0.0"). versions[v].vendor is an
+    // array of those keys. This function resolves each key back to its {url,
+    // integrity} entry and returns a bare-name → entry map that applyManifest
+    // can consume verbatim (applyManifest doesn't care about versioning).
+    const resolveUnifiedEntry = (raw, baselineChannel, debugChannel) => {
+      const channels = raw.channels || {};
+      const versions = raw.versions || {};
+      const vendorPack = raw.vendor || {};
+      const candidates = [];
+      if (debugChannel) candidates.push(debugChannel);
+      if (baselineChannel) candidates.push(baselineChannel);
+      if (raw.default && candidates.indexOf(raw.default) === -1) candidates.push(raw.default);
+      let v = null;
+      let usedChannel = null;
+      for (let i = 0; i < candidates.length; i++) {
+        const k = candidates[i];
+        if (typeof k === "string" && hasOwn.call(channels, k) && typeof channels[k] === "string") {
+          v = channels[k];
+          usedChannel = k;
+          break;
+        }
+      }
+      if (!v) {
+        throw new Error(
+          "unified manifest: no channel match (tried [" + candidates.join(",") +
+          "]; available=[" + Object.keys(channels).join(",") + "])"
+        );
+      }
+      if (!hasOwn.call(versions, v)) {
+        throw new Error(
+          "unified manifest: version " + String(v) + " not present in versions{} (channel=" + usedChannel + ")"
+        );
+      }
+      const versionEntry = versions[v];
+      // Resolve vendor refs (v2 string array) → bare-name → {url, integrity} map.
+      const vendorRefs = Array.isArray(versionEntry.vendor) ? versionEntry.vendor : [];
+      const vendorMap = {};
+      for (let j = 0; j < vendorRefs.length; j++) {
+        const ref = vendorRefs[j];
+        if (typeof ref !== "string") continue;
+        if (!hasOwn.call(vendorPack, ref)) {
+          throw new Error(
+            "unified manifest: vendor pack missing ref \"" + ref + "\" referenced by version " + String(v)
+          );
+        }
+        // Strip @version suffix → bare name (applyManifest's vendor map shape).
+        vendorMap[String(ref).replace(/@[^@]+$/, "")] = vendorPack[ref];
+      }
+      const flatEntry = {
+        runtime: versionEntry.runtime,
+        vendor: vendorMap,
+      };
+      // scene3d (OPTIONAL): a separate 3D-scene hot-update IIFE pinned inline
+      // per version (sibling of runtime). Only present for versions that ship
+      // 3D; applyManifest injects it after runtime when the game requires it.
+      if (versionEntry.scene3d) flatEntry.scene3d = versionEntry.scene3d;
+      return { entry: flatEntry, channel: usedChannel, version: v };
+    };
+
+    const isScriptSpec = (s) => !!(s && typeof s === "object" && (s.kind === "script" || s.kind === undefined));
+
+    const isRuntimeSpec = (s) =>
+      isScriptSpec(s) && (
+        s.role === "runtime" ||
+        (typeof s.url === "string" && /(?:^|\/)loopit-runtime(?:\.[^/?#]+)?\.js(?:[?#]|$)/.test(s.url))
+      );
+
+    const isScene3dSpec = (s) =>
+      isScriptSpec(s) && (
+        s.role === "scene3d" ||
+        (typeof s.url === "string" && /(?:^|\/)loopit-scene3d(?:\.[^/?#]+)?\.js(?:[?#]|$)/.test(s.url))
+      );
+
+    const saveLKG = (projectId, contract, specs, loadedVendors, loadedScene3d) => {
+      if (!projectId || !contract || !specs || !specs.length) return;
+      try {
+        window.localStorage.setItem(`loopit:lkg:${projectId}`, JSON.stringify({
+          schemaVersion: LKG_VERSION,
+          contract: contract,
+          specs: specs,
+          requiredVendors: Array.isArray(loadedVendors) ? loadedVendors.slice() : [],
+          requiresScene3d: loadedScene3d === true,
+          expiresAt: Date.now() + LKG_TTL_MS,
+        }));
+      } catch (e) { /* quota; ignore */ }
+    };
+
+    const isValidLKGSpec = (s) => !!(s && typeof s === "object" && (
+      (s.kind === "stylesheet" && typeof s.href === "string" && s.href.trim().length > 0) ||
+      ((s.kind === "script" || s.kind === undefined) && typeof s.url === "string" && s.url.trim().length > 0)
+    ));
+
+    const readLKG = (projectId, contract, requiredVendors, requiresScene3d) => {
+      try {
+        const raw = window.localStorage.getItem(`loopit:lkg:${projectId}`);
+        if (!raw) return null;
+        const p = JSON.parse(raw);
+        if (p.schemaVersion !== LKG_VERSION) return null;
+        if (p.contract !== contract) return null;
+        if (typeof p.expiresAt === "number" && p.expiresAt < Date.now()) return null;
+        if (!Array.isArray(p.specs) || !p.specs.length) return null;
+        if (p.requiresScene3d !== undefined && typeof p.requiresScene3d !== "boolean") return null;
+        let hasRuntime = false;
+        let hasScene3d = false;
+        for (let i = 0; i < p.specs.length; i++) {
+          if (!isValidLKGSpec(p.specs[i])) return null;
+          if (isRuntimeSpec(p.specs[i])) hasRuntime = true;
+          if (isScene3dSpec(p.specs[i])) hasScene3d = true;
+        }
+        if (!hasRuntime) return null;
+        if (requiresScene3d === true && (p.requiresScene3d === false || !hasScene3d)) return null;
+        if (Array.isArray(requiredVendors) && requiredVendors.length > 0) {
+          if (!Array.isArray(p.requiredVendors)) return null;
+          const cachedVendors = {};
+          for (let j = 0; j < p.requiredVendors.length; j++) {
+            if (typeof p.requiredVendors[j] === "string") cachedVendors[p.requiredVendors[j]] = true;
+          }
+          for (let k = 0; k < requiredVendors.length; k++) {
+            const reqVendor = requiredVendors[k];
+            if (typeof reqVendor !== "string" || !hasOwn.call(cachedVendors, reqVendor)) return null;
+          }
+        }
+        return p;
+      } catch (e) { return null; }
+    };
+
+    const SRI_SHA384_RE = /^sha384-[A-Za-z0-9+/]{64}$/;
+    const isValidEmergencyScript = (spec) => {
+      if (!spec || typeof spec !== "object" || Array.isArray(spec)) return false;
+      if (typeof spec.url !== "string" || spec.url.indexOf("https://") !== 0) return false;
+      if (typeof URL === "function") {
+        try {
+          const parsed = new URL(spec.url);
+          if (parsed.protocol !== "https:" || parsed.username || parsed.password) return false;
+        } catch (e) {
+          return false;
+        }
+      } else if (/^https:\/\/[^/?#]*@/.test(spec.url) || !/^https:\/\/[^/?#\s]+/.test(spec.url)) {
+        return false;
+      }
+      return typeof spec.integrity === "string" && SRI_SHA384_RE.test(spec.integrity);
+    };
+
+    const validateEmergencyManifest = (manifest, requiredVendors, requiresScene3d, expectedAPILevel) => {
+      if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+        return "Invalid emergency SDK manifest";
+      }
+      if (manifest.apiLevel !== undefined &&
+          (typeof manifest.apiLevel !== "number" || manifest.apiLevel !== Math.floor(manifest.apiLevel) || manifest.apiLevel <= 0)) {
+        return "Emergency SDK manifest has an invalid apiLevel";
+      }
+      if (expectedAPILevel != null) {
+        const manifestApiLevel = manifest.apiLevel != null ? manifest.apiLevel : 1;
+        if (manifestApiLevel !== expectedAPILevel) {
+          return "Emergency SDK manifest API Level mismatch";
+        }
+      }
+      if (!isValidEmergencyScript(manifest.runtime)) {
+        return "Emergency SDK manifest has an invalid runtime entry";
+      }
+      if (!manifest.vendor || typeof manifest.vendor !== "object" || Array.isArray(manifest.vendor)) {
+        return "Emergency SDK manifest missing vendor map";
+      }
+      if (Array.isArray(requiredVendors) && requiredVendors.length > 0) {
+        for (let i = 0; i < requiredVendors.length; i++) {
+          const name = requiredVendors[i];
+          if (typeof name !== "string" || !name) {
+            return "Invalid requiredVendors entry";
+          }
+          if (!hasOwn.call(manifest.vendor, name) || !isValidEmergencyScript(manifest.vendor[name])) {
+            return "Emergency SDK manifest missing or invalid vendor: " + name;
+          }
+        }
+      } else {
+        const keys = Object.keys(manifest.vendor);
+        for (let j = 0; j < keys.length; j++) {
+          if (!isValidEmergencyScript(manifest.vendor[keys[j]])) {
+            return "Emergency SDK manifest has an invalid vendor: " + keys[j];
+          }
+        }
+      }
+      if (requiresScene3d === true && !isValidEmergencyScript(manifest.scene3d)) {
+        return "Emergency SDK manifest missing or invalid scene3d entry";
+      }
+      return null;
+    };
+
+    const assertRuntimeReady = (expectedAPILevel) => {
+      if (!window.__LoopitRuntime__) {
+        throw new Error("runtime loaded but __LoopitRuntime__ not attached");
+      }
+      const rt = window.__LoopitRuntime__;
+      const implemented = rt.implementsAPILevels || [];
+      if (expectedAPILevel != null && implemented.indexOf(expectedAPILevel) === -1) {
+        throw new Error(
+          `runtime ${rt.version} does not implement API Level ${expectedAPILevel} ` +
+          `(implements: [${implemented.join(",")}])`
+        );
+      }
+      return rt;
+    };
+
+    // applyManifest expects a "flat" entry: { runtime, vendor: { bareName: {url, integrity} } }.
+    // - In unified path, resolveUnifiedEntry projects the vendor pack into
+    //   this shape (versions[v].vendor refs → bare-name map).
+    // - In legacy v6 path (stable.json / CN phase-1), the response IS the flat manifest.
+    //
+    // `requiredVendors` filter (Option F vendor selectivity): when meta carries
+    // a non-empty `requiredVendors: string[]`, only inject vendor entries whose
+    // bare name is in the set. Lets 2D projects skip the ~5MB three-stack +
+    // rapier bundles (vite plugin computes this from `'three' in package.json
+    // dependencies` — same source-of-truth as embedded mode injectVendorScripts).
+    // Missing / empty `requiredVendors` → load all vendors in manifest (old
+    // metadata.json compat).
+    const applyManifest = (manifest, requiredVendors, requiresScene3d, expectedAPILevel, independentVendors) => {
+      if (!manifest || typeof manifest !== "object") {
+        return Promise.reject(new Error("invalid manifest"));
+      }
+      if (manifest.schemaVersion > SCHEMA_VERSION_MAX) {
+        return Promise.reject(new Error(`manifest schemaVersion ${manifest.schemaVersion} not supported`));
+      }
+      if (!manifest.runtime || !manifest.runtime.url) {
+        return Promise.reject(new Error("manifest missing runtime url"));
+      }
+      const needScene3d = requiresScene3d === true;
+      let vendorKeys = [];
+      if (Array.isArray(requiredVendors) && requiredVendors.length > 0) {
+        if (!manifest.vendor || typeof manifest.vendor !== "object" || Array.isArray(manifest.vendor)) {
+          return Promise.reject(new Error("manifest missing vendor map"));
+        }
+        const requiredSet = {};
+        for (let i = 0; i < requiredVendors.length; i++) {
+          const n = requiredVendors[i];
+          if (typeof n !== "string" || !n) {
+            return Promise.reject(new Error("invalid requiredVendors entry"));
+          }
+          if (!hasOwn.call(manifest.vendor, n)) {
+            return Promise.reject(new Error(`manifest missing required vendor: ${n}`));
+          }
+          requiredSet[n] = true;
+        }
+        const allKeys = Object.keys(manifest.vendor);
+        for (let j = 0; j < allKeys.length; j++) {
+          if (hasOwn.call(requiredSet, allKeys[j])) vendorKeys.push(allKeys[j]);
+        }
+      } else if (manifest.vendor && typeof manifest.vendor === "object" && !Array.isArray(manifest.vendor)) {
+        vendorKeys = Object.keys(manifest.vendor);
+      }
+      const vendorSpecs = [];
+      for (let i = 0; i < vendorKeys.length; i++) {
+        const vendorSpec = manifest.vendor[vendorKeys[i]];
+        if (!vendorSpec || !vendorSpec.url) {
+          return Promise.reject(new Error(`manifest missing vendor url: ${vendorKeys[i]}`));
+        }
+        vendorSpecs.push(vendorSpec);
+      }
+      // scene3d is a separate hot-update IIFE loaded ONLY for 3D games
+      // (requiresScene3d === true, set by the vite plugin when the bundle
+      // externalizes @seedleap/loopit-runtime/scene3d). It depends on the
+      // three-stack vendor + the runtime global, both injected before it, and
+      // attaches to window.__LoopitRuntime__.subpaths.scene3d and
+      // window.__LoopitScene3D__. Fail closed on BOTH primary and emergency
+      // paths when a 3D build's manifest omits scene3d so recovery runs.
+      const scene3dSpec = (needScene3d && manifest.scene3d && manifest.scene3d.url)
+        ? manifest.scene3d
+        : null;
+      if (needScene3d && !scene3dSpec) {
+        return Promise.reject(new Error("manifest missing required scene3d url"));
+      }
+      const orderedSpecs = vendorSpecs.concat([manifest.runtime], scene3dSpec ? [scene3dSpec] : []);
+      const sequentialVendors = independentVendors || useIndependentAsync;
+
+      // Preload all pending scripts in parallel without making them executable,
+      // then insert executable scripts sequentially (async=true) so a failure
+      // stops downstream execution immediately and leaves zero pending primary
+      // scripts behind to later overwrite fallback globals. On legacy engines
+      // without preload support, all tiers keep async=false ordering so
+      // fallback scripts never run ahead of a pending primary vendor.
+      if (sequentialVendors) {
+        for (let i = 1; i < vendorSpecs.length; i++) preloadScript(vendorSpecs[i]);
+      }
+      preloadScript(manifest.runtime);
+      if (scene3dSpec) preloadScript(scene3dSpec);
+
+      const loadVendors = sequentialVendors
+        ? vendorSpecs.reduce((chain, spec) => chain.then(() => injectScript(spec, useIndependentAsync)), Promise.resolve())
+        : Promise.all(vendorSpecs.map((spec) => injectScript(spec, false)));
+
+      return loadVendors
+        .then(() => {
+          const runtimeObserver = observeRuntimeAttach(expectedAPILevel);
+          return injectScript(manifest.runtime, useIndependentAsync).then(
+            () => {
+              const attached = runtimeObserver.hasFreshAttach();
+              runtimeObserver.restore();
+              if (!attached) {
+                throw new Error("runtime loaded but __LoopitRuntime__ not attached");
+              }
+            },
+            (err) => {
+              runtimeObserver.restore();
+              throw err;
+            }
+          );
+        })
+        .then(() => {
+          if (!scene3dSpec) return;
+          const activeRt = assertRuntimeReady(expectedAPILevel);
+          const priorScene3d = activeRt.subpaths && activeRt.subpaths.scene3d;
+          const priorScene3dGlobal = window.__LoopitScene3D__;
+          return injectScript(scene3dSpec, useIndependentAsync).then(() => {
+            const currentRt = window.__LoopitRuntime__;
+            const attachedScene3d = currentRt && currentRt.subpaths && currentRt.subpaths.scene3d;
+            if (!attachedScene3d || !window.__LoopitScene3D__ ||
+                (priorScene3d && attachedScene3d === priorScene3d) ||
+                (priorScene3dGlobal && window.__LoopitScene3D__ === priorScene3dGlobal)) {
+              throw new Error("scene3d loaded but did not attach to runtime");
+            }
+          });
+        })
+        .then(() => {
+          vendorAndRuntimeSpecs.length = 0;
+          for (let i = 0; i < orderedSpecs.length; i++) {
+            const spec = orderedSpecs[i];
+            const entry = { kind: "script", url: spec.url, integrity: spec.integrity || null };
+            if (spec === manifest.runtime) entry.role = "runtime";
+            else if (scene3dSpec && spec === scene3dSpec) entry.role = "scene3d";
+            vendorAndRuntimeSpecs.push(entry);
+          }
+          lastLoadedVendors = vendorKeys.slice();
+          lastLoadedScene3d = !!scene3dSpec;
+        });
+    };
+
+    const needsOptionalVendors = (meta) =>
+      meta.requiredOptionalVendors !== undefined &&
+      (!Array.isArray(meta.requiredOptionalVendors) || meta.requiredOptionalVendors.length > 0);
+
+    // Optional dependencies are pinned by the game build, independent of the SDK channel.
+    // Never put them in the bare-name vendor map or replay them from an older game's LKG.
+    const loadOptionalVendors = (raw, refs) => Promise.resolve().then(() => {
+      if (raw.schema !== "unified" || !Array.isArray(refs) || !raw.optionalVendors) {
+        throw new Error("Missing optional vendor configuration");
+      }
+      const specs = Object.create(null);
+      const versions = Object.create(null);
+      for (let i = 0; i < refs.length; i++) {
+        const key = refs[i];
+        const match = typeof key === "string" && /^(babylon|babylon-loaders|havok|havok-wasm)@(\d+\.\d+\.\d+)$/.exec(key);
+        if (!match || specs[match[1]]) throw new Error("Invalid optional vendor reference");
+        const spec = hasOwn.call(raw.optionalVendors, key) && raw.optionalVendors[key];
+        if (!spec || typeof spec.url !== "string" || spec.url.indexOf("https://") !== 0 ||
+            typeof spec.integrity !== "string" || !/^sha384-[A-Za-z0-9+/]{64}$/.test(spec.integrity)) {
+          throw new Error("Missing or invalid optional vendor: " + key);
+        }
+        specs[match[1]] = spec;
+        versions[match[1]] = match[2];
+      }
+      if (!specs.babylon ||
+          (specs["babylon-loaders"] && versions["babylon-loaders"] !== versions.babylon) ||
+          versions.havok !== versions["havok-wasm"]) {
+        throw new Error("Incompatible optional vendor references");
+      }
+      if (specs["babylon-loaders"]) preloadScript(specs["babylon-loaders"]);
+      const babylon = injectScript(specs.babylon, useIndependentAsync).then(() => {
+        if (!window.__vendor_Babylon) throw new Error("Babylon core global missing");
+        if (!specs["babylon-loaders"]) return;
+        return injectScript(specs["babylon-loaders"], useIndependentAsync).then(() => {
+          if (window.__vendor_BabylonLoaders !== window.__vendor_Babylon) {
+            throw new Error("Babylon loaders did not attach to core");
+          }
+        });
+      });
+      if (!specs.havok) return babylon;
+      const wasm = specs["havok-wasm"];
+      const wasmBytes = fetch(wasm.url, { integrity: wasm.integrity, mode: "cors", credentials: "omit" })
+        .then((response) => {
+          if (!response.ok) throw new Error("Havok WASM request failed");
+          return response.arrayBuffer();
+        });
+      return Promise.all([babylon, injectScript(specs.havok, useIndependentAsync), wasmBytes]).then((loaded) => {
+        const factory = window.__vendor_HavokPhysics;
+        if (typeof factory !== "function") throw new Error("Havok factory missing");
+        const wasmBinary = new Uint8Array(loaded[2]);
+        window.__loopitInitHavokPhysics = () => factory({ wasmBinary: wasmBinary });
+      });
+    });
+
+    // Preload all LKG scripts in parallel while preserving sequential execution
+    // so stylesheet barriers and prerequisite ordering remain intact on replay.
+    const applySpecs = (specs, expectedAPILevel, requiresScene3d) => {
+      if (!Array.isArray(specs) || !specs.length) {
+        return Promise.reject(new Error("invalid LKG specs"));
+      }
+      let hasRuntimeSpec = false;
+      let hasScene3dSpec = false;
+      for (let i = 0; i < specs.length; i++) {
+        if (!isValidLKGSpec(specs[i])) {
+          return Promise.reject(new Error("invalid LKG spec"));
+        }
+        if (isRuntimeSpec(specs[i])) hasRuntimeSpec = true;
+        if (isScene3dSpec(specs[i])) hasScene3dSpec = true;
+      }
+      if (!hasRuntimeSpec) {
+        return Promise.reject(new Error("LKG specs missing runtime script"));
+      }
+      if (requiresScene3d === true && !hasScene3dSpec) {
+        return Promise.reject(new Error("LKG specs missing scene3d script"));
+      }
+      for (let i = 0; i < specs.length; i++) {
+        if (specs[i].kind !== "stylesheet" && i > 0) {
+          preloadScript(specs[i]);
+        }
+      }
+      let runtimeAttached = false;
+      let scene3dAttached = false;
+      return specs.reduce(
+        (chain, s) => chain.then(() => {
+          if (s.kind === "stylesheet") {
+            return injectStylesheet({ href: s.href, integrity: s.integrity });
+          }
+          if (isRuntimeSpec(s)) {
+            const runtimeObserver = observeRuntimeAttach(expectedAPILevel);
+            return injectScript({ url: s.url, integrity: s.integrity }, useIndependentAsync).then(
+              () => {
+                const attached = runtimeObserver.hasFreshAttach();
+                runtimeObserver.restore();
+                if (!attached) {
+                  throw new Error("runtime loaded but __LoopitRuntime__ not attached");
+                }
+                assertRuntimeReady(expectedAPILevel);
+                runtimeAttached = true;
+              },
+              (rtErr) => {
+                runtimeObserver.restore();
+                throw rtErr;
+              }
+            );
+          }
+          if (isScene3dSpec(s)) {
+            if (!runtimeAttached) {
+              throw new Error("runtime loaded but __LoopitRuntime__ not attached");
+            }
+            const activeRt = assertRuntimeReady(expectedAPILevel);
+            const priorScene3d = activeRt.subpaths && activeRt.subpaths.scene3d;
+            const priorScene3dGlobal = window.__LoopitScene3D__;
+            return injectScript({ url: s.url, integrity: s.integrity }, useIndependentAsync).then(() => {
+              const currentRt = window.__LoopitRuntime__;
+              const attachedScene3d = currentRt && currentRt.subpaths && currentRt.subpaths.scene3d;
+              if (!attachedScene3d || !window.__LoopitScene3D__ ||
+                  (priorScene3d && attachedScene3d === priorScene3d) ||
+                  (priorScene3dGlobal && window.__LoopitScene3D__ === priorScene3dGlobal)) {
+                throw new Error("scene3d loaded but did not attach to runtime");
+              }
+              scene3dAttached = true;
+            });
+          }
+          return injectScript({ url: s.url, integrity: s.integrity }, useIndependentAsync);
+        }),
+        Promise.resolve()
+      ).then(() => {
+        if (!runtimeAttached) {
+          throw new Error("runtime loaded but __LoopitRuntime__ not attached");
+        }
+        if (requiresScene3d === true && !scene3dAttached) {
+          throw new Error("scene3d loaded but did not attach to runtime");
+        }
+      });
+    };
+
+    // Loaded runtime must implement the API level the bundle was built for.
+    const verifyRuntime = (meta) => {
+      const rt = assertRuntimeReady(meta.runtimeAPILevel);
+      if (meta.requiresGameRendering === true) {
+        const rendering = rt.exports && rt.exports.gameRendering;
+        if (!rendering || typeof rendering.createFrameLoop !== "function" ||
+            typeof rendering.observeCanvas !== "function" || typeof rendering.observeViewport !== "function") {
+          throw new Error("The loaded SDK does not provide shared game rendering");
+        }
+      }
+      // Stamp the actually-loaded runtime version into __ENV__ so telemetry
+      // distinguishes the authoring-time baseline (runtime_version, written
+      // by vite from package.json) from what bootstrap really got from the
+      // manifest. Without this, observability reports "this session ran
+      // 0.6.0" when the project bundle was authored against 0.6.0 but the
+      // CDN manifest actually served 0.6.1 (hot-update happy path).
+      if (typeof window !== "undefined") {
+        const env = window.__ENV__ || {};
+        env.runtime_actual_version = rt.version || null;
+        // scene3d ships as a separate hot-update IIFE; stamp its actually-loaded
+        // version too (parallel to runtime_actual_version) so telemetry can tell
+        // whether a 3D game's scene3d fix reached the session. Null for 2D games
+        // (scene3d not loaded) — distinguishable from a load failure by whether
+        // the game required it.
+        env.scene3d_actual_version =
+          (window.__LoopitScene3D__ && window.__LoopitScene3D__.version) || null;
+        window.__ENV__ = env;
+      }
+    };
+
+    // Project CSS + entry. Bundle-local — never go through manifest, always sibling.
+    const loadEntry = (meta) => {
+      if (needsOptionalVendors(meta) && !optionalVendorsReady) {
+        return Promise.reject(new Error("Optional game dependencies are not ready"));
+      }
+      const cssLoads = (meta.entry && meta.entry.css)
+        ? meta.entry.css.map((c) => injectStylesheet(c))
+        : [];
+      return Promise.all(cssLoads).then(
+        () => injectScript({ url: meta.entry.js, integrity: meta.entry.integrity }, useIndependentAsync, true)
+      );
+    };
+
+    // checkManifestLevel applies to legacy v6 manifests only (stable.json mirror,
+    // or projects scaffolded against an older stable.json URL). Unified manifest
+    // conveys api-level via `apiLevel` field + URL path; entries don't carry
+    // their own implementsAPILevels.
+    const checkManifestLevel = (manifest, projectLevel) => {
+      const levels = Array.isArray(manifest.implementsAPILevels)
+        ? manifest.implementsAPILevels
+        : (typeof manifest.runtimeAPILevel === "number" ? [manifest.runtimeAPILevel] : []);
+      if (projectLevel != null && levels.length > 0 && levels.indexOf(projectLevel) === -1) {
+        throw new Error(`API Level mismatch: project=${projectLevel}, manifest serves=${levels.join(",")}`);
+      }
+    };
+
+    const configureRoom = (meta) => {
+      const runtime = window.__LoopitRuntime__;
+      const colyseus = runtime.subpaths && runtime.subpaths.colyseus;
+      if (!meta.roomDeployment || !colyseus || colyseus.roomDeploymentVersion !== meta.roomDeployment.version ||
+          typeof colyseus.configureRoomDeployment !== "function" ||
+          typeof colyseus.createRoomKitSession !== "function" ||
+          (meta.requiresScene3d === true && (!runtime.subpaths.scene3d || !window.__LoopitScene3D__))) {
+        throw new Error("SDK did not attach the required multiplayer capabilities");
+      }
+      colyseus.configureRoomDeployment(meta.roomDeployment);
+    };
+
+    const start = () => {
+      // Kick off the hot-update manifest fetch in parallel with metadata.json
+      // when build-time LP_MANIFEST_URL is stamped. Starting it from JS rather
+      // than adding a <link rel="preload" as="fetch"> avoids WebKit's same-origin
+      // as="fetch" duplicate-request bug (game HTML and manifest share cdn-cf.loopit.me)
+      // while starting in the exact same turn as ./loopit-project-metadata.json.
+      const preloadedManifestUrl = (MANIFEST_URL && MANIFEST_URL.indexOf("__LP_") !== 0)
+        ? canonicalUrl(MANIFEST_URL)
+        : null;
+      const manifestPromise = preloadedManifestUrl
+        ? fetchJson(preloadedManifestUrl).then(
+            (raw) => ({ ok: true, raw: raw }),
+            (err) => ({ ok: false, err: err })
+          )
+        : null;
+
+      return fetchJson("./loopit-project-metadata.json").then((meta) => {
+      if (!meta || typeof meta !== "object" || Array.isArray(meta)) {
+        invalidMetaError = "loopit-project-metadata.json is invalid";
+        throw new Error(invalidMetaError);
+      }
+      if (meta.requiresScene3d !== undefined && typeof meta.requiresScene3d !== "boolean") {
+        invalidMetaError = "loopit-project-metadata.json has invalid requiresScene3d";
+        throw new Error(invalidMetaError);
+      }
+      if (meta.requiredVendors !== undefined) {
+        if (!Array.isArray(meta.requiredVendors)) {
+          invalidMetaError = "loopit-project-metadata.json has invalid requiredVendors";
+          throw new Error(invalidMetaError);
+        }
+        for (let i = 0; i < meta.requiredVendors.length; i++) {
+          if (typeof meta.requiredVendors[i] !== "string" || !meta.requiredVendors[i].trim()) {
+            invalidMetaError = "loopit-project-metadata.json has invalid requiredVendors entry";
+            throw new Error(invalidMetaError);
+          }
+        }
+      }
+      const requiresScene3d = meta.requiresScene3d === true;
+      cachedMeta = meta;
+      lkgKey = meta.projectId || "default";
+      if (!meta.manifestUrl) {
+        throw new Error("loopit-project-metadata.json missing manifestUrl");
+      }
+      const boundRoom = hasOwn.call(meta, "roomDeployment");
+      const debugChannel = resolveDebugChannel(new URLSearchParams(window.location.search));
+      // v7 — manifest URL is `/api-level-N/manifest.json` (unified) for new
+      // projects, OR `/api-level-N/stable.json` (legacy v6) for projects that
+      // were build-time-pinned to the old per-channel URL (and for CN bootstrap
+      // phase-1 — see multi-env-channels.md §3.3). Channel selection happens
+      // AFTER fetch by reading the unified channels{} map; the legacy branch
+      // below handles the stable.json case.
+
+      // Reuse the speculative fetch when URLs match canonically; if the
+      // speculative attempt fails (before or after metadata arrives), fall
+      // back to one authoritative fetchJson(meta.manifestUrl) so a transient
+      // early outage never regresses compared to the sequential flow.
+      const manifestFetch = (manifestPromise && canonicalUrl(meta.manifestUrl) === preloadedManifestUrl)
+        ? manifestPromise.then((res) => res.ok ? res.raw : fetchJson(meta.manifestUrl))
+        : fetchJson(meta.manifestUrl);
+
+      return manifestFetch
+        .then((raw) => {
+          let manifestEntry;
+          let usedChannel = null;
+          let usedVersion = null;
+          if (raw && raw.schema === "unified") {
+            // Sanity cross-check api-level (URL path vs manifest.apiLevel).
+            if (meta.runtimeAPILevel != null && raw.apiLevel != null
+                && Number(raw.apiLevel) !== Number(meta.runtimeAPILevel)) {
+              throw new Error(
+                "API Level mismatch: project=" + meta.runtimeAPILevel +
+                ", unified.apiLevel=" + raw.apiLevel
+              );
+            }
+            // Detect un-substituted placeholder (older scaffold or build without
+            // vite plugin running) — fall back to DEFAULT_CHANNEL rather than
+            // looking up "__LP_MANIFEST_CHANNEL__" in channels{} (would always
+            // miss + force the unified.default fallback, but waste a lookup
+            // and surface a confusing channel string in telemetry).
+            const metaCh = meta.manifestChannel ? String(meta.manifestChannel) : "";
+            const baseline = (metaCh && metaCh.indexOf("__LP_") !== 0)
+              ? metaCh
+              : DEFAULT_CHANNEL;
+            const resolved = resolveUnifiedEntry(raw, baseline, debugChannel);
+            manifestEntry = resolved.entry;
+            usedChannel = resolved.channel;
+            usedVersion = resolved.version;
+          } else {
+            // Legacy v6 manifest (stable.json mirror, CN phase-1, or older
+            // pre-unified projects) — response IS the full manifest, no
+            // channels{} map to switch between.
+            //
+            // `?runtimeChannel=X` debug override is intentionally NOT honored
+            // here: v6 has a single embedded version per file, so there is no
+            // alternative channel to switch to. The override only works in
+            // unified path (above). CN phase-1 + old stable.json builds must
+            // wait for CN bucket to host unified manifest before debug-channel
+            // switching becomes possible. See multi-env-channels-runbook.md §4.
+            checkManifestLevel(raw, meta.runtimeAPILevel);
+            manifestEntry = raw;
+          }
+          // Stamp resolved channel/version into __ENV__ for telemetry.
+          if (typeof window !== "undefined" && usedChannel) {
+            const env = window.__ENV__ || {};
+            env.runtime_channel_resolved = usedChannel;
+            env.runtime_version_resolved = usedVersion;
+            window.__ENV__ = env;
+          }
+          const runtimeLoad = applyManifest(manifestEntry, meta.requiredVendors, requiresScene3d, meta.runtimeAPILevel);
+          if (!needsOptionalVendors(meta)) return runtimeLoad;
+          // Start both in parallel. A Runtime error may use LKG only after the
+          // exact optional vendors for this entry have finished loading.
+          return Promise.all([
+            loadOptionalVendors(raw, meta.requiredOptionalVendors).then(() => { optionalVendorsReady = true; }),
+            runtimeLoad.then(() => null, (err) => err),
+          ]).then((results) => { if (results[1]) throw results[1]; });
+        })
+        .then(() => {
+          verifyRuntime(meta);
+          if (boundRoom) {
+            configureRoom(meta);
+          } else {
+            // Save LKG before entry so an entry-side bug doesn't poison the snapshot.
+            saveLKG(lkgKey, meta.runtimeAPILevel, vendorAndRuntimeSpecs.slice(), lastLoadedVendors, lastLoadedScene3d);
+          }
+          return loadEntry(meta);
+        })
+        .catch((err) => {
+          // LKG fallback: replay last-known-good with SRI re-verification.
+          if (boundRoom || (needsOptionalVendors(meta) && !optionalVendorsReady)) throw err;
+          const lkg = readLKG(lkgKey, meta.runtimeAPILevel, meta.requiredVendors, requiresScene3d);
+          if (!lkg) throw err;
+          return applySpecs(lkg.specs, meta.runtimeAPILevel, requiresScene3d)
+            .then(() => { verifyRuntime(meta); return loadEntry(meta); })
+            .catch(() => { throw err; });  // re-throw primary err for outer handler
+        });
+      });
+    };
+
+    start().catch((err) => {
+      const msg = err && err.message;
+      if (invalidMetaError) {
+        showFallback("Could not load runtime", invalidMetaError);
+        return;
+      }
+      if (cachedMeta && hasOwn.call(cachedMeta, "roomDeployment")) {
+        showFallback("Could not load multiplayer", msg);
+        return;
+      }
+      if (cachedMeta && needsOptionalVendors(cachedMeta) && !optionalVendorsReady) {
+        showFallback("Could not load game dependencies", msg);
+        return;
+      }
+      const requiresScene3d = !!(cachedMeta && cachedMeta.requiresScene3d === true);
+      const hasFallbackManifest = !!(cachedMeta && hasOwn.call(cachedMeta, "fallbackManifest") && cachedMeta.fallbackManifest !== undefined);
+      const hasGameRenderingFallback = !!(cachedMeta && hasOwn.call(cachedMeta, "gameRenderingFallback") && cachedMeta.gameRenderingFallback !== undefined);
+      if (cachedMeta && (cachedMeta.requiresGameRendering === true || hasFallbackManifest || hasGameRenderingFallback)) {
+        const emergencyManifest = hasFallbackManifest ? cachedMeta.fallbackManifest : cachedMeta.gameRenderingFallback;
+        if (!emergencyManifest) {
+          showFallback(
+            "Could not load runtime",
+            cachedMeta.requiresGameRendering === true
+              ? "A compatible emergency SDK was not packaged with this game."
+              : "Invalid emergency SDK manifest"
+          );
+          return;
+        }
+        if (!supportsScriptIntegrity()) {
+          showFallback("Could not load runtime", "Browser lacks Subresource Integrity support required for emergency fallback");
+          return;
+        }
+        const validationError = validateEmergencyManifest(
+          emergencyManifest,
+          cachedMeta.requiredVendors,
+          requiresScene3d,
+          cachedMeta.runtimeAPILevel
+        );
+        if (validationError) {
+          showFallback("Could not load runtime", validationError);
+          return;
+        }
+        // A failed manifest fetch can leave the page without any vendor globals.
+        // Replay pinned vendors + runtime (+ scene3d) with SRI and verify API level.
+        return applyManifest(emergencyManifest, cachedMeta.requiredVendors, requiresScene3d, cachedMeta.runtimeAPILevel, true)
+          .then(() => { verifyRuntime(cachedMeta); return loadEntry(cachedMeta); })
+          .catch((fallbackError) => showFallback("Could not load runtime", (fallbackError && fallbackError.message) || msg));
+      }
+      if (requiresScene3d) {
+        showFallback("Could not load runtime", "Legacy baseline runtime cannot satisfy requiresScene3d");
+        return;
+      }
+      // Older entries without an embedded emergency manifest retain the legacy baseline URL.
+      if (FALLBACK_RUNTIME_URL && FALLBACK_RUNTIME_URL.indexOf("__LP_") !== 0) {
+        const legacyObserver = observeRuntimeAttach(cachedMeta ? cachedMeta.runtimeAPILevel : null);
+        injectScript({ url: FALLBACK_RUNTIME_URL }, useIndependentAsync)
+          .then(() => {
+            const attached = legacyObserver.hasFreshAttach();
+            legacyObserver.restore();
+            if (!cachedMeta) {
+              // meta fetch itself failed earlier; without entry path the page
+              // would white-screen — surface the original error explicitly.
+              showFallback("Could not load runtime", msg);
+              return;
+            }
+            if (!attached) {
+              throw new Error("runtime loaded but __LoopitRuntime__ not attached");
+            }
+            verifyRuntime(cachedMeta);
+            return loadEntry(cachedMeta);
+          })
+          .catch((legacyErr) => {
+            legacyObserver.restore();
+            showFallback("Could not load runtime", (legacyErr && legacyErr.message) || msg);
+          });
+      } else {
+        showFallback("Could not load runtime", msg);
+      }
+    });
+  })();
+</script>

@@ -1,0 +1,18 @@
+{
+  "$comment": "Project metadata schema v2. carmack variant of leap_flow's scaffold template: ships VALID JSON with neutral defaults (no bare __LP_*__ placeholders) because the standard template is cp-deployed without a scaffold pass. EVERY env-dependent field (API Levels, manifestUrl, manifestChannel, referenceRuntimeVersion, contractPkgVersionLock, runtimeMode) plus projectId and entry.js/css is stamped at build time by the loopit-stamp-metadata vite plugin from LP_* env injected per session by the agent build tool. Look at dist/ for shipping values; this file is the input copy.",
+  "schemaVersion": 2,
+  "projectId": "__LP_PROJECT_ID__",
+  "runtimeMode": "external",
+  "runtimeAPILevel": 0,
+  "authoringAPILevel": 0,
+  "bridgeAPILevel": 0,
+  "contractPkgVersionLock": "",
+  "referenceRuntimeVersion": "",
+  "manifestUrl": "",
+  "manifestChannel": "stable",
+  "requiresScene3d": false,
+  "entry": {
+    "js": "./project-entry.js",
+    "css": []
+  }
+}

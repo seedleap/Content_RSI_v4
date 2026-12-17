@@ -1,0 +1,9 @@
+# The room server installs on its own (pnpm --dir server install). Its tools need no
+# install scripts: pnpm 10 skips them with a warning, pnpm 11 and later refuse to install
+# until each one is decided, so decide them here.
+ignoredBuiltDependencies:
+  - esbuild
+  - msgpackr-extract
+allowBuilds:
+  esbuild: false
+  msgpackr-extract: false
