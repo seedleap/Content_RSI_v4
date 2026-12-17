@@ -11,8 +11,8 @@ type Method = {
 export type Snapshot = {runId:string, methodId:string, digest:string}
 export type Game = {
   schemaVersion:1, gameId:string, title:string, url:string,
-  createdAt:string, updatedAt:string, threadId?:string, draft?:string,
-  status:'creating'|'prototype'|'integrating'|'checking'|'ready'|'failed'|'blocked',
+  createdAt:string, updatedAt:string, threadId?:string, draft?:string, localOnly?:boolean,
+  status:'creating'|'prototype'|'integrating'|'checking'|'ready'|'failed'|'blocked'|'interrupted',
   run:{
     runId:string, methodId:string, phase:'create'|'integrate'|'done',
     repairs:number, inputTokens:number|null, outputTokens:number|null

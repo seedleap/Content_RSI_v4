@@ -108,9 +108,10 @@ function cli(expectedExit:number,...args:string[]){
 const ledger=(id:string)=>JSON.parse(readFileSync(join(games,id,'game.json'),'utf8'))
 try{
   installMocks()
-  // The machine dies during round one, Ctrl+C stops round two. Each time the
-  // same game continues with `resume`, in the same session and workspace.
-  writeFileSync(join(root,'interrupts'),'create kill\nintegrate sigint\n')
+  // The machine dies in round one, the connection drops in round two and Ctrl+C
+  // stops the repair. Each time `resume` continues the same game in the same
+  // session and workspace, until the single repair passes the real checks.
+  writeFileSync(join(root,'interrupts'),'create kill\nintegrate drop\nrepair sigint\n')
   const crashed=start('make',review,'--local-only')
   assert.equal(crashed.signal,'SIGKILL')
   const [gameId,...others]=readdirSync(games)
@@ -118,13 +119,21 @@ try{
   const home=join(games,gameId)
   const session=ledger(gameId).threadId
   assert.ok(session && existsSync(join(home,'.writer')))
-  assert.equal(cli(0,'status',gameId).status,'creating')
-  const stopped=cli(130,'resume',gameId,'--local-only')
-  assert.notEqual(stopped.status,'ready')
+  const pending=cli(0,'status',gameId)
+  assert.equal(pending.status,'creating')
+  assert.equal(pending.resume,'npm run -s v4 -- resume '+gameId)
+  const dropped=cli(1,'resume',gameId)
+  assert.equal(dropped.status,'blocked')
+  assert.equal(dropped.repairs,0)
+  assert.equal(dropped.resume,'npm run -s v4 -- resume '+gameId)
+  assert.ok(!existsSync(join(home,'.writer')))
   const original=digestSource(join(home,'prototype'))
   assert.equal(ledger(gameId).prototype.digest,original)
-  assert.ok(!existsSync(join(home,'.writer')))
-  const game=cli(0,'resume',gameId,'--local-only')
+  const stopped=cli(130,'resume',gameId)
+  assert.equal(stopped.status,'interrupted')
+  assert.equal(stopped.repairs,1)
+  assert.equal(stopped.resume,'npm run -s v4 -- resume '+gameId)
+  const game=cli(0,'resume',gameId)
   assert.equal(game.gameId,gameId)
   assert.equal(game.status,'ready')
   assert.equal(game.repairs,1)
@@ -133,15 +142,14 @@ try{
   assert.equal(game.current.digest,digestSource(join(home,'current')))
   assert.deepEqual(readdirSync(games),[gameId])
   const history=readFileSync(turns,'utf8')
-  assert.deepEqual(history.trim().split('\n'),['create kill','create','integrate sigint','integrate','repair'])
+  assert.deepEqual(history.trim().split('\n'),['create kill','create','integrate drop','integrate','repair sigint','repair'])
   assert.equal(readFileSync(join(root,'interrupts'),'utf8'),'')
-  assert.ok(!existsSync(calls))
-  // A delivered game has nothing left to resume: no new turn, no release.
-  start('resume',gameId,'--local-only')
+  // A delivered local game has nothing left to resume: no new turn, no release.
+  assert.equal(cli(0,'resume',gameId).publication,'local-only')
   assert.equal(readFileSync(turns,'utf8'),history)
   assert.ok(!existsSync(calls))
   assert.equal(ledger(gameId).current.digest,game.current.digest)
-  console.log('首轮崩溃和接入轮中断后，按编号续作仍在同一会话完成原型、接入和一次返修，本地验收通过')
+  console.log('首轮崩溃、接入断线和返修中断后，按编号续作仍在同一会话完成原型、接入和一次返修，本地验收通过，再次续作不重做也不发布')
 
   const project=join(home,'work','loopit')
   for(const cwd of [project,join(project,'server')]){

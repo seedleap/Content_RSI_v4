@@ -32,7 +32,7 @@ export function bind(g:Game, id?:string){
   g.threadId=id
 }
 
-export function create(root:string,link:string,actor:Actor,opts:{id?:string,title?:string}={}){
+export function create(root:string,link:string,actor:Actor,opts:{id?:string,title?:string,localOnly?:boolean}={}){
   const url=reviewLink(link)
   mkdirSync(root,{recursive:true})
   const at=now(), gameId=opts.id??nextGameId(root,new Date(at))
@@ -43,7 +43,7 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,titl
   if(lstatSync(dir,{throwIfNoEntry:false}))throw new Error('该编号已存在，请换新编号')
   const temp=mkdtempSync(join(root,'.new-'))
   try{
-    const g:Game={schemaVersion:1,gameId,title,url,createdAt:at,updatedAt:at,status:'creating',run:beginRun(temp,actor)}
+    const g:Game={schemaVersion:1,gameId,title,url,localOnly:opts.localOnly,createdAt:at,updatedAt:at,status:'creating',run:beginRun(temp,actor)}
     logState(temp,g,'started')
     renameSync(temp,dir)
     return g
@@ -71,10 +71,11 @@ export function instructions(dir:string,g:Game){
   if(!lstatSync(work,{throwIfNoEntry:false})?.isDirectory())throw new Error('接入副本缺失，停止接入')
   return {phase,work,prompt:method.integrate,actor}
 }
-export function fail(dir:string,g:Game,e:unknown,blocked=false){
-  g.status=blocked?'blocked':'failed'
+// A stop requested by the user is not a verdict. Keep it apart so resume can rerun the step.
+export function fail(dir:string,g:Game,e:unknown,blocked=false,stopped=false){
+  g.status=stopped?'interrupted':blocked?'blocked':'failed'
   g.problem=safeLine(e instanceof Error?e.message:String(e))
-  logState(dir,g,blocked?'blocked':'failed')
+  logState(dir,g,g.status)
 }
 function checkPrototype(folder:string){
   if(existsSync(join(folder,'loopit')))throw new Error('原型包含预留的 loopit/，请移开该目录')
@@ -109,8 +110,10 @@ export async function savePrototype(dir:string,g:Game,signal:AbortSignal,probe?:
     assertDigest(tmp,digest)
     assertDigest(workPath(dir,g),digest)
     const dest=join(dir,'prototype')
-    if(lstatSync(dest,{throwIfNoEntry:false}))throw new Error('原型已存在，拒绝覆盖')
-    renameSync(tmp,dest)
+    // A crash can land between the rename and the ledger. Adopt only the identical seal.
+    const sealed=lstatSync(dest,{throwIfNoEntry:false})
+    if(sealed && (!sealed.isDirectory() || digestSource(dest)!==digest))throw new Error('原型已存在，拒绝覆盖')
+    if(!sealed)renameSync(tmp,dest)
     g.prototype={runId:g.run.runId,methodId:g.run.methodId,digest}
     g.status='prototype'
     delete g.problem
@@ -124,7 +127,6 @@ export function integrate(dir:string,g:Game) {
   if(!g.prototype || g.run.phase!=='create' || g.current)throw new Error('仅可接入已封存的新作原型')
   bind(g,g.threadId)
   const work=join(dir,'work')
-  if(lstatSync(work,{throwIfNoEntry:false}))throw new Error('工作副本已有文件，拒绝覆盖')
   const method=readMethod(dir,g.run.methodId)
   const tmp=mkdtempSync(join(dir,'.integration-'))
   try{
@@ -132,7 +134,11 @@ export function integrate(dir:string,g:Game) {
     assertDigest(tmp,g.prototype.digest)
     installBase(tmp)
     assertDigest(join(tmp,'loopit'),method.foundationHash)
-    renameSync(tmp,work)
+    // Only an untouched copy from an interrupted switch may stand in for a fresh one.
+    const copied=lstatSync(work,{throwIfNoEntry:false})
+    if(copied && (!copied.isDirectory() || digestSource(work)!==digestSource(tmp)))
+      throw new Error('工作副本已有文件，拒绝覆盖')
+    if(!copied)renameSync(tmp,work)
     g.run.phase='integrate'
     g.status='integrating'
     delete g.problem
@@ -163,7 +169,7 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
     assertDigest(join(dir,'prototype'),g.prototype.digest)
     return accept(dir,g,temp,digest)
   }catch(e){
-    if(!existsSync(join(dir,'.switch','intent.json')))fail(dir,g,e)
+    if(!existsSync(join(dir,'.switch','intent.json')))fail(dir,g,e,false,signal.aborted)
     throw e
   }finally{rmSync(temp,{recursive:true,force:true})}
 }

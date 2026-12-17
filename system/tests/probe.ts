@@ -10,9 +10,11 @@ import { verify } from '../workshop/check.ts'
 import { repo } from '../workshop/files.ts'
 
 // The workflow fixture must resume the original thread for integration and repair.
-// Lines in `interrupts` next to the fixture (`create kill`, `integrate sigint`)
-// stop the CLI once during that round, after the session is on record and part
-// of the work is on disk. The following `resume` must continue the same round.
+// Lines in `interrupts` next to the fixture (`create kill`, `integrate drop`,
+// `repair sigint`) stop that round once, after the session is on record and part
+// of the work is on disk: the machine dies, the connection drops or Ctrl+C reaches
+// the CLI. Only `resume` may finish the round: same thread, same workspace, and the
+// original request after a continuation note. A finished round is never sent again.
 export function mockCodex(review:string) {
   const args = process.argv.slice(2)
   const prompt = readFileSync(0, 'utf8')
@@ -26,10 +28,22 @@ export function mockCodex(review:string) {
   const component = join(project, 'src/Game.tsx')
   const instructions = args.find(a => a.startsWith('developer_instructions='))
   assert.ok(instructions, '缺少调度说明')
-  const draft = join(root, 'draft')
   const firstRound = !existsSync(project)
   // The integration prompt mentions firstAction as well. Only a repair quotes the failed check.
   const phase = firstRound ? 'create' : /未发现玩法调用 firstAction/.test(prompt) ? 'repair' : 'integrate'
+  const turns = join(root, 'turns.log')
+  const earlier = (existsSync(turns) ? readFileSync(turns, 'utf8').split('\n') : []).filter(l => l.split(' ')[0] === phase)
+  assert.ok(earlier.every(line => line.includes(' ')), phase + ' 已完成，不应再次派发')
+  const resumed = earlier.length > 0
+  const sent = join(root, 'prompt-' + phase)
+  if (resumed) {
+    const original = readFileSync(sent, 'utf8')
+    assert.ok(prompt !== original && prompt.endsWith('\n\n' + original), '续作应在续作说明后附本轮原始要求')
+    assert.equal(work, readFileSync(join(root, 'cwd-' + phase), 'utf8'))
+  } else {
+    writeFileSync(sent, prompt)
+    writeFileSync(join(root, 'cwd-' + phase), work)
+  }
   const plan = join(root, 'interrupts')
   const pending = existsSync(plan) ? readFileSync(plan, 'utf8').split('\n').filter(Boolean) : []
   const stop = pending.find(line => line.startsWith(phase + ' '))?.split(' ')[1]
@@ -37,14 +51,13 @@ export function mockCodex(review:string) {
   if (firstRound) {
     // Round one never learns about the foundation, also when it is resumed.
     assert.doesNotMatch(prompt + instructions, /loopit|1214|底座|INTEGRATION|接入/i)
-    if (resume < 0) {
+    if (resumed) {
+      assert.equal(args[resume + 1], thread)
+      assert.equal(readFileSync('index.html', 'utf8'), '<p>draft</p>')
+    } else {
+      assert.ok(resume < 0)
       assert.deepEqual(readdirSync(work), [])
       assert.equal(prompt, template('create').replace('{{review_url}}', review))
-      writeFileSync(draft, work)
-    } else {
-      assert.equal(args[resume + 1], thread)
-      assert.equal(work, readFileSync(draft, 'utf8'))
-      assert.equal(readFileSync('index.html', 'utf8'), '<p>draft</p>')
     }
     writeFileSync('index.html', stop ? '<p>draft</p>' :
       '<button>0</button><script>document.querySelector("button").onclick=e=>e.target.innerText++</script>')
@@ -54,7 +67,8 @@ export function mockCodex(review:string) {
     assert.match(instructions, /封存/)
     assert.ok(existsSync('index.html') && existsSync(join(project, 'INTEGRATION.md')))
     if (phase === 'integrate') {
-      if (!existsSync(join(project, 'server/probe.test.ts'))) {
+      if (resumed) assert.ok(existsSync(join(project, 'server/probe.test.ts')), '续作应保留中断前的接入改动')
+      else {
         assert.equal(prompt, template('integrate').trim())
         writeProbe(project)
       }
@@ -63,14 +77,14 @@ export function mockCodex(review:string) {
       writeFileSync(component, readFileSync(component, 'utf8').replace('game.missingAction(', 'game.firstAction('))
     }
   }
-  appendFileSync(join(root, 'turns.log'), phase + (stop ? ' ' + stop : '') + '\n')
+  appendFileSync(turns, phase + (stop ? ' ' + stop : '') + '\n')
   console.log(JSON.stringify({type:'thread.started',thread_id:thread}))
   if (stop) return interrupt(join(root, 'games'), thread, stop)
   console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Local fixture ' + phase}}))
   console.log(JSON.stringify({type:'turn.completed'}))
 }
 
-// Wait until the CLI has recorded the session, then crash it or press Ctrl+C.
+// Wait until the CLI has recorded the session, then crash it, drop the stream or press Ctrl+C.
 function interrupt(games:string, thread:string, how:string) {
   const pause = (ms:number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
   const bound = () => existsSync(games) && readdirSync(games).some(id => {
@@ -82,6 +96,11 @@ function interrupt(games:string, thread:string, how:string) {
   if (how === 'kill') {
     process.kill(process.ppid, 'SIGKILL')
     process.exit(0)
+  }
+  // The stream ends without a completed turn, as when the network drops.
+  if (how === 'drop') {
+    process.exitCode = 1
+    return
   }
   assert.equal(how, 'sigint')
   process.kill(process.ppid, 'SIGINT')
