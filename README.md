@@ -2,6 +2,8 @@
 
 一次输入一条公开测评链接，由同一个 Codex 会话制作游戏原型、接入 Loopit 和返修。**默认验收通过后公开发布到测试号和一个正式号。只想在本机试玩时加 `--local-only`。**
 
+用 `git worktree list` 查看目录。第一项是主目录，固定在 `main`。下文的作品命令都在主目录根部执行，使用同一份本机游戏库。修改仓库代码或文档时使用[独立开发目录](#开发约定)。
+
 ## 从本机试玩开始
 
 准备 Node.js 22.16 或更高版本、pnpm 10、已登录的 Codex CLI，以及已登录测评网站的桌面 Chrome。首次制作前请按下方「观看测评」配置 Chrome。在仓库根目录安装依赖。
@@ -91,9 +93,35 @@ npm run -s v4 -- recommend game_1217_0001 --apply    # 申请：默认 500 VV，
 
 默认使用本机 Loopit 工具包、`~/.loopit-profiles/staging` 和 `~/.loopit-publisher-private/official-accounts.json` 中的启用账号。首次随机选正式号并绑定。自定义 `CONTENT_RSI_V4_GAMES_DIR` 时，发布还需显式提供 `CONTENT_RSI_V4_STAGING_HOME` 与 `CONTENT_RSI_V4_PROD_HOME` 两个独立目录，可用 `CONTENT_RSI_V4_LOOPIT_BIN` 指定可执行文件绝对路径。不要把登录文件放进仓库。
 
+## 开发约定
+
+每项开发使用一个独立的 Git worktree。已有任务直接复用原目录。新任务从 `origin/main` 创建分支。以 `improve-checks` 为例，从主目录执行以下命令。
+
+```sh
+git fetch origin main
+git worktree add --no-track -b codex/improve-checks "$HOME/.codex/worktrees/improve-checks/Content_RSI_v4" origin/main
+cd "$HOME/.codex/worktrees/improve-checks/Content_RSI_v4"
+npm ci
+```
+
+编辑、测试、提交、变基和解决冲突都在开发目录进行。通过 PR 合入 `main`。
+
+`git fetch` 更新远程跟踪分支，主目录的文件保持原样。需要同步时，确认主目录位于 `main`、工作区干净且没有作品任务运行，再在主目录手动执行 `git pull --ff-only origin main`。无法快进时保留现场，不强制重置。
+
+### 修改制作流程
+
+保持两轮渐进式披露，`make` 和 `resume` 使用同一顺序。
+
+1. 首轮只把创作提示和测评链接交给制作会话，在仓库和游戏库之外的空目录做原型。首轮中断后只续接本作原会话和原草稿目录。
+2. 原型通过启动检查并封存后，才把 1214 底座放进原型副本，向原会话发送接入要求。验收失败由原会话返修一次。
+
+两轮提示词按原文发送，续作只在原文前加续作说明。外层会话说明只写工作目录和边界。改动流程时补上对应测试，把操作细节写在 README 的相应章节。`AGENTS.md` 只保留目录分工和调度边界。
+
 ## 开发验证
 
 产线和提示词基于 [71ede4e](https://github.com/seedleap/Content_RSI_v3/commit/71ede4e4c923e4f1922b84c209b5a205077476c0) 整理，1214 底座同步自 [923f88a](https://github.com/seedleap/Content_RSI_v3/tree/923f88a266ef4c0419889c773cf45281f9ccbd15/method/foundation)。检出本仓库即可安装，运行时无需原仓库或旧游戏库。
+
+在开发目录运行以下命令。测试只用临时游戏库和模拟账号，不做真实制作、上传或公开发布。
 
 ```sh
 npm run build
