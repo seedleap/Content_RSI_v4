@@ -9,6 +9,9 @@ type Method = {
   actor:Actor, create:string, integrate:string, foundationHash:string, checksHash:string
 }
 export type Snapshot = {runId:string, methodId:string, digest:string}
+// 工坊自己测到的玩法证据。core 为 verified 才表示真实触控后底座在正式局记录了首个核心操作。
+export type Evidence = {touch:'combo'|'single'} & (
+  {core:'verified', action:string, steps:number} | {core:'unverified', problem:string})
 export type Game = {
   schemaVersion:1, gameId:string, title:string, url:string,
   createdAt:string, updatedAt:string, threadId?:string, draft?:string, localOnly?:boolean,
@@ -17,11 +20,20 @@ export type Game = {
     runId:string, methodId:string, phase:'create'|'integrate'|'done',
     repairs:number, inputTokens:number|null, outputTokens:number|null
   },
-  prototype?:Snapshot, current?:Snapshot, problem?:string
+  prototype?:Snapshot, current?:Snapshot, problem?:string, evidence?:Evidence & {digest:string}
 }
 export const now = ()=>new Date().toISOString()
 export function checkHash(){
-  return sha(['check.ts','foundation.ts','connection.ts','runtime.ts','touch.ts'].map(f=>sha(readFileSync(join(import.meta.dirname,f)))).join('/'))
+  return sha(['check.ts','foundation.ts','connection.ts','runtime.ts','touch.ts','roomCheck.ts'].map(f=>sha(readFileSync(join(import.meta.dirname,f)))).join('/'))
+}
+export function evidenceOf(g:Game){
+  return g.current && g.evidence?.digest===g.current.digest ? g.evidence : undefined
+}
+// 未证实玩家能完成首个核心操作的成品只在本机签收，由人工确认后再 publish。
+export function heldReason(g:Game){
+  const e=evidenceOf(g)
+  if(e?.core==='verified')return
+  return '首个核心操作未经工坊回放证实，未自动公开。人工试玩确认后运行 publish。'+(e?.problem??'缺少验收证据')
 }
 export function beginRun(dir:string, actor:Actor):Game['run'] {
   const prompt=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8')

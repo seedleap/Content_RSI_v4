@@ -14,30 +14,33 @@ const actor={model:'stub',effort:'high'}
 function sandbox(t:TestContext) {
   const home=realpathSync(mkdtempSync(join(tmpdir(),'v4-cli-')))
   t.after(()=>rmSync(home,{recursive:true,force:true}))
-  const games=join(home,'games'), game=join(games,id)
+  const games=join(home,'games'), game=join(games,id), room=join(home,'check-room.mjs')
   mkdirSync(games)
+  writeFileSync(room,"console.log('TWO-PLAYER CHECK PASSED')")
+  const env:Record<string,string>={HOME:home,PATH:home,TMPDIR:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room}
   // Only the fixture executable is on PATH. No external model or platform can run.
   function cli(exit:number, ...args:string[]) {
     const result=spawnSync(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),...args],{
-      cwd:home,encoding:'utf8',timeout:20000,env:{HOME:home,PATH:home,TMPDIR:home,CONTENT_RSI_V4_GAMES_DIR:games},
+      cwd:home,encoding:'utf8',timeout:20000,env,
     })
     assert.ifError(result.error)
     assert.equal(result.status,exit,result.stderr+' '+result.stdout)
     return result
   }
-  return {home,games,game,cli}
+  return {home,games,game,cli,env}
 }
 
 test('the CLI exposes its operations and rejects unsupported options before creation',t=>{
   const {cli,game}=sandbox(t)
   const usage=cli(0,'--help').stdout
-  for (const verb of ['make','resume','status','play','publish','cover','recommend']) assert.match(usage,new RegExp('  '+verb+' '))
+  for (const verb of ['make','resume','check','status','play','publish','cover','recommend']) assert.match(usage,new RegExp('  '+verb+' '))
   cli(1,'make',url,'--id',id,'--notify')
   cli(1,'make',url,'--id','../escape')
   cli(1,'make',url,'--local-only','false')
   cli(1,'publish',id,'--target','prod')
   cli(1,'resume',id,'--local-only')
   cli(1,'resume','..')
+  cli(1,'check',id,'--publish')
   cli(1,'status','..')
   cli(1,'cover',id,'--redraw')
   cli(1,'cover','..','--redraw')
@@ -55,6 +58,19 @@ test('make requires exactly one public URL before starting a game',t=>{
   const invalid=cli(1,'make',url+'?token=do-not-print')
   assert.doesNotMatch(invalid.stdout+invalid.stderr,/do-not-print/)
   assert.deepEqual(readdirSync(games),[])
+})
+
+test('make stops before any model call or new game when the official room check is missing', {skip:process.platform==='win32'},t=>{
+  const {home,games,cli,env}=sandbox(t)
+  writeFileSync(join(home,'codex'),`#!${process.execPath}
+require('node:fs').writeFileSync(__dirname+'/called','yes')
+`,{mode:0o700})
+  delete env.CONTENT_RSI_V4_ROOM_CHECK
+  assert.match(cli(1,'make',url,'--local-only').stderr,/check-room\.mjs/)
+  env.CONTENT_RSI_V4_ROOM_CHECK='relative/check-room.mjs'
+  cli(1,'make',url)
+  assert.deepEqual(readdirSync(games),[])
+  assert.ok(!existsSync(join(home,'called')))
 })
 
 test('reusing a review starts a fresh game and preserves the previous one', {skip:process.platform==='win32'},t=>{
@@ -93,10 +109,17 @@ test('status is read-only and distinguishes local acceptance, partial and confir
   const g=create(games,url,actor,{id})
   const current={runId:g.run.runId,methodId:g.run.methodId,digest:'a'.repeat(64)}
   const file=join(game,'game.json')
-  writeJSON(file,{...g,status:'ready',current,run:{...g.run,phase:'done'}})
+  const evidence={core:'unverified',problem:'首个核心操作回放未通过',touch:'single',digest:current.digest}
+  writeJSON(file,{...g,status:'ready',current,evidence,run:{...g.run,phase:'done'}})
   const before=readFileSync(file)
   const query=()=>JSON.parse(cli(0,'status',id).stdout)
-  assert.equal(query().publication,'local-only')
+  const local=query()
+  assert.equal(local.publication,'local-only')
+  assert.deepEqual(local.acceptance.evidence,{core:'unverified',problem:'首个核心操作回放未通过',touch:'single'})
+  assert.ok(local.acceptance.tool.includes('官方房间检查'))
+  assert.ok(local.acceptance.self.includes('单指玩法声明'))
+  assert.equal(local.acceptance.unverified[0],'首个核心操作')
+  assert.equal(JSON.parse(cli(0,'check',id).stdout).acceptance.evidence.core,'unverified')
   const receipts=join(game,'releases')
   mkdirSync(receipts)
   const record=(target:string,digest=current.digest)=>writeJSON(join(receipts,target+'.json'),{
@@ -123,6 +146,10 @@ test('status is read-only and distinguishes local acceptance, partial and confir
 test('publishing never takes the lock of a live writer or accepts an unfinished draft',t=>{
   const {games,game,cli}=sandbox(t)
   create(games,url,actor,{id})
+  const file=join(game,'game.json'), before=readFileSync(file)
+  assert.match(JSON.parse(cli(1,'check',id).stdout).problem,/只有接入回合已完成/)
+  assert.deepEqual(readFileSync(file),before)
+  assert.ok(!existsSync(join(game,'runs')))
   const lock=join(game,'.writer')
   writeJSON(lock,{pid:process.pid,token:'busy'})
   cli(1,'publish',id)
@@ -196,7 +223,17 @@ test('resuming a finished build follows the recorded mode and never rebuilds it'
     assert.equal(local.localOnly,true)
   }
   assert.ok(!existsSync(join(game,'releases')))
-  writeJSON(file,{...ready,localOnly:false})
+  for (const evidence of [undefined,{core:'unverified',problem:'找不到标记',touch:'single',digest:current.digest}]) {
+    writeJSON(file,{...ready,localOnly:false,evidence})
+    const before=readFileSync(file)
+    const held=JSON.parse(cli(1,'resume',id).stdout)
+    assert.equal(held.publication,'local-only')
+    assert.match(held.problem,/首个核心操作.*未自动公开/)
+    assert.ok(!existsSync(join(game,'releases')))
+    assert.deepEqual(readFileSync(file),before)
+  }
+  const evidence={core:'verified',action:'tap',steps:1,touch:'single',digest:current.digest}
+  writeJSON(file,{...ready,localOnly:false,evidence})
   const before=readFileSync(file)
   // The release path checks the sealed build before any account or platform is touched.
   const published=JSON.parse(cli(1,'resume',id).stdout)

@@ -2,11 +2,11 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { assertDigest, copySource, digestSource, nextGameId, validGame } from './files.ts'
-import { checkHash, beginRun, logState, now, readMethod, accept, type Actor, type Game } from './ledger.ts'
-import { installBase } from './foundation.ts'
+import { checkHash, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
+import { foundationDigest, installBase } from './foundation.ts'
 import { verify } from './check.ts'
 import { verifyTouch } from './touch.ts'
-import { safeLine, type Report } from './runtime.ts'
+import { SetupError, environmentFailure, safeLine, type Report } from './runtime.ts'
 import { discardDraft, workPath } from './workspace.ts'
 
 export function reviewLink(raw:string) {
@@ -74,7 +74,8 @@ export function instructions(dir:string,g:Game){
 // A stop requested by the user is not a verdict. Keep it apart so resume can rerun the step.
 export function fail(dir:string,g:Game,e:unknown,blocked=false,stopped=false){
   g.status=stopped?'interrupted':blocked?'blocked':'failed'
-  g.problem=safeLine(e instanceof Error?e.message:String(e))
+  const problem=safeLine(e instanceof Error?e.message:String(e))
+  g.problem=!stopped&&!blocked&&environmentFailure(e)?safeLine('本机验收环境异常，未占用返修，修复后运行 check 复验：'+problem):problem
   logState(dir,g,g.status)
 }
 function checkPrototype(folder:string){
@@ -146,27 +147,40 @@ export function integrate(dir:string,g:Game) {
   }finally{rmSync(tmp,{recursive:true,force:true})}
 }
 
-export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,verifier?:typeof verify) {
+// final 为假时还有返修机会，首个核心操作未证实也交给原会话修。返修后仍未证实则签收，
+// 记录证据并停在本机，由人工决定是否公开。
+export type Verifier=(cwd:string,signal:AbortSignal,log:Report)=>Promise<Evidence>
+export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,verifier?:Verifier,final=true) {
   if(!g.prototype || !g.threadId || g.run.phase!=='integrate' || g.current)throw new Error('当前没有待验收的接入版本')
   const input=join(dir,'work','loopit')
   g.status='checking'
   delete g.problem
+  delete g.evidence
   logState(dir,g,'checking')
   const temp=mkdtempSync(join(tmpdir(),'Content_RSI_v4-verify-'))
   try {
     assertDigest(join(dir,'prototype'),g.prototype.digest)
-    if(readMethod(dir,g.run.methodId).checksHash!==checkHash())throw new Error('验收方法已变化，请核对原任务')
+    const method=readMethod(dir,g.run.methodId)
+    if(method.checksHash!==checkHash())throw new SetupError('验收方法已变化，请核对原任务')
+    if(method.foundationHash!==foundationDigest())throw new SetupError('1214 底座已变化，请核对原任务')
     copySource(input,temp)
     const digest=digestSource(temp)
-    if(verifier)await verifier(temp,signal,log)
+    let evidence:Evidence
+    if(verifier)evidence=await verifier(temp,signal,log)
     else {
       await verify(temp,signal,log)
-      await verifyTouch(temp,signal,log)
+      evidence=await verifyTouch(temp,signal,log)
     }
     signal.throwIfAborted()
     assertDigest(input,digest)
     assertDigest(temp,digest)
     assertDigest(join(dir,'prototype'),g.prototype.digest)
+    if(evidence.core!=='verified'){
+      if(!final)throw new Error(evidence.problem)
+      log('首个核心操作未证实，签收后不自动公开')
+    }
+    g.evidence={...evidence,digest}
+    logState(dir,g,'evidence')
     return accept(dir,g,temp,digest)
   }catch(e){
     if(!existsSync(join(dir,'.switch','intent.json')))fail(dir,g,e,false,signal.aborted)

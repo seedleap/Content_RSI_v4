@@ -11,12 +11,13 @@ import { cleanEnv } from '../workshop/runtime.ts'
 const root=realpathSync(mkdtempSync(join(tmpdir(),'Content_RSI_v4-workflow-')))
 const games=join(root,'games'), review='https://example.org/review'
 const testHome=join(root,'stage-account'), officialHome=join(root,'prod-account')
-const calls=join(root,'calls.log'), turns=join(root,'turns.log')
+const calls=join(root,'calls.log'), turns=join(root,'turns.log'), rooms=join(root,'room-checks.log')
 const env={
   PATH:root+':/usr/bin:/bin', HOME:join(root,'home'), TMPDIR:join(root,'tmp'), CODEX_HOME:join(root,'home'),
   LANG:process.env.LANG, CONTENT_RSI_V4_BROWSER:process.env.CONTENT_RSI_V4_BROWSER,
   CONTENT_RSI_V4_GAMES_DIR:games, CONTENT_RSI_V4_LOOPIT_BIN:join(root,'loopit'),
-  CONTENT_RSI_V4_STAGING_HOME:testHome, CONTENT_RSI_V4_PROD_HOME:officialHome, CONTENT_RSI_V4_REVIEW_WAIT_MS:'0'
+  CONTENT_RSI_V4_STAGING_HOME:testHome, CONTENT_RSI_V4_PROD_HOME:officialHome, CONTENT_RSI_V4_REVIEW_WAIT_MS:'0',
+  CONTENT_RSI_V4_ROOM_CHECK:join(root,'check-room.cjs'),
 }
 function installMocks(){
   for(const dir of [testHome,officialHome,env.HOME,env.TMPDIR])mkdirSync(dir)
@@ -35,6 +36,15 @@ exec "$(dirname "$0")/real-pnpm" "$@"
   writeFileSync(join(root,'codex'),`#!${process.execPath} --experimental-strip-types
 import(${JSON.stringify(new URL('./probe.ts',import.meta.url).href)}).then(({mockCodex})=>mockCodex(${JSON.stringify(review)}))
 `,{mode:0o700})
+  // Stands in for the Creator toolkit script. It only runs on the installed acceptance copy.
+  writeFileSync(env.CONTENT_RSI_V4_ROOM_CHECK,`const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict')
+const args=process.argv.slice(2)
+assert.equal(args[0],'--workspace')
+assert.equal(fs.realpathSync(process.cwd()),fs.realpathSync(args[1]))
+for(const part of ['server/node_modules','dist/index.html','server/game.ts'])assert.ok(fs.existsSync(path.join(args[1],part)),part)
+fs.appendFileSync(__dirname+'/room-checks.log',args[1]+'\\n')
+console.log('TWO-PLAYER CHECK PASSED')
+`)
   writeFileSync(env.CONTENT_RSI_V4_LOOPIT_BIN,`#!${process.execPath}
 const fs=require('node:fs'),assert=require('node:assert/strict')
 const [cmd,...args]=process.argv.slice(2)
@@ -154,6 +164,10 @@ try{
   assert.ok(!existsSync(calls))
   assert.ok(!existsSync(join(home,'releases','cover.json')))
   assert.equal(ledger(gameId).current.digest,game.current.digest)
+  // The repaired build passes the room check once. A real touch on the marked button scores on the server.
+  assert.equal(readFileSync(rooms,'utf8').trim().split('\n').length,1)
+  assert.deepEqual(game.acceptance.evidence,{core:'verified',action:'tap',steps:1,touch:'single'})
+  assert.ok(game.acceptance.tool.includes('首个核心操作'))
   console.log('首轮崩溃、接入断线和返修中断后，按编号续作仍在同一会话完成原型、接入和一次返修，本地验收通过，再次续作不重做也不发布')
 
   const project=join(home,'work','loopit')

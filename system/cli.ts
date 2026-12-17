@@ -1,10 +1,11 @@
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { defaultActor, runTurns } from './workshop/codex.ts'
+import { defaultActor, resumeCheck, runTurns } from './workshop/codex.ts'
 import { gamePath, newGameId, recoverLock, repo, withLock } from './workshop/files.ts'
-import { create } from './workshop/game.ts'
-import { readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
+import { create, reviewLink } from './workshop/game.ts'
+import { evidenceOf, heldReason, readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
 import { canResume, resumeTurns } from './workshop/resume.ts'
+import { installedRoomCheck } from './workshop/roomCheck.ts'
 import { safeLine } from './workshop/runtime.ts'
 import { autoRelease } from './release/automatic.ts'
 import { latest, type Receipt } from './release/index.ts'
@@ -16,8 +17,10 @@ const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games')
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   make <公开测评链接> [--local-only] [--id game_MMDD_NNNN]
        每次新建一款游戏，验收后默认公开发布到测试号和正式号。
+       首个核心操作未经回放证实时只做本地成品，不自动公开。
        --local-only 仅做本地成品。--id 指定未使用的新编号。
   resume <编号>   制作中断后按原会话、原工作区和已完成阶段续作，沿用原发布模式
+  check <编号>    按原编号复验接入完成但未签收的作品，不重做，不发布
   status <编号>   查本机制作记录与两端最近回执
   play <编号>     启动本地试玩，按 Ctrl+C 停止
   publish <编号>  公开发布已验收成品或核对上次未决任务。首发前按实机画面让 AI 绘制封面并固定
@@ -43,13 +46,28 @@ function receipt(r?:Receipt) {
   return {status,step,projectId,taskId,digest,coverDigest,checkedAt,url,diagnostic,dock}
 }
 
+// 区分工坊实测、制作会话自报和尚未验证的范围。旧作品没有证据记录时不列出。
+function acceptance(g:Game) {
+  const e = evidenceOf(g)
+  if (!e) return undefined
+  const {digest:_, ...evidence} = e
+  const tool = ['构建与房间测试','底座文件未改','官方房间检查','双端进房与昵称','五语首屏无桌面引导','断线练习与回座']
+  const self = ['README 记录的新手引导、音效、三档竖屏与帧率实测']
+  const unverified = ['云存档读写与重进','真机与线上弱网']
+  if (e.touch==='combo') tool.push('双指组合操作')
+  else self.push('单指玩法声明')
+  if (e.core==='verified') tool.push('首个核心操作')
+  else unverified.unshift('首个核心操作')
+  return {evidence,tool,self,unverified}
+}
+
 // Read receipts separately from the local build. A partial release must never
 // turn a good build into a failed production, or an old receipt into a new one.
 function summary(dir:string, g:Game) {
   const {gameId,status,current,problem,threadId} = g
   const play = current ? 'npm run -s v4 -- play '+gameId : undefined
   const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,
-    problem,play,resume:hint(dir,g)}
+    problem,play,resume:hint(dir,g),acceptance:acceptance(g)}
   try {
     const staging = latest(dir,'staging'), prod = latest(dir,'prod')
     const both = [staging,prod]
@@ -83,12 +101,13 @@ function failure(dir:string, g:Game, e:unknown) {
 }
 
 function print(row:{gameId:string,status?:string,url?:string,problem?:string,play?:string,resume?:string,
-  publication?:string,releases?:ReturnType<typeof summary>['releases'],repairs?:number,cover?:{file:string}}) {
+  publication?:string,releases?:ReturnType<typeof summary>['releases'],repairs?:number,cover?:{file:string},acceptance?:ReturnType<typeof acceptance>}) {
   if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
   const {staging,prod} = row.releases ?? {}
   const result = row.url || (row.publication==='live' ? '双号已上线' :
     row.publication==='local-only' ? '本地已验收' : row.publication==='incomplete' ? '发布未完成' : row.status)
-  console.log([row.gameId,result,
+  const core = row.acceptance && (row.acceptance.evidence.core==='verified' ? '首个核心操作已回放' : '首个核心操作未证实')
+  console.log([row.gameId,result,core,
     staging && '测试号 '+staging.status,prod && '正式号 '+prod.status,prod?.url ?? staging?.url,
     row.problem,row.play,row.resume,row.cover && '封面 '+row.cover.file].filter(Boolean).join('  '))
 }
@@ -106,7 +125,15 @@ async function publish(dir:string, g:Game) {
 }
 
 // Records without a saved mode predate it and are never published automatically.
-const finish = (dir:string, g:Game) => g.localOnly===false ? publish(dir,g) : summary(dir,g)
+function finish(dir:string, g:Game) {
+  if (g.localOnly!==false) return summary(dir,g)
+  const held = heldReason(g)
+  if (!held) return publish(dir,g)
+  const result = summary(dir,g)
+  if (result.publication==='live') return result
+  if (!signal.aborted) process.exitCode = 1
+  return {...result,problem:result.problem || held}
+}
 
 async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
@@ -116,6 +143,9 @@ async function make(value:string, args:string[]) {
   const id = values.id
   if (id!==undefined && !newGameId.test(id))
     throw new Error('--id 格式为 game_MMDD_0001 至 game_MMDD_9999')
+  // 验收工具缺失时在调用模型之前停止，不新建作品。
+  reviewLink(value)
+  installedRoomCheck()
   const g = create(root,value,defaultActor,{id,localOnly:values['local-only']===true})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
@@ -135,9 +165,31 @@ async function resume(dir:string) {
     const g = readGame(dir)
     log('续作 '+g.gameId)
     try {
+      if (!g.current) installedRoomCheck()
       print(await finish(dir,g.current ? g : await resumeTurns(dir,g,signal,log)))
     } catch (e) {
       print(failure(dir,g,e))
+    }
+  })
+}
+
+// 只复验原工作副本。作品错误且返修额度未用时由原会话返修一次。成品不自动发布。
+async function recheck(dir:string) {
+  recoverLock(dir)
+  await withLock(dir,async () => {
+    recoverSwitch(dir)
+    const g = readGame(dir)
+    if (g.current) return print(summary(dir,g))
+    installedRoomCheck()
+    const before = g.updatedAt
+    try {
+      print(summary(dir,await resumeCheck(dir,g,signal,log)))
+    } catch (e) {
+      if (!signal.aborted) process.exitCode = 1
+      // 复验已开始时以档案记录的原因为准，否则报告拒绝复验的原因。
+      const now = readGame(dir)
+      const problem = now.updatedAt!==before && now.problem || message(e)
+      print({gameId:now.gameId,status:now.status,repairs:now.run.repairs,problem})
     }
   })
 }
@@ -184,10 +236,11 @@ async function main([command,value,...args]:string[]) {
   if (command==='make') return make(value,args)
   if (command==='cover') return cover(gamePath(root,value),args)
   if (command==='recommend') return recommendation(value,args)
-  if (args.length || !['status','play','publish','resume'].includes(command)) throw new Error(help)
+  if (args.length || !['status','play','publish','resume','check'].includes(command)) throw new Error(help)
   const dir = gamePath(root,value)
   if (command==='resume') return resume(dir)
   if (command==='status') return print(summary(dir,readGame(dir)))
+  if (command==='check') return recheck(dir)
   if (command==='play') {
     const {preview} = await import('./workshop/preview.ts')
     const server = await preview(dir,'current',signal)

@@ -10,9 +10,7 @@
 
 ## 可选的本机试玩
 
-作品已有按用户分组的实验时，可在 Game 里调用 `const variant = playArm('intro', game.identity.userId, pickIntro)`。从 `./playtest` 导入 `playArm`，`pickIntro` 沿用本作的真实分组函数。用 `variant.arm` 选择界面，把 `{...variant.marker}` 放在该组开局可见的唯一元素上。测试身份和强制分组只在本机开发环境生效，`variant.internal` 为真时不报实验曝光，不改正式分组。
-
-需要老玩家场景时，按作品存档格式提供一份合成数据 `{"score":27,"data":{"coins":4321}}`，在工坊 `play` 命令用 `--save` 指定，或放在工程 `qa/returning.json`。沿用标准云档读写与进度就绪判断，不在玩法里写死试玩值。禁止放入真实用户存档。
+工坊的 `play` 只在本机房间启动已验收的成品，不提供测试身份、强制分组或模拟老档。作品已有按用户分组的实验时，可在 Game 里调用 `const variant = playArm('intro', game.identity.userId, pickIntro)`，`variant.internal` 为真时不报实验曝光。老玩家场景按“云存档”一节在服务端测试中用合成数据覆盖，不在玩法里写死试玩值，禁止放入真实用户存档。
 
 ## 创作者接入
 
@@ -47,7 +45,7 @@ play?.finish()  // 动作结束或取消时
 
 - 保留 `backend/src/handler.ts` 和 `backend/dock.indexes.json`。需要保存进度时，房间用 `server/cloudSave.ts` 的 `createDockSaveAdapter` 连接配套的读写接口，沿用 RoomKit 的 `createSaver` 和退出写完机制。只使用宿主核实的玩家身份。底座限制单次请求最长 8 秒，由同一存档对象按原操作号有限重试。
 - 入座即可互见。读档超时、失败或缺少有效写入资格时只允许试玩，按服务端实际情况更新 progress。只有明确读到空档才启用新档，不能把异常当成空档。拒绝过期写入，旧请求晚到不得覆盖新进度。读档超时不应触发换房。
-- 在本地模拟登录玩家，测试首次空档、正式操作、退出重进、跨用户隔离、无响应和迟到回执。游客进房与模拟读写不能替代线上登录复测。发布由工坊统一部署并核对绑定。
+- 在本地模拟登录玩家，测试首次空档、正式操作、退出重进、跨用户隔离、无响应和迟到回执。工坊验收不连接云存档，读写与重进只由这些测试覆盖，在 README 标为会话自测。游客进房与模拟读写不能替代线上登录复测。发布由工坊统一部署并核对绑定。
 
 ## 双指验收
 
@@ -55,6 +53,13 @@ play?.finish()  // 动作结束或取消时
 - 实时控件用 `touch-action: none`。按住摇杆，用第二指跳跃、交互、切换工具或触发技能，分别先松动作指、先松移动指，并测试中断、单指点按和连续操作。验证动作真的发生且只发生一次，未松开的控件不受影响。
 - 工坊在隔离的本机房间注入两根手指。用真实控件标记一组可同时操作的摇杆和按钮，有跳跃就选跳跃。摇杆底盘的 `data-lp-stick` 根据游戏实际读取的方向更新为 `idle` 或 `moving`。按钮的 `data-lp-action` 从 0 开始，仅在玩法实际接受动作时累加，例如角色起跳时加一。不要统计收到的触摸事件。画布自绘可用不拦截事件的等尺寸定位元素。选择向右能移动的起点。开场需点开始或跳过时给对应入口标 `data-lp-enter`，进入玩法后隐藏或移除。没有移动和动作组合的游戏只在一个可见元素上用 `data-lp-single` 注明具体原因。
 - 本地自由移动每个渲染帧用 `game.advanceLocal(dt, walk)`，dt 为秒。慢帧自动拆分碰撞步。必须固定步模拟时保留原判定，按剩余时间比例在相邻姿态间插值。每帧用同一展示姿态更新模型、跟随镜头和昵称，不用低频房间快照覆盖本机角色。以 60、90、120 Hz 和不均匀帧间隔跑一段无遮挡直行，检查角色位置是否反复停帧、跳动，画面随动是否平稳。
+
+## 首个核心操作回放
+
+- 工坊签收前用 390×844 竖屏和新玩家身份进入隔离的本机房间，等到正式局后按 `data-lp-core` 标记真实触控，直到底座记录本作的 `game.firstAction`。开局需点开始或跳过时仍用 `data-lp-enter`。
+- 在玩家此刻要触碰的真实目标上标 `data-lp-core`，随引导推进移到下一个目标，8 步内到达首个正式核心操作。值为 `tap`（默认，点按）、`hold`（按住 0.8 秒）或 `drag-up`、`drag-down`、`drag-left`、`drag-right`（从中心沿该方向拖动约一个标记边长，停 0.5 秒后松开）。同时可见多个标记时取文档中的第一个。画布自绘用不拦截事件的等尺寸定位元素。
+- 只在服务端确认正式操作后调用 firstAction。没有触控就记录、一次挂载记录多次或 8 步内没有记录都算未证实。首次验收未证实交给原会话返修，返修后仍未证实则签收但不自动公开，等人工确认。
+- 不要为回放另开捷径或跳过引导。回放只证明新玩家能完成一次被认可的核心操作，不代替完整试玩。
 
 ## 同房角色和昵称
 
@@ -108,5 +113,6 @@ game.track('action_result', 'drop', { height })
 
 - 五种语言覆盖所有屏上文字、画布、操作、帮助、结果与报错。优先使用宿主 language，其次浏览器，未知回退 en-US，设置 document.documentElement.lang。
 - 在 320×568、390×844、430×932 逐项检查卡片和全屏。对照原型截图，核对主体构图、官方胶囊、顶部留空、提示与按钮遮挡、长译文和触屏操作。
-- 运行 pnpm install --frozen-lockfile、pnpm build、pnpm dev。工坊会另开本地开发服，检查首次连不上、断线、原房恢复与自动换房。另测试玩动作中途读档成功，确认立即开局、旧回调不生效、正式首操只记一次，掉线回座保留正式场景。
-- 本地验收还会运行部署使用的官方 check-room.mjs，检查数据库读写和双人房间。每个 createSaver 都要在对应玩家离开、房间销毁或回合结束时执行 flush()。遇到 saver_missing_flush，按提示定位创建点，核对退出路径确实写完该对象的存档，复测离开、回座和换房后的进度。
+- 运行 pnpm install --frozen-lockfile、pnpm build、pnpm dev。工坊会另开本地开发服，检查首次连不上、断线、原房恢复与自动换房，并回放首个核心操作。试玩动作中途读档成功、旧回调不生效、正式首操只记一次和掉线回座保留正式场景由制作会话自测，写入 README。
+- 签收前工坊会在验收副本上运行部署使用的官方 check-room.mjs，检查数据库读写和双人房间，未通过不签收。每个 createSaver 都要在对应玩家离开、房间销毁或回合结束时执行 flush()。遇到 saver_missing_flush，按提示定位创建点，核对退出路径确实写完该对象的存档，复测离开、回座和换房后的进度。
+- 以下底座文件须与原版逐字节一致，验收逐个比对：src 下的 events.ts、useSession.ts、startupTiming.ts、trial-schema.ts、room-digest.ts、continuity.ts、prejoinPractice.ts、RoomNotice.tsx、presence.ts 和 room/ 全部文件，server 下的 game.ts、presence.ts、cloudSave.ts、cloudSave.test.ts、capacity.test.ts、dev.mjs、room/ 全部文件和 shared/pose.ts，以及 backend/src/handler.ts、backend/dock.indexes.json、scripts/check-workshop.mjs。首次验收发现改动时，工坊放回原版，由原会话把本作改动移到玩法文件。

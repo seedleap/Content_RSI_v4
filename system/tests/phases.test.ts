@@ -22,6 +22,7 @@ const foundation=/loopit|1214|底座|INTEGRATION|接入/i
 const ledger=['game.json','method.json','runs.jsonl','runs','prototype','current','releases','.switch','.writer']
 const posix={skip:process.platform==='win32' && 'The fake CLI requires a POSIX shebang'}
 const signal=new AbortController().signal
+const verified={core:'verified',action:'tap',steps:1,touch:'single'} as const
 // Values a production shell may hold. None of them may reach a writer.
 const secrets={
   OPENAI_API_KEY:'sk-fixture-openai-0000000000', GH_TOKEN:'gh-fixture-token', NODE_OPTIONS:'--require=/nonexistent',
@@ -114,6 +115,7 @@ test('round one sees only the review, round two only the prototype and foundatio
   let checks=0
   const ready=await runTurns(dir,g,signal,()=>{},invoke,async()=>{
     if(++checks===1)throw new Error('needs fix: 缺少游戏专属的双端同步测试')
+    return verified
   },async()=>{})
   const [first,second,repair]=f.calls()
   assert.equal(f.calls().length,3)
@@ -173,7 +175,7 @@ test('the same review made twice opens a new session that cannot see the earlier
     const g=create(f.games,review,actor,{id})
     const dir=gamePath(f.games,id)
     f.queue([{thread,write:{'index.html':body}},{read:['index.html']}])
-    await runTurns(dir,g,signal,()=>{},invoke,async()=>{},async()=>{})
+    await runTurns(dir,g,signal,()=>{},invoke,async()=>verified,async()=>{})
     return dir
   }
   const one=await make('game_1217_0001',A,html('一'))
@@ -206,7 +208,7 @@ test('round one cannot hand in foundation files, so nothing is sealed or integra
   const g=create(f.games,review,actor,{id:'game_1217_0001'})
   const dir=gamePath(f.games,g.gameId)
   f.queue([{thread:A,write:{'index.html':html('甲'),'loopit/INTEGRATION.md':'early'}}])
-  await assert.rejects(runTurns(dir,g,signal,()=>{},invoke,async()=>{},async()=>{}),/预留的 loopit/)
+  await assert.rejects(runTurns(dir,g,signal,()=>{},invoke,async()=>verified,async()=>{}),/预留的 loopit/)
   assert.equal(f.calls().length,1)
   assert.equal(readGame(dir).status,'blocked')
   assert.ok(!existsSync(join(dir,'prototype')))

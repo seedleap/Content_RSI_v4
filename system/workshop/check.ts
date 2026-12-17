@@ -2,9 +2,10 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import { checkConnection } from './connection.ts'
-import { checkFoundation } from './foundation.ts'
+import { assertPinned, checkFoundation } from './foundation.ts'
+import { installedRoomCheck, verifyRoom } from './roomCheck.ts'
 import { chromium } from 'playwright'
-import { cleanEnv,run,safeLine,type Report } from './runtime.ts'
+import { SetupError,cleanEnv,run,safeLine,type Report } from './runtime.ts'
 import { readListing } from '../release/listing.ts'
 import { inspectSource } from '../release/loopit.ts'
 
@@ -16,6 +17,7 @@ function ensure(ok:unknown,msg:string):asserts ok {
 }
 const source=(cwd:string,part:string)=>readFileSync(join(cwd,part),'utf8')
 export function audit(cwd:string){
+  assertPinned(cwd)
   checkFoundation(cwd)
   ensure(source(cwd,'src/App.tsx').includes('data-lp-version="1214"'),'请保留 1214 底座的验收标记')
   for(const f of ['package.json','server/package.json','src/Game.tsx','src/useSession.ts','src/events.ts','server/shared/protocol.ts','server/rules.test.ts','public/colyseus.json','scripts/check-workshop.mjs'])
@@ -31,8 +33,6 @@ export function audit(cwd:string){
   ensure(!instructionInSource.test(src),'玩法源码含电脑按键引导，请检查各语言的帮助和教程')
   for(const fn of ['firstAction','milestone'])ensure(new RegExp('\\b'+fn+'\\s*\\(').test(src),'未发现玩法调用 '+fn)
   ensure(/\buseGameReady\s*\(/.test(src),'未调用游戏就绪信号')
-  const events=source(cwd,'src/events.ts')
-  for(const name of ['enter_game','room_joined','first_core_action','round_or_milestone'])ensure(events.includes(name),'缺少底座事件 '+name)
   ensure(!/useGameReady\(\s*\{\s*ready:\s*false\s*\}\s*\)/.test(src),'游戏仍未就绪')
   // Check release materials before sealing the immutable snapshot, while a repair is possible.
   inspectSource(cwd)
@@ -133,8 +133,11 @@ export async function smoke(cwd:string,signal:AbortSignal,log:Report){
     }finally{ signal.removeEventListener('abort',stop);await browser.close() }
   }finally{await local.close()}
 }
+// 包管理器拉取失败属于本机网络，锁文件或代码问题仍交给作品返修。
+const offline=/\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|ERR_SOCKET_TIMEOUT|ERR_PNPM_META_FETCH_FAIL|ERR_PNPM_FETCH_\d+|ERR_PNPM_NO_OFFLINE_TARBALL)\b/
 export async function verify(cwd:string,signal:AbortSignal,log:Report){
   audit(cwd)
+  installedRoomCheck()
   const build=async(args:string[])=>{
     const last:string[]=[]
     try{
@@ -143,12 +146,17 @@ export async function verify(cwd:string,signal:AbortSignal,log:Report){
         last.push(safeLine(s));if(last.length>12)last.shift()
         if(/^(ok \d|not ok|Workshop entry checked|# pass|# fail|.*error TS\d+)/.test(s))log(safeLine(s))
       },{env:{...cleanEnv(),CI:'true'},timeout:600000})
-    }catch(e){throw new Error(last.join('\n')||String(e))}
+    }catch(e){
+      if(signal.aborted || (e as NodeJS.ErrnoException).code)throw e
+      const text=last.join('\n')||String(e)
+      throw args[0]==='install'&&offline.test(text)?new SetupError('依赖下载失败，请检查本机网络：'+text):new Error(text)
+    }
   }
   log('安装锁定依赖')
   await build(['install','--prefer-offline','--frozen-lockfile'])
   log('运行类型检查、房间测试、前后端构建')
   await build(['build'])
   for(const f of ['dist/index.html','dist/.vite/loopit-modules.json','dist/loopit-project-metadata.json'])ensure(existsSync(join(cwd,f)),'未找到 '+f)
+  await verifyRoom(cwd,signal,log)
   await smoke(cwd,signal,log)
 }
