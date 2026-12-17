@@ -87,7 +87,8 @@ const inside=(path:string,root:string)=>path===root || path.startsWith(root+sep)
 // Every round gets the same locked-down CLI: no project docs, memories, Loopit
 // MCP or release credentials, and only the whitelisted environment.
 function common(call:Call,home:string,hidden:string[]) {
-  assert.equal(call.args[call.args.indexOf('-C')+1],call.cwd)
+  assert.equal(call.args[call.args.indexOf('-C')+1],'.')
+  assert.ok(!call.args.includes(call.cwd))
   assert.equal(call.args[call.args.indexOf('-m')+1],actor.model)
   assert.equal(call.args.at(-1),'-')
   for(const flag of ['mcp_servers.loopit.enabled=false','project_doc_max_bytes=0','model_reasoning_effort="high"'])
