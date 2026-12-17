@@ -106,6 +106,8 @@ python3 system/feedback.py data "$GAME" --hours 24 --event cycle_complete --fiel
 
 如果后台任务没有桌面目录读取权限，先将前台 `python3 system/feedback.py scope` 的结果保存到运营方私有目录的 `catalog.json`。在主目录的 `.scratch/collector.json` 写入 `{"catalog":"该文件的绝对路径"}`。标准首发、更新公开后，CLI 会刷新这份项目清单。未配置时不写，更新失败会保留原文件并提示。后台只读取导出的清单，无需读取游戏源码。
 
+持续经营时按[持续优化与排期](.agents/skills/loopit-content-iteration/references/10-持续优化与排期.md)处理。`system/iteration_policy.py` 提供收益换算、分组比例、证据分级与复盘时间判断，使用 `python3 -B system/tests/iteration_policy_test.py` 可离线验算。策略函数不持有账号，不会自行发布。上线和采集由运营方在已获授权的环境执行。
+
 按[唤醒与交接](.agents/skills/loopit-content-iteration/references/09-唤醒与交接.md)设置复核节点。`python3 system/wake.py --card "$CARD" --report "$REPORT"` 默认只预览。只有指定已授权的原会话并启动检查任务才会续接。严禁把提交到作品里的标识自动当作收件人。
 
 ### 首发随包实验
