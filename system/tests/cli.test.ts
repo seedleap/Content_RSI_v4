@@ -28,14 +28,16 @@ function sandbox(t:TestContext) {
   return {home,games,game,cli}
 }
 
-test('the CLI exposes four operations and rejects unsupported options before creation',t=>{
+test('the CLI exposes five operations and rejects unsupported options before creation',t=>{
   const {cli,game}=sandbox(t)
   const usage=cli(0,'--help').stdout
-  for (const verb of ['make','status','play','publish']) assert.match(usage,new RegExp('  '+verb+' '))
+  for (const verb of ['make','resume','status','play','publish']) assert.match(usage,new RegExp('  '+verb+' '))
   cli(1,'make',url,'--id',id,'--notify')
   cli(1,'make',url,'--id','../escape')
   cli(1,'make',url,'--local-only','false')
   cli(1,'publish',id,'--target','prod')
+  cli(1,'resume',id,'--local-only')
+  cli(1,'resume','..')
   cli(1,'status','..')
   assert.ok(!existsSync(game))
 })
@@ -122,10 +124,82 @@ test('publishing never takes the lock of a live writer or accepts an unfinished 
   const lock=join(game,'.writer')
   writeJSON(lock,{pid:process.pid,token:'busy'})
   cli(1,'publish',id)
+  assert.match(cli(1,'resume',id).stderr,/原操作仍在运行/)
   assert.equal(JSON.parse(readFileSync(lock,'utf8')).token,'busy')
   rmSync(lock)
   const output=cli(1,'publish',id)
   assert.equal(JSON.parse(output.stdout).publication,'incomplete')
   assert.ok(!existsSync(join(game,'releases')))
   assert.ok(!existsSync(lock))
+})
+
+test('resume continues a dropped turn in the original session and never repeats a settled stage', {skip:process.platform==='win32'},t=>{
+  const {home,games,game,cli}=sandbox(t)
+  const thread='11111111-2222-3333-4444-555555555555'
+  const calls=join(home,'calls'), mode=join(home,'mode')
+  writeFileSync(join(home,'codex'),`#!${process.execPath}
+const fs = require('node:fs')
+fs.appendFileSync(__dirname+'/calls',JSON.stringify({args:process.argv.slice(2),cwd:process.cwd(),prompt:fs.readFileSync(0,'utf8')})+'\\n')
+console.log(JSON.stringify({type:'thread.started',thread_id:'${thread}'}))
+if (fs.readFileSync(__dirname+'/mode','utf8')==='drop') process.exitCode = 3
+else {
+  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'done'}}))
+  console.log(JSON.stringify({type:'turn.completed'}))
+}
+`,{mode:0o700})
+  const recorded=()=>readFileSync(calls,'utf8').trim().split('\n').map(s=>JSON.parse(s))
+  writeFileSync(mode,'drop')
+  const dropped=JSON.parse(cli(1,'make',url,'--local-only','--id',id).stdout)
+  assert.equal(dropped.status,'blocked')
+  assert.equal(dropped.localOnly,true)
+  assert.equal(dropped.resume,'npm run -s v4 -- resume '+id)
+  assert.match(dropped.problem,/codex 退出 3/)
+  writeFileSync(mode,'done')
+  const resumed=JSON.parse(cli(1,'resume',id).stdout)
+  const [first,second]=recorded()
+  assert.ok(!first.args.includes('resume'))
+  assert.deepEqual(second.args.slice(-3),['resume',thread,'-'])
+  assert.equal(second.cwd,first.cwd)
+  assert.ok(second.prompt!==first.prompt && second.prompt.endsWith('\n\n'+first.prompt))
+  assert.ok(second.prompt.includes(url))
+  // The fixture leaves no prototype, so the seal reaches a verdict and stops here.
+  assert.equal(resumed.status,'blocked')
+  assert.match(resumed.problem,/index\.html/)
+  assert.equal(resumed.resume,undefined)
+  const file=join(game,'game.json'), before=readFileSync(file)
+  assert.match(JSON.parse(cli(1,'resume',id).stdout).problem,/不再续作/)
+  assert.equal(recorded().length,2)
+  assert.deepEqual(readFileSync(file),before)
+  const status=JSON.parse(cli(0,'status',id).stdout)
+  assert.equal(status.localOnly,true)
+  assert.equal(status.resume,undefined)
+  // Without --local-only the publishing mode is recorded for resume as well.
+  writeFileSync(mode,'drop')
+  const other='game_1217_0002'
+  assert.equal(JSON.parse(cli(1,'make',url,'--id',other).stdout).localOnly,false)
+  assert.equal(JSON.parse(readFileSync(join(games,other,'game.json'),'utf8')).localOnly,false)
+})
+
+test('resuming a finished build follows the recorded mode and never rebuilds it',t=>{
+  const {games,game,cli}=sandbox(t)
+  const g=create(games,url,actor,{id,localOnly:true})
+  const current={runId:g.run.runId,methodId:g.run.methodId,digest:'a'.repeat(64)}
+  const file=join(game,'game.json')
+  const ready={...g,status:'ready',current,run:{...g.run,phase:'done'}}
+  for (const localOnly of [true,undefined]) {
+    // Records from before the mode was saved never publish on their own.
+    writeJSON(file,{...ready,localOnly})
+    const local=JSON.parse(cli(0,'resume',id).stdout)
+    assert.equal(local.publication,'local-only')
+    assert.equal(local.localOnly,true)
+  }
+  assert.ok(!existsSync(join(game,'releases')))
+  writeJSON(file,{...ready,localOnly:false})
+  const before=readFileSync(file)
+  // The release path checks the sealed build before any account or platform is touched.
+  const published=JSON.parse(cli(1,'resume',id).stdout)
+  assert.equal(published.publication,'incomplete')
+  assert.match(published.problem,/存档与验收记录不符/)
+  assert.ok(!existsSync(join(game,'releases')))
+  assert.deepEqual(readFileSync(file),before)
 })

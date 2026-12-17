@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { bind, check, fail, instructions, integrate, savePrototype } from './game.ts'
 import { type Actor, type Game, logState } from './ledger.ts'
@@ -49,11 +49,38 @@ export async function invoke(req:Request){
   return {id,result,tokens}
 }
 
+export type Turn='create'|'integrate'|'repair'
+type Verifier=Parameters<typeof check>[4]
+type Probe=Parameters<typeof savePrototype>[3]
+// A turn counts as finished only once its report is on disk. It is written after the ledger.
+export const finished=(dir:string,g:Game,label:Turn)=>
+  lstatSync(join(dir,'runs',g.run.runId,label+'.md'),{throwIfNoEntry:false})?.isFile()===true
+const repairPrompt=(problem:string)=>
+  '在原接入范围内修复以下验收问题，保持验收标准和测试有效。只修改 loopit/ 下的本作源码。修复后重新竖屏触控试玩。\n'+problem
+// The original request stays in the same thread, so a continued turn never starts the work over.
+const continuation=(prompt:string)=>
+  '本轮此前可能已部分执行，但未确认完成。先检查当前目录已有的进度，在此基础上继续完成下面的要求，保留已完成的部分，不要从头重做。\n\n'+prompt
+function repairReason(dir:string,g:Game){
+  const rows=readFileSync(join(dir,'runs.jsonl'),'utf8').split('\n').flatMap(line=>{
+    try{return [JSON.parse(line)]}catch{return []}
+  })
+  const reason=rows.findLast(r=>r?.action==='repair-started' && r.runId===g.run.runId)?.problem
+  if(typeof reason!=='string' || !reason)throw new Error('缺少首次验收的失败原因，无法返修')
+  return reason
+}
+
 // One author, one isolated prototype, one integration. Only a failed check gets a repair.
 export async function runTurns(dir:string,g:Game,signal:AbortSignal,log:Report,engine=invoke,
-  verifier?:Parameters<typeof check>[4],probe?:Parameters<typeof savePrototype>[3]){
+  verifier?:Verifier,probe?:Probe){
   if(g.run.phase!=='create' || g.threadId || g.draft || g.prototype || g.current)
-    throw new Error('本作已开始制作或已交付，拒绝重复执行')
+    throw new Error('本作已开始制作或已交付，拒绝重复执行，请用 resume 续作')
+  return produce(dir,g,signal,log,engine,verifier,probe)
+}
+
+// Runs every stage that is not finished yet. resumed names a turn that may have been
+// dispatched before. It continues in the original thread and workspace.
+export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,engine=invoke,
+  verifier?:Verifier,probe?:Probe,resumed?:Turn){
   const reports=join(dir,'runs',g.run.runId)
   mkdirSync(reports,{recursive:true})
   const record=(s:string)=>{
@@ -61,49 +88,63 @@ export async function runTurns(dir:string,g:Game,signal:AbortSignal,log:Report,e
     appendFileSync(join(reports,'events.jsonl'),JSON.stringify({at:new Date().toISOString(),message})+'\n')
     log(message)
   }
-  async function turn(label:'create'|'integrate'|'repair',override?:string){
+  async function turn(label:Turn,override?:string){
     signal.throwIfAborted()
     const {work,prompt,phase,actor}=instructions(dir,g)
     if(phase==='integrate'&&!g.threadId)throw new Error('缺少原会话，停止接入')
-    const response=await engine({cwd:work,actor,phase,thread:g.threadId,prompt:override??prompt,
+    if(label===resumed&&!g.threadId)throw new Error('缺少原会话，无法续作')
+    const request=override??prompt
+    const response=await engine({cwd:work,actor,phase,thread:g.threadId,
+      prompt:label===resumed?continuation(request):request,
       signal,log:record,onThread:id=>{
         bind(g,id)
         logState(dir,g,'session')
       }})
     bind(g,response.id)
-    writeFileSync(join(reports,label+'.md'),response.result,{mode:0o600})
     const usage=response.tokens
     if(usage && Number.isSafeInteger(usage.input_tokens)&&Number.isSafeInteger(usage.output_tokens)){
       g.run.inputTokens=(g.run.inputTokens??0)+usage.input_tokens
       g.run.outputTokens=(g.run.outputTokens??0)+usage.output_tokens
     }
+    g.status=phase==='create'?'creating':'integrating'
+    delete g.problem
     logState(dir,g,label)
+    writeFileSync(join(reports,label+'.md'),response.result,{mode:0o600})
     signal.throwIfAborted()
-    if(phase==='create' && /无法观看|未能观看|无法访问测评|无法播放测评/i.test(response.result))
-      throw new Error('测评无法观看，请检查浏览器或链接')
   }
   try{
-    openDraft(dir,g)
-    await turn('create')
-    await savePrototype(dir,g,signal,probe)
-    integrate(dir,g)
-    await turn('integrate')
+    if(g.run.phase==='create'){
+      if(!g.prototype){
+        if(!g.draft)openDraft(dir,g)
+        if(!finished(dir,g,'create'))await turn('create')
+        // Judge the stored report, so a stop right after the turn cannot skip the verdict.
+        if(/无法观看|未能观看|无法访问测评|无法播放测评/i.test(readFileSync(join(reports,'create.md'),'utf8')))
+          throw new Error('测评无法观看，请检查浏览器或链接')
+        await savePrototype(dir,g,signal,probe)
+      }
+      integrate(dir,g)
+    }
+    if(!finished(dir,g,'integrate'))await turn('integrate')
   }catch(e){
-    fail(dir,g,e,true)
+    fail(dir,g,e,true,signal.aborted)
     throw e
   }
-  try{
-    return await check(dir,g,signal,record,verifier)
-  }catch(e){
-    if(signal.aborted || g.run.repairs || existsSync(join(dir,'.switch')))throw e
-    g.run.repairs=1
-    logState(dir,g,'repair-started')
+  if(!g.run.repairs){
     try{
-      await turn('repair','在原接入范围内修复以下验收问题，保持验收标准和测试有效。只修改 loopit/ 下的本作源码。修复后重新竖屏触控试玩。\n'+safeLine(String(e)))
+      return await check(dir,g,signal,record,verifier)
+    }catch(e){
+      if(signal.aborted || existsSync(join(dir,'.switch')))throw e
+      g.run.repairs=1
+      logState(dir,g,'repair-started')
+    }
+  }
+  if(!finished(dir,g,'repair')){
+    try{
+      await turn('repair',repairPrompt(repairReason(dir,g)))
     }catch(failure){
-      fail(dir,g,failure,true)
+      fail(dir,g,failure,true,signal.aborted)
       throw failure
     }
-    return check(dir,g,signal,record,verifier)
   }
+  return check(dir,g,signal,record,verifier)
 }

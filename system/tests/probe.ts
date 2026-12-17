@@ -10,6 +10,7 @@ import { verify } from '../workshop/check.ts'
 import { repo } from '../workshop/files.ts'
 
 // The workflow fixture must resume the original thread for integration and repair.
+// The first integration drops its connection after the edits land, so only resume can finish it.
 export function mockCodex(review:string) {
   const args = process.argv.slice(2)
   const prompt = readFileSync(0, 'utf8')
@@ -28,10 +29,14 @@ export function mockCodex(review:string) {
     writeFileSync('index.html', '<button>0</button><script>document.querySelector("button").onclick=e=>e.target.innerText++</script>')
   } else {
     assert.equal(args[resume + 1], thread)
-    if (prompt === template('integrate').trim()) {
+    const integration = template('integrate').trim()
+    if (prompt === integration) {
       phase = 'integrate'
       writeProbe(project)
       writeFileSync(component, readFileSync(component, 'utf8').replace('game.firstAction(', 'game.missingAction('))
+    } else if (prompt.endsWith('\n\n' + integration)) {
+      phase = 'integrate-resumed'
+      assert.ok(existsSync(join(project, 'server/probe.test.ts')), '续作应保留中断前的接入改动')
     } else {
       phase = 'repair'
       assert.match(prompt, /firstAction/)
@@ -40,6 +45,10 @@ export function mockCodex(review:string) {
   }
   appendFileSync(join(dirname(process.argv[1]), 'turns.log'), phase + '\n')
   console.log(JSON.stringify({type:'thread.started',thread_id:thread}))
+  if (phase === 'integrate') {
+    process.exitCode = 1
+    return
+  }
   console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Local fixture ' + phase}}))
   console.log(JSON.stringify({type:'turn.completed'}))
 }
