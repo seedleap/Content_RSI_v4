@@ -138,3 +138,18 @@ npm run test:workflow
 `npm test` 的观看测试使用临时 Chrome 配置和本机 HTTPS 测评页，不连接你的日常浏览器。
 
 `npm run test:workflow` 使用临时游戏库、真实底座、Chrome 和本机联机房间，截取实机画面并回放首个核心操作。底座样例还会断网 23.6 秒，等待保座期结束，验证恢复联网后自动进入新房间且提示消失。官方房间检查、模型绘制封面与双号发布使用测试替身，不会公开游戏。`CONTENT_RSI_V4_TEST_COVER=1 npm test` 另外用 Chrome 核对封面转换和本机截图。推荐测试使用假的 Loopit 和 `explore_pid_queue.py`，不会访问真实名单。
+
+### Creator 0.2.19 的 Dock 本地检查
+
+有 Deno 时可单独运行 `node --experimental-strip-types system/tests/dock-precheck.ts`。它在临时项目里验证错误代码会被拦截、正确代码能加载 SDK。Deno 可能下载 npm 依赖，部署请求由测试替身拦截。
+
+仅当 0.2.19 报 `TS2307` 找不到 `@supabase/supabase-js` 时，在开发目录执行以下命令。补丁只把 SDK 的 `imports` 带入临时检查目录。该版本的映射来自 SDK 自带的 `tests/runtime/deno.json`。重装或升级工具包后先复测。
+
+```sh
+kit="$HOME/.loopit-ops/toolkits/loopit-creator-0.2.19"
+fix="$PWD/system/release/loopit-creator-0.2.19-dock.patch"
+git -C "$kit" apply --check "$fix" && git -C "$kit" apply "$fix"
+node --experimental-strip-types system/tests/dock-precheck.ts "$kit"
+```
+
+撤销本机补丁可用 `git -C "$kit" apply --reverse "$fix"`。这些操作不会续发已有交付任务。
