@@ -159,9 +159,6 @@ try{
   assert.deepEqual(readdirSync(games),[gameId])
   const history=readFileSync(turns,'utf8')
   assert.deepEqual(history.trim().split('\n'),['create kill','create','integrate drop','integrate','repair sigint','repair'])
-  // Frames seen before the crash count toward round one's viewing record.
-  const events=readFileSync(join(home,'runs',ledger(gameId).run.runId,'events.jsonl'),'utf8')
-  assert.match(events,/首轮看到测评画面 24 张，连续播放 1:00 \/ 全长 1:15/)
   assert.equal(readFileSync(join(root,'interrupts'),'utf8'),'')
   // A delivered local game has nothing left to resume: no new turn, no release.
   assert.equal(cli(0,'resume',gameId).publication,'local-only')
@@ -169,13 +166,19 @@ try{
   assert.ok(!existsSync(calls))
   assert.ok(!existsSync(join(home,'releases','cover.json')))
   assert.equal(ledger(gameId).current.digest,game.current.digest)
-  // The repaired build passes the room check once. A real touch on the marked button scores on the server.
-  assert.equal(readFileSync(rooms,'utf8').trim().split('\n').length,1)
-  assert.deepEqual(game.acceptance.evidence,{core:'verified',action:'tap',steps:1,touch:'single'})
+  // Both full checks pass the room check and seat two clients in one room. Only the repaired
+  // build records the first core action after a real touch on the marked button.
+  assert.equal(readFileSync(rooms,'utf8').trim().split('\n').length,2)
+  assert.deepEqual(game.acceptance.evidence,{core:'verified',action:'tap',steps:1})
   assert.ok(game.acceptance.tool.includes('首个核心操作'))
-  assert.ok(game.acceptance.tool.includes('首次匹配失败后入座'))
-  assert.ok(game.acceptance.tool.includes('短断网练习与原房恢复'))
-  console.log('首轮崩溃、接入断线和返修中断后，按编号续作仍在同一会话完成原型、接入和一次返修，本地验收通过，再次续作不重做也不发布')
+  assert.ok(game.acceptance.tool.includes('双端独立进入同一房间'))
+  const events=readFileSync(join(home,'runs',ledger(gameId).run.runId,'events.jsonl'),'utf8')
+  // Frames seen before the crash count toward round one's viewing record.
+  assert.match(events,/首轮看到测评画面 24 张，连续播放 1:00 \/ 全长 1:15/)
+  assert.match(events,/两个独立客户端同在房间/)
+  assert.match(events,/首个核心操作回放通过/)
+  assert.equal(readFileSync(join(home,'current','src/events.ts'),'utf8'),readFileSync(join(repo,'method/foundation/1214/src/events.ts'),'utf8'))
+  console.log('首轮崩溃、接入断线和返修中断后，按编号续作仍在同一会话完成原型、接入和一次返修。首次验收恢复底座文件、双端同房，首个核心操作未证实后返修，复验回放通过。再次续作不重做也不发布')
 
   const project=join(home,'work','loopit')
   for(const cwd of [project,join(project,'server')]){

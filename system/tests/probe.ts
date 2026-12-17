@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { installBase } from '../workshop/foundation.ts'
 import { verify } from '../workshop/check.ts'
+import { verifyPlay } from '../workshop/touch.ts'
 import { repo } from '../workshop/files.ts'
 import { spellTitle } from '../release/cover.ts'
 import { testPng } from './png.ts'
@@ -81,8 +82,8 @@ export function mockCodex(review:string) {
   const record = viewer!.match(/CONTENT_RSI_V4_REVIEW_RECORD=("[^"]*")/)?.[1]
   assert.ok(record, '观看工具缺少记录位置')
   if (firstRound) appendFileSync(JSON.parse(record), JSON.stringify({tool: 'review_watch', frames: 12, from: 0, to: 60, duration: 75}) + '\n')
-  // The integration prompt mentions firstAction as well. Only a repair quotes the failed check.
-  const phase = firstRound ? 'create' : /未发现玩法调用 firstAction/.test(prompt) ? 'repair' : 'integrate'
+  // Only a repair quotes the failed check, also when it is resumed.
+  const phase = firstRound ? 'create' : prompt.includes('在原接入范围内修复以下验收问题') ? 'repair' : 'integrate'
   const earlier = (existsSync(turns) ? readFileSync(turns, 'utf8').split('\n') : []).filter(l => l.split(' ')[0] === phase)
   assert.ok(earlier.every(line => line.includes(' ')), phase + ' 已完成，不应再次派发')
   const resumed = earlier.length > 0
@@ -117,15 +118,22 @@ export function mockCodex(review:string) {
     assert.ok(!prompt.includes(review))
     assert.match(instructions, /封存/)
     assert.ok(existsSync('index.html') && existsSync(join(project, 'INTEGRATION.md')))
+    // Integration builds and joins, but never records the first core action and edits
+    // a pinned file. The workshop puts the file back, and the one repair fixes the action.
+    const events = join(project, 'src/events.ts')
     if (phase === 'integrate') {
       if (resumed) assert.ok(existsSync(join(project, 'server/probe.test.ts')), '续作应保留中断前的接入改动')
       else {
         assert.equal(prompt, template('integrate').trim())
         writeProbe(project)
       }
-      writeFileSync(component, readFileSync(component, 'utf8').replace('game.firstAction(', 'game.missingAction('))
+      writeFileSync(component, readFileSync(component, 'utf8').replace('score === 1) game.firstAction', 'score === -1) game.firstAction'))
+      if (!readFileSync(events, 'utf8').startsWith('// edited\n')) writeFileSync(events, '// edited\n' + readFileSync(events, 'utf8'))
     } else {
-      writeFileSync(component, readFileSync(component, 'utf8').replace('game.missingAction(', 'game.firstAction('))
+      assert.match(prompt, /工坊已把 src\/events\.ts 恢复为 1214 原版/)
+      assert.match(prompt, /首个核心操作回放未通过/)
+      assert.ok(!readFileSync(events, 'utf8').startsWith('// edited'), '返修前底座文件应已恢复')
+      writeFileSync(component, readFileSync(component, 'utf8').replace('score === -1) game.firstAction', 'score === 1) game.firstAction'))
     }
   }
   appendFileSync(turns, phase + (stop ? ' ' + stop : '') + '\n')
@@ -190,7 +198,7 @@ export function Game({ game }: { game: Session }) {
     if (score === 1) game.firstAction('tap')
     if (score === 2) game.milestone('pair')
   }, [score, game])
-  return <><SharedScene game={game} /><button data-probe-tap data-lp-core="tap" data-lp-single="点地移动和点按计数均为单次操作"
+  return <><SharedScene game={game} /><button data-probe-tap data-lp-core="tap"
     style={{position:"relative", minWidth:44, minHeight:44}}
     disabled={!game.canAct} onClick={() => {
       game.setName(game.room.me?.seat === 0 ? '松果🍃' : 'Orbit')
@@ -241,7 +249,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     installBase(work)
     const cwd = join(work, 'loopit')
     writeProbe(cwd)
-    await verify(cwd, new AbortController().signal, console.log)
+    const signal = new AbortController().signal
+    await verify(cwd, signal, console.log)
+    const evidence = await verifyPlay(cwd, signal, console.log)
+    assert.equal(evidence.core, 'verified')
     console.log('1214 联调通过')
   } finally {
     rmSync(work, { recursive: true, force: true })

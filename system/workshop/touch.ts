@@ -1,4 +1,3 @@
-import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { chromium, type Page } from 'playwright'
 import { openGame } from './check.ts'
@@ -82,77 +81,23 @@ export async function replayCore(page: Page, seen: () => Promise<string[]>, log:
   }
 }
 
-// CDP sends two concurrent contacts through Chrome's gesture recognizer.
-// Dispatching click or tapping the controls one after another masks the Android failure.
-export async function checkTouch(page: Page, log: Report): Promise<Evidence['touch']> {
-  const stick = page.locator('[data-lp-stick]:visible')
-  const action = page.locator('[data-lp-action]:visible')
-  const enter = page.locator('[data-lp-enter]:visible')
-  const single = page.locator('[data-lp-single]:visible')
-  for (let i = 0; ; i++) {
-    await stick.or(enter).or(single).first().waitFor({timeout: 8000}).catch(() => {
-      throw Error('未找到移动控件 data-lp-stick，请按 INTEGRATION.md 接入双指验收')
-    })
-    if (await single.count()) {
-      const reason = (await single.getAttribute('data-lp-single'))?.trim()
-      assert.ok(reason && !await stick.count() && !await action.count(), '单指玩法需要注明原因，不能同时声明组合操作')
-      log('无需组合操作，' + reason.slice(0, 100))
-      return 'single'
-    }
-    if (await stick.count()) break
-    assert.ok(i < 4, '从开局入口未能进入双指操作场景')
-    await enter.tap({timeout: 4000})
-    await enter.waitFor({ state: 'hidden', timeout: 8000 })
-  }
-  await action.waitFor({timeout: 5000}).catch(() => { throw Error('需要一个可见的 data-lp-action 动作按钮') })
-  const pad = await stick.boundingBox(), button = await action.boundingBox()
-  assert.ok(pad && button, '摇杆和动作按钮必须同时可见')
-  const first = { id: 1, x: pad.x + pad.width / 2, y: pad.y + pad.height / 2 }
-  const moving = { ...first, x: first.x + pad.width * 0.35 }
-  const second = { id: 2, x: button.x + button.width / 2, y: button.y + button.height / 2 }
-  const count = async () => {
-    const value = await action.getAttribute('data-lp-action', { timeout: 2000 })
-    assert.ok(value && /^\d+$/.test(value), 'data-lp-action 应记录实际动作累计次数')
-    return Number(value)
-  }
-  const expectStick = async (state: 'moving' | 'idle', message: string) => {
-    await page.locator('[data-lp-stick="' + state + '"]:visible').waitFor({timeout: 1800})
-      .catch(() => { throw Error(message) })
-  }
-  const cdp = await page.context().newCDPSession(page)
-  const send = (type: 'touchStart'|'touchMove'|'touchEnd'|'touchCancel', ...touchPoints: typeof first[]) =>
-    cdp.send('Input.dispatchTouchEvent', {type, touchPoints})
-  try {
-    await expectStick('idle', '摇杆初始状态应为 idle')
-    await send('touchStart', first)
-    await send('touchMove', moving)
-    await expectStick('moving', '按住并拖动摇杆后，游戏没有读到移动输入')
-    const before = await count()
-    await send('touchStart', moving, second)
-    await send('touchEnd', second)
-    await page.waitForFunction(n => [...document.querySelectorAll('[data-lp-action]')].some(el =>
-      el.getClientRects().length && Number(el.getAttribute('data-lp-action')) > n), before, { timeout: 2200 })
-      .catch(() => { throw Error('按住移动时第二指没有触发动作，检查是否只监听 click 或过滤了副指') })
-    await expectStick('moving', '松开动作指后，仍按住的摇杆被清空')
-    await send('touchEnd', moving)
-    await expectStick('idle', '松开摇杆后仍在移动')
-    assert.equal(await count(), before + 1, '点按一次应只触发一次动作')
-    await send('touchStart', first)
-    await send('touchMove', moving)
-    await expectStick('moving', '第二次按下摇杆未响应')
-    await send('touchCancel')
-    await expectStick('idle', '触摸取消后仍在移动')
-    log('双指实测通过，移动中触发一次动作，松开动作指继续移动，松杆和取消均归零')
-    return 'combo'
-  } finally {
-    await send('touchCancel').catch(() => {})
-    await cdp.detach().catch(() => {})
-  }
+const phone = { locale:'zh-CN', viewport:{width:390,height:844}, isMobile:true, hasTouch:true }
+// 发布截封面读的是同一个就绪登记。未就绪的作品在平台上会停在加载页。
+function gameReady() {
+  const stage = document.querySelector<HTMLElement>('[data-game-stage][data-control-mode="live"]')
+  const registry = Reflect.get(window, Symbol.for('seedleap.loopit.game-ready.v1'))
+  return Boolean(stage) && registry?.get(document)?.ready === true
+}
+function seat() {
+  const stage = document.querySelector<HTMLElement>('[data-game-stage]')
+  return { live:stage?.dataset.controlMode === 'live', room:new URL(location.href).searchParams.get('roomId'),
+    players:stage?.dataset.statePlayers ?? '' }
 }
 
-// Use a fresh local room for gameplay input so it cannot affect the network checks.
-// Each check opens a new player, so the replay starts from a fresh game.
-export async function verifyTouch(cwd: string, signal: AbortSignal, log: Report): Promise<Evidence> {
+// 两个独立浏览器上下文先后进房，各自进入正式局，并在同一时刻处在同一房间。
+// 再由首位玩家按 data-lp-core 真实触控回放首个核心操作。双端未同房是验收失败，
+// 首个核心操作未证实交给返修或人工确认。页面报错只附在问题里供返修参考，不单独判定。
+export async function verifyPlay(cwd: string, signal: AbortSignal, log: Report): Promise<Evidence> {
   signal.throwIfAborted()
   const local = openGame(cwd, signal, log, true)
   try {
@@ -163,22 +108,36 @@ export async function verifyTouch(cwd: string, signal: AbortSignal, log: Report)
     try {
       signal.throwIfAborted()
       const errors: string[] = []
-      const open = async (watch: boolean) => {
-        const page = await browser.newPage({locale:'zh-CN', viewport:{width:390,height:844}, isMobile:true, hasTouch:true})
+      const hint = () => errors.length ? '。页面报错：' + errors.join(' ').slice(0, 240) : ''
+      const enter = async (who: string, watch: boolean) => {
+        const page = await (await browser.newContext(phone)).newPage()
         page.on('pageerror', error => errors.push(error.message))
         const seen = watch ? await watchCore(page) : async () => []
-        await page.goto(url, {waitUntil:'domcontentloaded',timeout:48000})
-        await page.locator('[data-game-stage][data-control-mode="live"]').waitFor({timeout:50000})
+        await page.goto(url, {waitUntil:'domcontentloaded', timeout:48000})
+        await page.locator('[data-game-stage][data-control-mode="live"]').waitFor({state:'attached', timeout:50000})
+          .catch(() => { throw new Error(who + ' 50 秒内未进入正式局') })
+        await page.waitForFunction(gameReady, undefined, {timeout:10000})
+          .catch(() => { throw new Error(who + ' 已进入正式局，但未发出 useGameReady({ ready: true }) 就绪信号，平台会停在加载页') })
         return {page, seen}
       }
-      const first = await open(true)
+      const first = await enter('首位玩家', true).catch(error => { throw new Error(error.message + hint()) })
+      let together = ''
+      try {
+        const second = await enter('第二位玩家', false)
+        let rooms: ReturnType<typeof seat>[] = []
+        for (const end = Date.now() + 15000; ; await first.page.waitForTimeout(250)) {
+          rooms = await Promise.all([first.page.evaluate(seat), second.page.evaluate(seat)])
+          if (rooms.every(r => r.live && r.room) && rooms[0].room === rooms[1].room) break
+          if (Date.now() > end) throw new Error('两个独立客户端未同时在同一房间的正式局：房间 ' +
+            rooms.map(r => (r.room ?? '无') + (r.live ? '' : '（未在正式局）')).join(' / '))
+        }
+        log('两个独立客户端同在房间 ' + rooms[0].room + ' 的正式局，房间人数 ' + rooms.map(r => r.players || '未知').join(' / '))
+      } catch (error) { together = (error as Error).message }
       const core = await replayCore(first.page, first.seen, log)
-      assert.deepEqual(errors, [], '首个核心操作回放期间游戏脚本报错 ' + errors.join(' ').slice(0, 250))
-      await first.page.close()
-      const {page} = await open(false)
-      const touch = await checkTouch(page, log)
-      assert.deepEqual(errors, [], '组合操作期间游戏脚本报错 ' + errors.join(' ').slice(0, 250))
-      return {...core, touch}
+      if (together) throw new Error([together, core.core === 'unverified' && core.problem].filter(Boolean).join('；') + hint())
+      if (core.core === 'unverified') return {...core, problem:core.problem + hint()}
+      if (errors.length) log('验收期间页面报错 ' + errors.length + ' 条，未影响双端同房和首个核心操作')
+      return core
     } finally {
       signal.removeEventListener('abort', close)
       await browser.close()

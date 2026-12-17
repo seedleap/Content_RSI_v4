@@ -144,6 +144,7 @@ test('status is read-only and distinguishes local acceptance, partial and confir
   const g=create(games,url,actor,{id})
   const current={runId:g.run.runId,methodId:g.run.methodId,digest:'a'.repeat(64)}
   const file=join(game,'game.json')
+  // Older records also carry the retired touch result. It is shown as recorded.
   const evidence={core:'unverified',problem:'首个核心操作回放未通过',touch:'single',digest:current.digest}
   writeJSON(file,{...g,status:'ready',current,evidence,run:{...g.run,phase:'done'}})
   const before=readFileSync(file)
@@ -152,7 +153,8 @@ test('status is read-only and distinguishes local acceptance, partial and confir
   assert.equal(local.publication,'local-only')
   assert.deepEqual(local.acceptance.evidence,{core:'unverified',problem:'首个核心操作回放未通过',touch:'single'})
   assert.ok(local.acceptance.tool.includes('官方房间检查'))
-  assert.ok(local.acceptance.self.includes('单指玩法声明'))
+  assert.ok(local.acceptance.tool.includes('双端独立进入同一房间'))
+  assert.ok(!local.acceptance.tool.includes('首个核心操作'))
   assert.equal(local.acceptance.unverified[0],'首个核心操作')
   assert.equal(JSON.parse(cli(0,'check',id).stdout).acceptance.evidence.core,'unverified')
   const receipts=join(game,'releases')
@@ -261,7 +263,7 @@ test('resuming a finished build follows the recorded mode and never rebuilds it'
     assert.equal(local.localOnly,true)
   }
   assert.ok(!existsSync(join(game,'releases')))
-  for (const evidence of [undefined,{core:'unverified',problem:'找不到标记',touch:'single',digest:current.digest}]) {
+  for (const evidence of [undefined,{core:'unverified',problem:'找不到标记',digest:current.digest}]) {
     writeJSON(file,{...ready,localOnly:false,evidence})
     const before=readFileSync(file)
     const held=JSON.parse(cli(1,'resume',id).stdout)
@@ -270,7 +272,7 @@ test('resuming a finished build follows the recorded mode and never rebuilds it'
     assert.ok(!existsSync(join(game,'releases')))
     assert.deepEqual(readFileSync(file),before)
   }
-  const evidence={core:'verified',action:'tap',steps:1,touch:'single',digest:current.digest}
+  const evidence={core:'verified',action:'tap',steps:1,digest:current.digest}
   writeJSON(file,{...ready,localOnly:false,evidence})
   const before=readFileSync(file)
   // The release path checks the sealed build before any account or platform is touched.
