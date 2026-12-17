@@ -102,6 +102,7 @@ test('round one sees only the creative prompt and review, the sealed prototype t
       assert.deepEqual(readdirSync(req.cwd),[])
       assert.deepEqual(readdirSync(dirname(req.cwd)),['work'])
       assert.ok(!req.cwd.startsWith(repo+sep)&&!req.cwd.startsWith(root+sep))
+      assert.equal(req.review,link)
       assert.equal(req.prompt,expected)
       assert.ok(req.prompt.includes(link))
       assert.ok(!req.prompt.includes('{{review_url}}'))
@@ -115,6 +116,7 @@ test('round one sees only the creative prompt and review, the sealed prototype t
     }else{
       assert.equal(req.phase,'integrate')
       assert.equal(req.thread,a)
+      assert.equal(req.review,undefined)
       assert.equal(req.prompt,integration)
       assert.match(req.prompt,/1214/)
       assert.match(note(req),/封存/)
