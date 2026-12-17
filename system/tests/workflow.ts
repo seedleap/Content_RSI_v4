@@ -17,7 +17,7 @@ const env={
   LANG:process.env.LANG, CONTENT_RSI_V4_BROWSER:process.env.CONTENT_RSI_V4_BROWSER,
   CONTENT_RSI_V4_GAMES_DIR:games, CONTENT_RSI_V4_LOOPIT_BIN:join(root,'loopit'),
   CONTENT_RSI_V4_STAGING_HOME:testHome, CONTENT_RSI_V4_PROD_HOME:officialHome, CONTENT_RSI_V4_REVIEW_WAIT_MS:'0',
-  CONTENT_RSI_V4_ROOM_CHECK:join(root,'check-room.cjs'),
+  CONTENT_RSI_V4_ROOM_CHECK:join(root,'check-room.cjs'), CONTENT_RSI_V4_HEADLESS_SHELL:join(root,'headless-shell'),
 }
 function installMocks(){
   for(const dir of [testHome,officialHome,env.HOME,env.TMPDIR])mkdirSync(dir)
@@ -29,6 +29,8 @@ function installMocks(){
   symlinkSync(dirname(store),join(root,'store'))
   symlinkSync(realpathSync(pnpm),join(root,'real-pnpm'))
   symlinkSync(process.execPath,join(root,'node'))
+  // Stands in for Playwright's Headless Shell. The mock sessions only check that they receive its path.
+  writeFileSync(env.CONTENT_RSI_V4_HEADLESS_SHELL,'#!/bin/sh\n',{mode:0o700})
   writeFileSync(join(root,'pnpm'),`#!/bin/sh
 export npm_config_store_dir="$(dirname "$0")/store"
 exec "$(dirname "$0")/real-pnpm" "$@"

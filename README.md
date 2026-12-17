@@ -6,10 +6,11 @@
 
 ## 从本机试玩开始
 
-准备 Node.js 22.16 或更高版本、pnpm 10、已登录的 Codex CLI、已登录测评网站的桌面 Chrome 和 Loopit Creator 工具包。验收时会运行工具包中的官方房间检查。首次制作前请按下方「观看测评」配置 Chrome。在仓库根目录安装依赖。
+准备 Node.js 22.16 或更高版本、pnpm 10、已登录的 Codex CLI、已登录测评网站的桌面 Chrome 和 Loopit Creator 工具包。验收时会运行工具包中的官方房间检查。首次制作前请按下方「观看测评」配置 Chrome。在仓库根目录安装依赖和制作会话试玩用的浏览器。
 
 ```sh
 npm ci
+npx playwright install chromium-headless-shell
 npm run -s v4 -- --help
 ```
 
@@ -36,6 +37,15 @@ npm run -s v4 -- play game_1217_0001
 - **关闭**　看完只关闭本会话打开的测评页，空闲 10 分钟或首轮结束也会自动关闭。你另开的标签页会保留。
 
 可用 `CONTENT_RSI_V4_CHROME` 指定本机调试地址，`CONTENT_RSI_V4_CHROME_LINGER_MS` 调整断开前的等待时间，`CONTENT_RSI_V4_REVIEW_IDLE_MS` 调整窗口的空闲关闭时间。
+
+## 沙箱内试玩
+
+制作会话的命令运行在 Codex 的 `workspace-write` 沙箱里。macOS 沙箱不允许 Chrome 注册 MachPortRendezvous 服务，也不允许打开 IOSurface 和 GPU 设备，桌面 Chrome 和多进程模式会崩溃，GPU 合成下拿不到 WebGL。
+
+- **浏览器**　首轮、接入和返修会话都从环境变量 `PLAYWRIGHT_HEADLESS_SHELL` 拿到本仓库 Playwright 版本的 Headless Shell，说明里要求加 `--single-process --enable-unsafe-swiftshader --disable-gpu` 启动，WebGL2 走软件渲染。不提供提权或桌面控制。封面会话不需要。
+- **包缓存**　npm 和 pnpm 缓存设在会话工作目录的 `.npm` 和 `.pnpm-store`，不进原型封存和成品，随工作区删除。原型封存前的启动检查离线安装时读取同一份缓存。
+- **预检**　`make`、`resume` 和 `check` 在调用 Codex 前确认 Headless Shell 可执行，缺失时停止，不新建作品。可用 `CONTENT_RSI_V4_HEADLESS_SHELL` 指定绝对路径。
+- **证据**　沙箱内试玩属于会话自报。单进程和软件渲染下的帧率与性能不作依据，签收证据仍来自工坊在沙箱外的验收。
 
 ## 制作与公开发布
 
@@ -140,7 +150,7 @@ npm run test:workflow
 
 `npm test` 的观看测试使用临时 Chrome 配置和本机 HTTPS 测评页，不连接你的日常浏览器。
 
-`npm run test:workflow` 使用临时游戏库、真实底座、Chrome 和本机联机房间，截取实机画面并回放首个核心操作。底座样例还会断网 23.6 秒，等待保座期结束，验证恢复联网后自动进入新房间且提示消失。官方房间检查、模型绘制封面与双号发布使用测试替身，不会公开游戏。`CONTENT_RSI_V4_TEST_COVER=1 npm test` 另外用 Chrome 核对封面转换和本机截图。推荐测试使用假的 Loopit 和 `explore_pid_queue.py`，不会访问真实名单。
+`npm run test:workflow` 使用临时游戏库、真实底座、Chrome 和本机联机房间，截取实机画面并回放首个核心操作。底座样例还会断网 23.6 秒，等待保座期结束，验证恢复联网后自动进入新房间且提示消失。官方房间检查、模型绘制封面与双号发布使用测试替身，不会公开游戏。`CONTENT_RSI_V4_TEST_COVER=1 npm test` 另外用 Chrome 核对封面转换和本机截图。`CONTENT_RSI_V4_TEST_SANDBOX=1 npm test` 另外在 macOS 上用 `codex sandbox` 按制作会话的沙箱和环境启动 Headless Shell，核对多进程模式仍会崩溃、说明里的参数能跑 WebGL2、触控点击和截图，不调用模型。推荐测试使用假的 Loopit 和 `explore_pid_queue.py`，不会访问真实名单。
 
 ### Creator 0.2.19 的 Dock 本地检查
 

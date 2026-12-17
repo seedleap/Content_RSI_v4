@@ -6,6 +6,7 @@ import { create, reviewLink } from './workshop/game.ts'
 import { evidenceOf, heldReason, readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
 import { canResume, resumeTurns } from './workshop/resume.ts'
 import { installedRoomCheck } from './workshop/roomCheck.ts'
+import { headlessShell } from './workshop/sandbox.ts'
 import { safeLine } from './workshop/runtime.ts'
 import { autoRelease } from './release/automatic.ts'
 import { latest, type Receipt } from './release/index.ts'
@@ -143,9 +144,10 @@ async function make(value:string, args:string[]) {
   const id = values.id
   if (id!==undefined && !newGameId.test(id))
     throw new Error('--id 格式为 game_MMDD_0001 至 game_MMDD_9999')
-  // 验收工具缺失时在调用模型之前停止，不新建作品。
+  // 验收工具或沙箱内试玩用的浏览器缺失时，在调用模型之前停止，不新建作品。
   reviewLink(value)
   installedRoomCheck()
+  headlessShell()
   const g = create(root,value,defaultActor,{id,localOnly:values['local-only']===true})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
@@ -165,7 +167,10 @@ async function resume(dir:string) {
     const g = readGame(dir)
     log('续作 '+g.gameId)
     try {
-      if (!g.current) installedRoomCheck()
+      if (!g.current) {
+        installedRoomCheck()
+        headlessShell()
+      }
       print(await finish(dir,g.current ? g : await resumeTurns(dir,g,signal,log)))
     } catch (e) {
       print(failure(dir,g,e))
@@ -181,6 +186,7 @@ async function recheck(dir:string) {
     const g = readGame(dir)
     if (g.current) return print(summary(dir,g))
     installedRoomCheck()
+    headlessShell()
     const before = g.updatedAt
     try {
       print(summary(dir,await resumeCheck(dir,g,signal,log)))

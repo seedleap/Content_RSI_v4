@@ -7,18 +7,19 @@ import { openGame } from './check.ts'
 import { run, cleanEnv, safeLine } from './runtime.ts'
 import { assertDigest, copySource } from './files.ts'
 import { readGame } from './ledger.ts'
+import { packageCache } from './sandbox.ts'
 
-async function install(dir:string, signal:AbortSignal, offline=false) {
+async function install(dir:string, signal:AbortSignal, offline=false, cache:Record<string,string>={}) {
   const pnpm = existsSync(join(dir, 'pnpm-lock.yaml'))
   const args = pnpm ? ['install','--frozen-lockfile','--prefer-offline']
     : [existsSync(join(dir,'package-lock.json')) ? 'ci' : 'install', '--no-audit', '--no-fund']
   if (offline) args.push('--offline')
   await run(pnpm ? 'pnpm' : 'npm', [...args, '--ignore-scripts'], dir, signal, () => {},
-    {timeout:180000, env:{...cleanEnv(), CI:'true'}})
+    {timeout:180000, env:{...cleanEnv(), CI:'true', ...cache}})
 }
 
 // Never install dependencies into an archived build. Verify the copy before executing it.
-async function launch(source:string, kind:'prototype'|'current', digest:string, signal:AbortSignal) {
+async function launch(source:string, kind:'prototype'|'current', digest:string, signal:AbortSignal, cache:Record<string,string>={}) {
   signal.throwIfAborted()
   const tmp = mkdtempSync(join(tmpdir(), 'Content_RSI_v4-preview-'))
   let stop:(()=>Promise<void>)|undefined
@@ -32,7 +33,7 @@ async function launch(source:string, kind:'prototype'|'current', digest:string, 
     let url:string
     if (kind === 'prototype') {
       if (!existsSync(join(tmp,'index.html'))) throw new Error('原型缺少 index.html')
-      if (existsSync(join(tmp,'package.json'))) await install(tmp,signal,true)
+      if (existsSync(join(tmp,'package.json'))) await install(tmp,signal,true,cache)
       const web = await createVite({
         configFile:false, envFile:false, root:tmp, logLevel:'error', appType:'mpa',
         server:{host:'127.0.0.1', port:0, open:false, hmr:false, cors:false, fs:{allow:[tmp]}}
@@ -66,8 +67,10 @@ export async function preview(dir:string, kind:'current', signal:AbortSignal) {
 
 // Validate the same archive format used by preview without exposing the user's
 // normal browser profile or allowing the prototype to contact remote services.
-export async function probePrototype(source:string, digest:string, signal:AbortSignal):Promise<void> {
-  const local = await launch(source, 'prototype', digest, signal)
+// The offline install reads the package caches the session filled in its draft.
+export async function probePrototype(source:string, digest:string, signal:AbortSignal, draft?:string):Promise<void> {
+  const cache = draft ? Object.fromEntries(Object.entries(packageCache(draft)).filter(([,dir]) => existsSync(dir))) : {}
+  const local = await launch(source, 'prototype', digest, signal, cache)
   try {
     const browser = await chromium.launch({channel:process.env.CONTENT_RSI_V4_BROWSER || 'chrome', headless:true, env:cleanEnv()})
     const stop = () => { void browser.close().catch(() => {}) }

@@ -14,10 +14,12 @@ const actor={model:'stub',effort:'high'}
 function sandbox(t:TestContext) {
   const home=realpathSync(mkdtempSync(join(tmpdir(),'v4-cli-')))
   t.after(()=>rmSync(home,{recursive:true,force:true}))
-  const games=join(home,'games'), game=join(games,id), room=join(home,'check-room.mjs')
+  const games=join(home,'games'), game=join(games,id), room=join(home,'check-room.mjs'), shell=join(home,'headless-shell')
   mkdirSync(games)
   writeFileSync(room,"console.log('TWO-PLAYER CHECK PASSED')")
-  const env:Record<string,string>={HOME:home,PATH:home,TMPDIR:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room}
+  writeFileSync(shell,'#!/bin/sh\n',{mode:0o700})
+  const env:Record<string,string>={HOME:home,PATH:home,TMPDIR:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
+    CONTENT_RSI_V4_HEADLESS_SHELL:shell}
   // Only the fixture executable is on PATH. No external model or platform can run.
   function cli(exit:number, ...args:string[]) {
     const result=spawnSync(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),...args],{
@@ -69,6 +71,20 @@ require('node:fs').writeFileSync(__dirname+'/called','yes')
   assert.match(cli(1,'make',url,'--local-only').stderr,/check-room\.mjs/)
   env.CONTENT_RSI_V4_ROOM_CHECK='relative/check-room.mjs'
   cli(1,'make',url)
+  assert.deepEqual(readdirSync(games),[])
+  assert.ok(!existsSync(join(home,'called')))
+})
+
+// Both rounds play their builds in the sandbox with Playwright's Headless Shell.
+test('make stops before any model call or new game when the sandbox browser is missing', {skip:process.platform==='win32'},t=>{
+  const {home,games,cli,env}=sandbox(t)
+  writeFileSync(join(home,'codex'),`#!${process.execPath}
+require('node:fs').writeFileSync(__dirname+'/called','yes')
+`,{mode:0o700})
+  for (const value of [join(home,'missing-shell'),'relative/headless-shell',join(home,'check-room.mjs')]) {
+    env.CONTENT_RSI_V4_HEADLESS_SHELL=value
+    assert.match(cli(1,'make',url,'--local-only').stderr,/Headless Shell.*CONTENT_RSI_V4_HEADLESS_SHELL/)
+  }
   assert.deepEqual(readdirSync(games),[])
   assert.ok(!existsSync(join(home,'called')))
 })
