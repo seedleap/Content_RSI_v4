@@ -1,0 +1,232 @@
+import { setTimeout as sleep } from 'node:timers/promises'
+import type { Chrome } from './cdp.ts'
+import { guardSource, pageKey, type Cue, type PageStatus } from './page.ts'
+
+export function reviewIdentity(raw:string) {
+  const url = new URL(raw)
+  const bv = /(^|\.)bilibili\.com$/i.test(url.hostname) && url.pathname.match(/\/video\/(BV[0-9a-z]{10})(?:\/|$)/i)?.[1]
+  if (bv) return 'bilibili:' + bv + ':' + (url.searchParams.get('p') || '1')
+  return url.origin + url.pathname.replace(/\/+$/, '')
+}
+export function checkReviewUrl(raw:string) {
+  const url = URL.parse(raw)
+  if (!url || url.protocol !== 'https:' || url.username || url.password) throw new Error('只能打开本次制作的公开 HTTPS 测评链接')
+  return url.href
+}
+
+export type Frame = {time:number, data:string, width:number, height:number}
+type Subtitle = {lan:string, name:string, url:string}
+const call = (name:string, args:unknown[]) =>
+  `globalThis[Symbol.for(${JSON.stringify(pageKey)})].${name}(${args.map(a => JSON.stringify(a)).join(',')})`
+
+// One review window in the user's desktop Chrome. The window is created in the
+// background with no focus, small, in a screen corner, and only this object drives it.
+export class ReviewWindow {
+  private stops:(()=>void)[] = []
+  private identity?:string
+  private mainFrame?:string
+  private returns = 0
+  private subtitles:Subtitle[] = []
+  private loaded = new Map<string, Cue[]>()
+  private bodies = new Set<string>()
+  strayed = 0
+  gone = false
+  private chrome:Chrome
+  private onGone:()=>void
+  readonly url:string
+  readonly targetId:string
+  readonly session:string
+  readonly slot:number
+  private constructor(chrome:Chrome, url:string, targetId:string, session:string, slot:number, onGone:()=>void) {
+    this.chrome = chrome; this.url = url; this.targetId = targetId; this.session = session; this.slot = slot; this.onGone = onGone
+  }
+
+  // Chrome keeps a new window on screen, so the far corner lands at the screen's
+  // bottom right. Each slot then steps up and left, so no window fully covers another.
+  static async open(chrome:Chrome, url:string, slot:number, onGone:()=>void) {
+    const {targetId} = await chrome.send('Target.createTarget', {url: 'about:blank', newWindow: true, background: true,
+      left: 20000, top: 20000, width: 640, height: 480})
+    let view:ReviewWindow|undefined
+    try {
+      const {windowId, bounds} = await chrome.send('Browser.getWindowForTarget', {targetId})
+      if (slot) await chrome.send('Browser.setWindowBounds', {windowId,
+        bounds: {left: Math.max(0, bounds.left - slot * 36), top: Math.max(0, bounds.top - slot * 30)}}).catch(() => {})
+      const {sessionId} = await chrome.send('Target.attachToTarget', {targetId, flatten: true})
+      view = new ReviewWindow(chrome, url, targetId, sessionId, slot, onGone)
+      await view.prepare()
+      return view
+    } catch (e) {
+      if (view) await view.close()
+      else await chrome.send('Target.closeTarget', {targetId}).catch(() => {})
+      throw e
+    }
+  }
+
+  private async prepare() {
+    const {chrome, session} = this
+    this.stops.push(
+      chrome.on('Target.detachedFromTarget', ({sessionId}) => { if (sessionId === session) this.dispose() }),
+      chrome.on('Target.targetDestroyed', ({targetId}) => { if (targetId === this.targetId) this.dispose() }),
+      chrome.on('Page.frameNavigated', ({frame}) => { if (!frame.parentId) { this.mainFrame = frame.id; this.check(frame.url) } }, session),
+      chrome.on('Page.navigatedWithinDocument', ({frameId, url}) => { if (frameId === this.mainFrame) this.check(url) }, session),
+      chrome.on('Network.responseReceived', ({requestId, response}) => {
+        if (/\/x\/player\/(?:wbi\/)?v2\b|subtitle/i.test(String(response?.url))) this.bodies.add(requestId)
+      }, session),
+      chrome.on('Network.loadingFinished', ({requestId}) => {
+        if (this.bodies.delete(requestId)) void this.collect(requestId)
+      }, session),
+    )
+    await chrome.send('Page.enable', {}, session)
+    await chrome.send('Network.enable', {}, session)
+    await chrome.send('Page.addScriptToEvaluateOnNewDocument', {source: guardSource}, session)
+    await chrome.send('Page.navigate', {url: this.url}, session)
+  }
+
+  // The first committed document sets the review's identity, so a site's own
+  // redirect is accepted. Later moves to other content are taken back.
+  private check(url:string) {
+    if (!/^https?:/.test(url)) return
+    let id:string
+    try { id = reviewIdentity(url) } catch { return }
+    if (!this.identity) { this.identity = id; return }
+    if (id === this.identity) return
+    this.strayed++
+    if (++this.returns <= 3) void this.chrome.send('Page.navigate', {url: this.url}, this.session).catch(() => {})
+  }
+
+  dispose() {
+    if (this.gone) return
+    this.gone = true
+    for (const stop of this.stops.splice(0)) stop()
+    this.onGone()
+  }
+
+  private async collect(requestId:string) {
+    try {
+      const {body, base64Encoded} = await this.chrome.send('Network.getResponseBody', {requestId}, this.session)
+      const data = JSON.parse(base64Encoded ? Buffer.from(body, 'base64').toString('utf8') : body)
+      const list = data?.data?.subtitle?.subtitles
+      if (Array.isArray(list)) {
+        this.subtitles = list.filter((s:any) => typeof s?.subtitle_url === 'string' && s.subtitle_url)
+          .map((s:any) => ({lan: String(s.lan ?? ''), name: String(s.lan_doc ?? s.lan ?? ''), url: new URL(s.subtitle_url, 'https://www.bilibili.com/').href}))
+      }
+      if (Array.isArray(data?.body)) {
+        const cues = toCues(data.body)
+        if (cues.length) this.loaded.set('captured', cues)
+      }
+    } catch { /* subtitles are optional */ }
+  }
+
+  async page<T>(name:string, ...args:unknown[]):Promise<T> {
+    if (this.gone) throw new Error('测评窗口已关闭')
+    const r = await this.chrome.send('Runtime.evaluate', {expression: call(name, args), returnByValue: true,
+      awaitPromise: true, userGesture: true}, this.session, 60000)
+    if (r.exceptionDetails) throw new Error('页面操作失败：' + String(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text).split('\n')[0].slice(0, 160))
+    return r.result.value as T
+  }
+
+  private assertOnReview() {
+    if (this.gone) throw new Error('测评窗口已关闭')
+    if (this.returns > 3) throw new Error('测评页面多次跳转到其他内容，已停止观看')
+  }
+
+  // Wait for the review's own video. A hidden window (minimized or on another
+  // desktop) defers media loading, so report that instead of waiting forever.
+  async ready(timeout = 60000) {
+    const end = Date.now() + timeout
+    let last:PageStatus|null = null
+    while (Date.now() < end) {
+      this.assertOnReview()
+      last = await this.page<PageStatus|null>('status').catch(() => null)
+      if (last && last.duration > 0 && last.ready >= 1) return last
+      await sleep(500)
+    }
+    if (last && !last.visible) throw new Error('测评窗口不可见（被最小化或在其他桌面），视频没有加载')
+    throw new Error('测评页面没有出现可播放的视频' + (last?.title ? '：' + last.title.slice(0, 60) : ''))
+  }
+
+  async frame(width:number, quality = 0.72):Promise<Frame> {
+    const got = await this.page<{data?:string, width:number, height:number, time:number}>('grab', width, quality)
+    if (got?.data) return {time: got.time, data: got.data, width: got.width, height: got.height}
+    const r = await this.page<{x:number, y:number, width:number, height:number, time:number}|null>('rect')
+    if (!r || r.width < 2 || r.height < 2) throw new Error('页面没有可截取的视频画面')
+    const scale = Math.min(1, width / r.width)
+    const shot = await this.chrome.send('Page.captureScreenshot', {format: 'jpeg', quality: Math.round(quality * 100),
+      captureBeyondViewport: true, clip: {x: r.x, y: r.y, width: r.width, height: r.height, scale}}, this.session)
+    return {time: r.time, data: shot.data, width: Math.round(r.width * scale), height: Math.round(r.height * scale)}
+  }
+
+  async cues(from:number, to:number) {
+    let cues = [...this.loaded.values()][0]
+    if (!cues && this.subtitles.length) {
+      const pick = this.subtitles.find(s => /^(ai-)?zh/i.test(s.lan)) ?? this.subtitles[0]
+      const data = await this.chrome.send('Runtime.evaluate', {expression:
+        `fetch(${JSON.stringify(pick.url)},{credentials:'omit'}).then(r=>r.ok?r.json():null).catch(()=>null)`,
+        returnByValue: true, awaitPromise: true}, this.session, 20000).then(r => r.result?.value).catch(() => null)
+      cues = toCues(data?.body)
+      if (cues.length) this.loaded.set(pick.lan, cues)
+    }
+    if (!cues?.length) cues = await this.page<Cue[]>('cues').catch(() => [])
+    return {language: cues?.length ? ([...this.loaded.keys()][0] ?? 'track') : undefined,
+      lines: (cues ?? []).filter(c => c.to >= from && c.from <= to).slice(0, 400)}
+  }
+
+  async info() {
+    const meta = await this.page<Record<string, unknown>>('meta')
+    await this.cues(0, 0)
+    return {...meta, subtitles: this.subtitles.map(s => s.name).slice(0, 10)}
+  }
+
+  async watch(opts:{start?:number, seconds:number, frames:number, rate:number, width:number}) {
+    this.assertOnReview()
+    let status = await this.ready()
+    if (opts.start !== undefined) status = await this.page<PageStatus>('seek', opts.start)
+    const from = status.time, to = Math.min(status.duration || Infinity, from + opts.seconds)
+    const marks = Array.from({length: opts.frames}, (_, i) => from + (to - from) * (i + 0.5) / opts.frames)
+    const frames:Frame[] = []
+    const deadline = Date.now() + (to - from) / opts.rate * 1500 + 20000
+    const strayed = this.strayed
+    const notes:string[] = []
+    let stalled = 0
+    try {
+      status = await this.page<PageStatus>('start', opts.rate)
+      for (;;) {
+        this.assertOnReview()
+        if (this.strayed !== strayed) throw new Error('测评页面曾跳转到其他内容，已返回原测评，请重新观看此段')
+        while (marks.length && status.time >= marks[0] - 0.05) {
+          marks.shift()
+          frames.push(await this.frame(opts.width))
+        }
+        // A segment that reaches the end keeps playing until the video reports it ended.
+        const tail = status.duration > 0 && to >= status.duration - 0.05
+        if (status.ended || (!tail && status.time >= to - 0.05) || Date.now() > deadline) break
+        await sleep(Math.max(50, Math.min(250, ((marks[0] ?? to) - status.time) / opts.rate * 1000)))
+        const next = await this.page<PageStatus>('status')
+        stalled = next.time > status.time ? 0 : stalled + 1
+        status = next
+      }
+    } finally {
+      if (!this.gone) status = await this.page<PageStatus>('stop').catch(() => status)
+    }
+    if (!frames.length && opts.frames) frames.push(await this.frame(opts.width))
+    if (status.time < to - 0.5 && !status.ended && status.time < status.duration - 0.1) notes.push('本段未播完，可能在缓冲或窗口被遮挡')
+    if (!status.visible || status.hidden) notes.push('窗口当前不可见，画面可能停止更新')
+    if (stalled > 8) notes.push('播放曾停滞')
+    if (status.external) notes.push('页面或系统共 ' + status.external + ' 次尝试改动播放，已按本会话的操作恢复')
+    const ended = status.ended || (status.duration > 0 && status.time >= status.duration - 0.1)
+    return {from, to: status.time, duration: status.duration, ended, frames,
+      subtitles: await this.cues(from, status.time), notes}
+  }
+
+  async close() {
+    const {targetId} = this
+    this.dispose()
+    await this.chrome.send('Target.closeTarget', {targetId}).catch(() => {})
+  }
+}
+
+function toCues(body:unknown):Cue[] {
+  if (!Array.isArray(body)) return []
+  return body.slice(0, 5000).filter(c => c && typeof c.content === 'string' && Number.isFinite(+c.from) && Number.isFinite(+c.to))
+    .map(c => ({from: +c.from, to: +c.to, text: String(c.content).slice(0, 300)}))
+}

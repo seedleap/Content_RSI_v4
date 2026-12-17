@@ -53,7 +53,9 @@ export function mockCodex(review:string) {
   const project = join(work, 'loopit')
   const component = join(project, 'src/Game.tsx')
   const turns = join(root, 'turns.log')
+  const viewer = args.find(a => a.startsWith('mcp_servers.content_rsi_review.env='))
   if (args.some(a => a.startsWith('--image='))) {
+    assert.equal(viewer, undefined, '封面会话不应持有测评工具')
     const drawn = mockCover(args, prompt)
     appendFileSync(turns, 'cover\n')
     console.log(JSON.stringify({type:'thread.started',thread_id:drawn.thread}))
@@ -62,6 +64,9 @@ export function mockCodex(review:string) {
   const instructions = args.find(a => a.startsWith('developer_instructions='))
   assert.ok(instructions, '缺少调度说明')
   const firstRound = !existsSync(project)
+  // A resumed first round also watches the original review. Later turns cannot.
+  assert.equal(Boolean(viewer), firstRound)
+  if (viewer) assert.ok(viewer.includes('CONTENT_RSI_V4_REVIEW_URL=' + JSON.stringify(review)))
   // The integration prompt mentions firstAction as well. Only a repair quotes the failed check.
   const phase = firstRound ? 'create' : /未发现玩法调用 firstAction/.test(prompt) ? 'repair' : 'integrate'
   const earlier = (existsSync(turns) ? readFileSync(turns, 'utf8').split('\n') : []).filter(l => l.split(' ')[0] === phase)

@@ -23,7 +23,7 @@ function fixture(t:TestContext) {
   const home = join(root, 'home')
   for (const path of [bin, cwd, home]) mkdirSync(path)
   const original = process.env
-  process.env = { PATH:bin, HOME:home, CODEX_HOME:home }
+  process.env = { PATH:bin, HOME:home, CODEX_HOME:home, TMPDIR:root }
   t.after(() => {
     process.env = original
     rmSync(root, { recursive:true, force:true })
@@ -47,9 +47,9 @@ process.exitCode = mock.code
     prompt:'第一行\n「空格」 $TEST & --help\n', signal:new AbortController().signal,
     log:s => logs.push(s), onThread:value => ids.push(value),
   }
-  function run(lines:unknown[], thread?:string, code=0, stderr='') {
+  function run(lines:unknown[], thread?:string, code=0, stderr='', review?:string) {
     writeFileSync(join(cwd, 'mock.json'), JSON.stringify({lines,code,stderr}))
-    return invoke({ ...request, thread })
+    return invoke({ ...request, thread, review })
   }
   function call() {
     const recorded = JSON.parse(readFileSync(join(cwd, 'call.json'),'utf8'))
@@ -140,4 +140,25 @@ test('reported turn failure and nonzero process exit both reject with redacted d
   await assert.rejects(stub.run([started, finished], undefined, 7, 'error: failed token=mockvalue'),
     /codex 退出 7 .*\[已隐藏\]/)
   assert.deepEqual(stub.logs, ['error: failed token [已隐藏]'])
+})
+
+test('only the first turn gets a review viewer, bound to its own link and session', posix, async t => {
+  const stub = fixture(t)
+  const review = 'https://www.bilibili.com/video/BV1234567890/?p=2'
+  const config = (args:string[]) => args.filter((a, i) => args[i - 1] === '-c' && a.startsWith('mcp_servers.content_rsi_review.'))
+  await stub.run([started, finished], undefined, 0, '', review)
+  const first = config(stub.call())
+  const env = first.find(a => a.includes('.env='))!
+  assert.ok(env.includes('CONTENT_RSI_V4_REVIEW_URL=' + JSON.stringify(review)))
+  const session = env.match(/CONTENT_RSI_V4_REVIEW_SESSION="([0-9a-f-]{36})"/)?.[1]
+  assert.ok(session)
+  assert.match(env, /CONTENT_RSI_V4_REVIEW_SOCKET="[^"]+broker\.sock"/)
+  assert.ok(first.some(a => /\.args=\[.*review\/mcp\.ts"\]$/.test(a)))
+  assert.ok(first.includes('mcp_servers.content_rsi_review.tool_timeout_sec=900'))
+  await stub.run([started, finished], undefined, 0, '', review)
+  assert.notEqual(config(stub.call()).find(a => a.includes('.env=')), env, '每次制作会话使用新的观看会话')
+  await stub.run([started, finished], id, 0, '', review)
+  assert.deepEqual(config(stub.call()), [], '接入和返修回合不打开测评')
+  await stub.run([started, finished])
+  assert.deepEqual(config(stub.call()), [])
 })
