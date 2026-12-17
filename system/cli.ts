@@ -8,6 +8,8 @@ import { canResume, resumeTurns } from './workshop/resume.ts'
 import { safeLine } from './workshop/runtime.ts'
 import { autoRelease } from './release/automatic.ts'
 import { latest, type Receipt } from './release/index.ts'
+import { coverFile, readPin, replaceCover } from './release/pin.ts'
+import { recommend } from './recommend/index.ts'
 
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
@@ -18,7 +20,13 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   resume <编号>   制作中断后按原会话、原工作区和已完成阶段续作，沿用原发布模式
   status <编号>   查本机制作记录与两端最近回执
   play <编号>     启动本地试玩，按 Ctrl+C 停止
-  publish <编号>  公开发布已验收成品或核对上次未决任务`
+  publish <编号>  公开发布已验收成品或核对上次未决任务。首发前按实机画面让 AI 绘制封面并固定
+  cover <编号> <图片路径|--redraw>
+       人工更换已固定的封面：指定 2:3 竖版图片，或按实机画面重新绘制。
+       只换本机封面，已发布的作品再运行 publish 同步两端。
+  recommend <编号> [--status | --apply [--vv 500]]
+       给已上线的正式版申请推荐。默认只做本机预检，--status 查询线上名单，
+       --apply 实际写入推荐名单（默认 500 VV）。`
 const log = (s:string) => console.error(safeLine(s))
 const message = (e:unknown) => e instanceof SyntaxError ? '本机记录解析失败，请核对档案' :
   safeLine(e instanceof Error ? e.message : String(e)).replace(/[\r\n]+/g,' ')
@@ -47,13 +55,17 @@ function summary(dir:string, g:Game) {
     const both = [staging,prod]
     if (both.some(r => r && (r.gameId!==gameId || (r.status==='live' && (!r.taskId || !r.projectId)))))
       throw new Error('回执与当前作品不符或缺少项目、任务信息')
-    if (prod && (!staging || prod.profile===staging.profile || prod.projectId===staging.projectId ||
-      prod.coverDigest!==staging.coverDigest))
-      throw new Error('两端账号、项目或封面记录冲突，请核对原始回执')
+    if (prod && (!staging || prod.profile===staging.profile || prod.projectId===staging.projectId))
+      throw new Error('两端账号或项目记录冲突，请核对原始回执')
+    // Both accounts must carry the pinned cover. Older games keep their first screenshot.
+    const pin = readPin(dir,gameId)
+    const coverDigest = pin?.digest ?? staging?.coverDigest
+    const cover = pin && {digest:pin.digest,source:pin.source,file:coverFile(dir,pin.digest)}
     const live = current && both.every(r => r?.status==='live' && r.step==='release-status'
-      && r.digest===current.digest && r.runId===current.runId && r.methodId===current.methodId)
+      && r.digest===current.digest && r.runId===current.runId && r.methodId===current.methodId
+      && r.coverDigest===coverDigest)
     const publication = live ? 'live' : staging || prod ? 'incomplete' : current ? 'local-only' : undefined
-    return {...info,publication,releases:{staging:receipt(staging),prod:receipt(prod)}}
+    return {...info,cover,publication,releases:{staging:receipt(staging),prod:receipt(prod)}}
   } catch (e) {
     if (!signal.aborted) process.exitCode = 1
     return {...info,publication:'incomplete',problem:message(e),releases:undefined}
@@ -71,14 +83,14 @@ function failure(dir:string, g:Game, e:unknown) {
 }
 
 function print(row:{gameId:string,status?:string,url?:string,problem?:string,play?:string,resume?:string,
-  publication?:string,releases?:ReturnType<typeof summary>['releases'],repairs?:number}) {
+  publication?:string,releases?:ReturnType<typeof summary>['releases'],repairs?:number,cover?:{file:string}}) {
   if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
   const {staging,prod} = row.releases ?? {}
   const result = row.url || (row.publication==='live' ? '双号已上线' :
     row.publication==='local-only' ? '本地已验收' : row.publication==='incomplete' ? '发布未完成' : row.status)
   console.log([row.gameId,result,
     staging && '测试号 '+staging.status,prod && '正式号 '+prod.status,prod?.url ?? staging?.url,
-    row.problem,row.play,row.resume].filter(Boolean).join('  '))
+    row.problem,row.play,row.resume,row.cover && '封面 '+row.cover.file].filter(Boolean).join('  '))
 }
 
 async function publish(dir:string, g:Game) {
@@ -130,10 +142,48 @@ async function resume(dir:string) {
   })
 }
 
+// Replacing a pinned cover is always an explicit request and never publishes by itself.
+async function cover(dir:string, args:string[]) {
+  if (args.length!==1 || !args[0] || (args[0].startsWith('-') && args[0]!=='--redraw')) throw new Error(help)
+  const choice = args[0]==='--redraw' ? {redraw:true as const}
+    : {file:resolve(process.env.INIT_CWD || process.cwd(),args[0])}
+  recoverLock(dir)
+  await withLock(dir,async () => {
+    recoverSwitch(dir)
+    const g = readGame(dir)
+    try {
+      await replaceCover(dir,g,choice,signal,log)
+      print(summary(dir,g))
+    } catch (e) {
+      if (!signal.aborted) process.exitCode = 1
+      print({...summary(dir,g),problem:message(e)})
+    }
+  })
+}
+
+// Independent of make/publish. Preflight only reads local records; querying may
+// settle a local receipt and applying writes the list, so both take the game lock.
+async function recommendation(value:string, args:string[]) {
+  const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
+    status:{type:'boolean'}, apply:{type:'boolean'}, vv:{type:'string'},
+  }})
+  if (positionals.length) throw new Error(help)
+  const dir = gamePath(root,value)
+  const run = () => recommend(dir,readGame(dir),values,signal)
+  if (values.status || values.apply) recoverLock(dir)
+  const r = values.status || values.apply ? await withLock(dir,run) : await run()
+  if (!process.stdout.isTTY) return console.log(JSON.stringify(r))
+  const mode = {preflight:'推荐预检通过',status:'推荐查询',apply:'推荐已处理'}[r.mode]
+  console.log([r.gameId,mode,'本机记录 '+(r.status ?? '无'),r.vv && r.vv+' VV',
+    'currentVv' in r && '名单当前 '+(r.currentVv ?? '无此项目')].filter(Boolean).join('  '))
+}
+
 async function main([command,value,...args]:string[]) {
   if (!command || ['help','--help','-h'].includes(command)) return console.log(help)
   if (!value || value.startsWith('-')) throw new Error(help)
   if (command==='make') return make(value,args)
+  if (command==='cover') return cover(gamePath(root,value),args)
+  if (command==='recommend') return recommendation(value,args)
   if (args.length || !['status','play','publish','resume'].includes(command)) throw new Error(help)
   const dir = gamePath(root,value)
   if (command==='resume') return resume(dir)

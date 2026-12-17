@@ -8,6 +8,32 @@ import { pathToFileURL } from 'node:url'
 import { installBase } from '../workshop/foundation.ts'
 import { verify } from '../workshop/check.ts'
 import { repo } from '../workshop/files.ts'
+import { spellTitle } from '../release/cover.ts'
+import { testPng } from './png.ts'
+
+// The cover session runs in an empty studio with the attached live screenshots only.
+function mockCover(args:string[], prompt:string) {
+  const shots = args.filter(a => a.startsWith('--image=')).map(a => a.slice('--image='.length))
+  assert.ok(shots.length >= 1 && shots.length <= 3)
+  assert.ok(args.includes('sandbox_workspace_write.network_access=false'))
+  assert.deepEqual(readdirSync(process.cwd()), ['refs'])
+  for (const file of shots) {
+    assert.equal(dirname(file), join(process.cwd(), 'refs'))
+    const png = readFileSync(file)
+    assert.equal(png.readUInt32BE(16), 1080)
+    assert.equal(png.readUInt32BE(20), 1920)
+  }
+  for (const part of ['《Tap Together》', spellTitle('Tap Together'), 'Tap to score with friends.',
+    'Tap the counter and watch the score change', '附带 ' + shots.length + ' 张实机竖屏截图'])
+    assert.ok(prompt.includes(part), part)
+  writeFileSync('cover.png', testPng(1024, 1536))
+  return {thread:'22222222-2222-2222-2222-222222222222', text:JSON.stringify({ok:true,file:'cover.png',text:'TAP TOGETHER'})}
+}
+
+function completeTurn(text:string) {
+  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}))
+  console.log(JSON.stringify({type:'turn.completed'}))
+}
 
 // The workflow fixture must resume the original thread for integration and repair.
 // Lines in `interrupts` next to the fixture (`create kill`, `integrate drop`,
@@ -26,12 +52,18 @@ export function mockCodex(review:string) {
   const thread = '11111111-1111-1111-1111-111111111111'
   const project = join(work, 'loopit')
   const component = join(project, 'src/Game.tsx')
+  const turns = join(root, 'turns.log')
+  if (args.some(a => a.startsWith('--image='))) {
+    const drawn = mockCover(args, prompt)
+    appendFileSync(turns, 'cover\n')
+    console.log(JSON.stringify({type:'thread.started',thread_id:drawn.thread}))
+    return completeTurn(drawn.text)
+  }
   const instructions = args.find(a => a.startsWith('developer_instructions='))
   assert.ok(instructions, '缺少调度说明')
   const firstRound = !existsSync(project)
   // The integration prompt mentions firstAction as well. Only a repair quotes the failed check.
   const phase = firstRound ? 'create' : /未发现玩法调用 firstAction/.test(prompt) ? 'repair' : 'integrate'
-  const turns = join(root, 'turns.log')
   const earlier = (existsSync(turns) ? readFileSync(turns, 'utf8').split('\n') : []).filter(l => l.split(' ')[0] === phase)
   assert.ok(earlier.every(line => line.includes(' ')), phase + ' 已完成，不应再次派发')
   const resumed = earlier.length > 0
@@ -80,8 +112,7 @@ export function mockCodex(review:string) {
   appendFileSync(turns, phase + (stop ? ' ' + stop : '') + '\n')
   console.log(JSON.stringify({type:'thread.started',thread_id:thread}))
   if (stop) return interrupt(join(root, 'games'), thread, stop)
-  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Local fixture ' + phase}}))
-  console.log(JSON.stringify({type:'turn.completed'}))
+  completeTurn('Local fixture ' + phase)
 }
 
 // Wait until the CLI has recorded the session, then crash it, drop the stream or press Ctrl+C.

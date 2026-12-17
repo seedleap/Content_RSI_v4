@@ -28,10 +28,10 @@ function sandbox(t:TestContext) {
   return {home,games,game,cli}
 }
 
-test('the CLI exposes five operations and rejects unsupported options before creation',t=>{
+test('the CLI exposes its operations and rejects unsupported options before creation',t=>{
   const {cli,game}=sandbox(t)
   const usage=cli(0,'--help').stdout
-  for (const verb of ['make','resume','status','play','publish']) assert.match(usage,new RegExp('  '+verb+' '))
+  for (const verb of ['make','resume','status','play','publish','cover','recommend']) assert.match(usage,new RegExp('  '+verb+' '))
   cli(1,'make',url,'--id',id,'--notify')
   cli(1,'make',url,'--id','../escape')
   cli(1,'make',url,'--local-only','false')
@@ -39,6 +39,8 @@ test('the CLI exposes five operations and rejects unsupported options before cre
   cli(1,'resume',id,'--local-only')
   cli(1,'resume','..')
   cli(1,'status','..')
+  cli(1,'cover',id,'--redraw')
+  cli(1,'cover','..','--redraw')
   assert.ok(!existsSync(game))
 })
 

@@ -79,9 +79,13 @@ if(cmd==='link'){
   if(cmd==='release'){
     assert.equal(read(project).base_task_id,task)
     assert.equal(args[args.indexOf('--description')+1],'Tap to score with friends.')
+    // Both accounts upload the one pinned AI cover.
     const png=fs.readFileSync(args[args.indexOf('--cover')+1])
-    assert.equal(png.readUInt32BE(16),1080)
-    assert.equal(png.readUInt32BE(20),1920)
+    assert.equal(png.readUInt32BE(16),1024)
+    assert.equal(png.readUInt32BE(20),1536)
+    const home=${JSON.stringify(games)}+'/'+fs.readdirSync(${JSON.stringify(games)}).find(n=>n.startsWith('game_'))
+    const pin=JSON.parse(fs.readFileSync(home+'/releases/cover.json','utf8'))
+    assert.equal(require('node:crypto').createHash('sha256').update(png).digest('hex'),pin.digest)
     fs.writeFileSync(account+'/submitted',task,{flag:'wx'})
     // The platform accepted staging, but the network dropped its reply.
     if(projectId==='stage-account')process.exit(7)
@@ -119,9 +123,9 @@ try{
   const home=join(games,gameId)
   const session=ledger(gameId).threadId
   assert.ok(session && existsSync(join(home,'.writer')))
-  const pending=cli(0,'status',gameId)
-  assert.equal(pending.status,'creating')
-  assert.equal(pending.resume,'npm run -s v4 -- resume '+gameId)
+  const draftStatus=cli(0,'status',gameId)
+  assert.equal(draftStatus.status,'creating')
+  assert.equal(draftStatus.resume,'npm run -s v4 -- resume '+gameId)
   const dropped=cli(1,'resume',gameId)
   assert.equal(dropped.status,'blocked')
   assert.equal(dropped.repairs,0)
@@ -148,6 +152,7 @@ try{
   assert.equal(cli(0,'resume',gameId).publication,'local-only')
   assert.equal(readFileSync(turns,'utf8'),history)
   assert.ok(!existsSync(calls))
+  assert.ok(!existsSync(join(home,'releases','cover.json')))
   assert.equal(ledger(gameId).current.digest,game.current.digest)
   console.log('首轮崩溃、接入断线和返修中断后，按编号续作仍在同一会话完成原型、接入和一次返修，本地验收通过，再次续作不重做也不发布')
 
@@ -162,7 +167,10 @@ try{
   assert.equal(interrupted.status,'ready')
   assert.equal(interrupted.releases.staging?.status,'unknown',interrupted.problem)
   assert.equal(interrupted.releases.prod,null)
-  assert.equal(cli(0,'status',game.gameId).current.digest,game.current.digest)
+  const pending=cli(0,'status',game.gameId)
+  assert.equal(pending.current.digest,game.current.digest)
+  assert.equal(pending.cover.source,'ai')
+  assert.equal(readFileSync(turns,'utf8'),history+'cover\n')
   assert.deepEqual(readFileSync(calls,'utf8').trim().split('\n'),[
     'stage-account link','stage-account deploy-colyseus','stage-account deploy-dock','stage-account publish','stage-account release'
   ])
@@ -170,6 +178,7 @@ try{
   assert.equal(completed.publication,'live')
   const {staging,prod}=completed.releases
   assert.equal(staging.coverDigest,prod.coverDigest)
+  assert.equal(staging.coverDigest,pending.cover.digest)
   for(const receipt of [staging,prod]){
     assert.equal(receipt.digest,game.current.digest)
     assert.equal(receipt.taskId,receipt.projectId+'-task')
@@ -182,10 +191,10 @@ try{
     ['link','deploy-colyseus','deploy-dock','publish','release','release-status'].map(op=>account+' '+op)))
   assert.equal(cli(0,'publish',game.gameId).publication,'live')
   assert.equal(readFileSync(calls,'utf8'),published)
-  assert.equal(readFileSync(turns,'utf8'),history)
+  assert.equal(readFileSync(turns,'utf8'),history+'cover\n')
   assert.equal(digestSource(join(home,'current')),game.current.digest)
   assert.equal(digestSource(join(home,'prototype')),original)
-  console.log('实机截图和模拟双号发布通过，断网后查原任务再发正式号，重复执行未重发、未重做')
+  console.log('实机截图、模拟绘制封面和模拟双号发布通过，封面只画一次，断网后查原任务再发正式号，重复执行未重发、未重做')
 }finally{
   rmSync(root,{recursive:true,force:true})
 }

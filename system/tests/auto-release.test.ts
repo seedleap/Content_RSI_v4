@@ -1,22 +1,24 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { digestSource, readJSON, repo } from '../workshop/files.ts'
+import { digestSource, readJSON, repo, sha } from '../workshop/files.ts'
 import type { Receipt } from '../release/index.ts'
+import type { Pin } from '../release/pin.ts'
+import { testPng } from './png.ts'
 
 const posix = {skip:process.platform === 'win32' && 'POSIX executable fixtures'}
 const first = (target:string) => ['link','deploy-colyseus','deploy-dock','publish','release','release-status'].map(op => target+' '+op)
 const update = (target:string) => first(target).slice(1)
+const id = 'auto-test'
 
 function fixture(t:TestContext) {
   const root=realpathSync(mkdtempSync(join(tmpdir(),'Content_RSI_v4-auto-release-')))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
-  const games=join(root,'games'), id='auto-test', game=join(games,id), current=join(game,'current')
+  const games=join(root,'games'), game=join(games,id), current=join(game,'current')
   const bin=join(root,'bin'), log=join(root,'log'), mode=join(root,'mode')
-  const cover=join(root,'captured.png')
   for(const folder of [bin,join(root,'home'),join(root,'staging'),join(root,'prod'),join(current,'server'),join(current,'public')]) {
     mkdirSync(folder,{recursive:true})
   }
@@ -30,19 +32,37 @@ function fixture(t:TestContext) {
     writeFileSync(join(current,f),'{}')
   mkdirSync(join(current,'backend/src'),{recursive:true})
   writeFileSync(join(current,'backend/src/handler.ts'),'export {}')
-  writeFileSync(cover,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/w8AAgMBApvy8ZAAAAAASUVORK5CYII=','base64'))
 
-  // Only replace the browser capture inside this isolated CLI process.
+  // Only replace the screenshot, model and browser steps inside this isolated CLI process.
+  // Each drawing is a distinct picture. The stub decoder accepts any PNG unchanged.
   writeFileSync(join(game,'cover.png'),'external cover must never be read')
-  const hook=join(root,'capture.mjs')
+  const stub=join(root,'stub-cover.mjs'), hook=join(root,'capture.mjs')
+  writeFileSync(stub,`import {appendFileSync,existsSync,readFileSync} from 'node:fs'
+import {strict as assert} from 'node:assert'
+const root=${JSON.stringify(root)}
+export class CoverRejected extends Error {}
+export async function generateCover(source,digest,info){
+  assert.ok(source.endsWith('/games/${id}/current'))
+  assert.match(digest,/^[a-f0-9]{64}$/)
+  assert.equal(info.title,'Light Up')
+  assert.equal(info.description,'Tap every tile to light up the board.')
+  assert.match(info.readme,/点亮所有方块/)
+  appendFileSync(root+'/captures','1')
+  if(existsSync(root+'/cover-mode'))throw new Error('fixture drawing failed')
+  const n=readFileSync(root+'/captures','utf8').length
+  return {png:readFileSync(root+'/drawn-'+n+'.png'),threadId:'thread-'+n}
+}
+export async function normalizeCover(bytes){
+  if(bytes.subarray(0,8).toString('hex')!=='89504e470d0a1a0a')throw new CoverRejected('封面需为 PNG、JPEG 或 WebP 图片')
+  return bytes
+}
+`)
+  for(const n of [1,2,3,4])writeFileSync(join(root,'drawn-'+n+'.png'),testPng(8,12,{seed:n}))
   writeFileSync(hook,`import {registerHooks} from 'node:module'
+import {readFileSync} from 'node:fs'
 registerHooks({load(url,context,next){
   if (!url.endsWith('/release/cover.ts')) return next(url,context)
-  return {shortCircuit:true,format:'module',source:\`import {copyFileSync,appendFileSync} from "node:fs";
-    export function captureCover(_src,path){
-      appendFileSync(\${JSON.stringify(process.env.TMPDIR+'/captures')},"1");
-      copyFileSync(\${JSON.stringify(process.env.TMPDIR+'/captured.png')},path);
-    }\`}
+  return {shortCircuit:true,format:'module',source:readFileSync(${JSON.stringify(stub)},'utf8')}
 }})`)
   function ready(n:number) {
     writeFileSync(join(current,'README.md'),'点亮所有方块。第 '+n+' 版。')
@@ -87,7 +107,8 @@ const functionUrl='https://example.org/dock/'+projectId
 const deployment={deployed:true,projectId,taskId:task(count+1)}
 const bind=base_task_id=>fs.writeFileSync(binding,JSON.stringify({project_id:projectId,base_task_id}))
 const out=obj=>console.log(JSON.stringify(obj))
-const phase=target==='staging' && fs.existsSync(root+'/mode') ? fs.readFileSync(root+'/mode','utf8') : 'live'
+const modeFile=root+(target==='staging'?'/mode':'/mode-prod')
+const phase=fs.existsSync(modeFile) ? fs.readFileSync(modeFile,'utf8') : 'live'
 if(op!=='link' && op!=='release-status'){
   assert.deepEqual(JSON.parse(fs.readFileSync(binding,'utf8')),{project_id:projectId,base_task_id:count?task(count):null})
 }
@@ -123,7 +144,11 @@ switch(op){
       assert.equal(option('--description'),'Tap every tile to light up the board.')
       assert.equal(option('--visibility'),'public')
       assert.equal(option('--allow-remix'),'false')
-      assert.deepEqual(fs.readFileSync(option('--cover')),fs.readFileSync(${JSON.stringify(cover)}))
+      // Both accounts always receive the pinned cover, byte for byte.
+      const pin=JSON.parse(fs.readFileSync(root+'/games/${id}/releases/cover.json','utf8'))
+      const sent=require('node:crypto').createHash('sha256').update(fs.readFileSync(option('--cover'))).digest('hex')
+      assert.equal(sent,pin.digest)
+      fs.appendFileSync(root+'/sent',target+' '+sent+'\\n')
     } else assert.equal(option('--project'),projectId)
     if(phase==='unknown'){console.error('test-private-marker');process.exit(2)}
     const publication={state:phase,task_id:task(count),build_id:'b'+count,published_at:'2026-12-14T12:00:00Z'}
@@ -135,10 +160,15 @@ switch(op){
 }
 `, {mode:0o700})
   }
-  function invoke(success:boolean) {
+  function cli(...args:string[]) {
     const result=spawnSync(process.execPath,[
-      '--experimental-strip-types','--import',hook,join(repo,'system/cli.ts'),'publish',id
+      '--experimental-strip-types','--import',hook,join(repo,'system/cli.ts'),...args
     ],{cwd:root, env, encoding:'utf8', timeout:20000})
+    assert.ifError(result.error)
+    return result
+  }
+  function invoke(success:boolean) {
+    const result=cli('publish',id)
     assert.ifError(result.error)
     assert.notEqual(result.status,null)
     assert.doesNotMatch(result.stderr+result.stdout,/test-private-marker/)
@@ -152,7 +182,11 @@ switch(op){
   const platform=()=>calls().filter(c=>!c.startsWith('local '))
   const writes=()=>platform().filter(c=>!c.endsWith(' release-status'))
   const receipt=(target:string)=>readJSON<Receipt>(join(game,'releases',target+'.json'))
-  return {invoke,env,game,ready,writes,platform,receipt,captures:()=>readFileSync(join(root,'captures'),'utf8'),setPhase:(phase:string)=>writeFileSync(mode,phase)}
+  const pin=()=>readJSON<Pin>(join(game,'releases','cover.json'))
+  const sent=()=>readFileSync(join(root,'sent'),'utf8').trim().split('\n')
+  return {root,invoke,cli,env,game,ready,writes,platform,receipt,pin,sent,
+    captures:()=>existsSync(join(root,'captures'))?readFileSync(join(root,'captures'),'utf8'):'',
+    setPhase:(phase:string,target='staging')=>writeFileSync(target==='staging'?mode:mode+'-prod',phase)}
 }
 
 test('publish stages first, binds two new projects once, reuses both on updates and deduplicates',posix,t=>{
@@ -165,7 +199,14 @@ test('publish stages first, binds two new projects once, reuses both on updates 
   assert.deepEqual(f.writes(),before)
   const v2=f.ready(2)
   f.invoke(true)
+  // Drawn once before the first release, then reused by both accounts and the update.
   assert.equal(f.captures(),'1')
+  const pin=f.pin()
+  assert.equal(pin.source,'ai')
+  assert.equal(pin.threadId,'thread-1')
+  assert.equal(pin.digest,sha(testPng(8,12,{seed:1})))
+  assert.deepEqual(f.sent(),['staging','prod','staging','prod'].map(target=>target+' '+pin.digest))
+  assert.ok(existsSync(join(f.game,'releases','covers',pin.digest+'.png')))
   const extra=f.platform().slice(initial.length).filter(c=>!c.endsWith(' release-status'))
   assert.deepEqual(extra,[...update('staging'),...update('prod')].filter(c=>!c.endsWith(' release-status')))
   for(const target of ['staging','prod']){
@@ -176,6 +217,7 @@ test('publish stages first, binds two new projects once, reuses both on updates 
     assert.equal(r.taskId,target+'-task-2')
     assert.equal(r.runId,v2.runId)
     assert.equal(r.digest,v2.digest)
+    assert.equal(r.coverDigest,pin.digest)
   }
 })
 
@@ -244,12 +286,125 @@ test('未决发布不能套用到新的签收版本',posix,t=>{
   assert.deepEqual(f.platform(),before)
 })
 
-test('首发截图被改动后不能重截图并触发新提交',posix,t=>{
+test('已固定的封面被改动后不重新生成，也不触发新提交',posix,t=>{
   const f=fixture(t)
   f.invoke(true)
   const before=f.platform()
-  writeFileSync(join(f.game,'releases','covers',f.receipt('staging').coverDigest),'changed')
-  f.invoke(false)
+  writeFileSync(join(f.game,'releases','covers',f.pin().digest+'.png'),'changed')
+  const row=f.invoke(false)
+  assert.match(row.problem,/封面存档与摘要不符/)
   assert.deepEqual(f.platform(),before)
   assert.equal(f.captures(),'1')
+})
+
+test('绘制失败时不触达平台，也不固定封面，下次发布重新绘制',posix,t=>{
+  const f=fixture(t)
+  writeFileSync(join(f.root,'cover-mode'),'fail')
+  const row=f.invoke(false)
+  assert.match(row.problem,/fixture drawing failed/)
+  assert.deepEqual(f.platform(),[])
+  assert.ok(!existsSync(join(f.game,'releases','cover.json')))
+  rmSync(join(f.root,'cover-mode'))
+  f.invoke(true)
+  assert.equal(f.captures(),'11')
+  assert.equal(f.pin().digest,sha(testPng(8,12,{seed:2})))
+  assert.equal(f.receipt('prod').coverDigest,f.pin().digest)
+})
+
+test('只有人工指定才换封面，换后两端按更新流程同步且不再绘制',posix,t=>{
+  const f=fixture(t)
+  f.invoke(true)
+  const first=f.pin(), initial=f.platform()
+  const manual=join(f.root,'manual.png')
+  writeFileSync(manual,testPng(8,12,{seed:9}))
+  for(const args of [['cover',id],['cover',id,manual,'--redraw'],['cover',id,'--force'],['cover',id,join(f.root,'missing.png')],
+    ['cover',id,join(f.game,'README.md')]]){
+    assert.equal(f.cli(...args).status,1,args.join(' '))
+  }
+  assert.deepEqual(f.pin(),first)
+
+  const changed=f.cli('cover',id,manual)
+  assert.equal(changed.status,0,changed.stderr)
+  const row=JSON.parse(changed.stdout)
+  assert.equal(row.publication,'incomplete')
+  assert.equal(row.cover.source,'manual')
+  assert.equal(row.cover.digest,sha(testPng(8,12,{seed:9})))
+  assert.match(changed.stderr,/运行 publish 后两端按更新流程同步/)
+  assert.deepEqual(f.platform(),initial)
+  assert.equal(f.pin().replaces,first.digest)
+
+  f.invoke(true)
+  assert.equal(f.captures(),'1')
+  assert.deepEqual(f.platform().slice(initial.length).filter(c=>!c.endsWith(' release-status')),
+    [...update('staging'),...update('prod')].filter(c=>!c.endsWith(' release-status')))
+  assert.deepEqual(f.sent().slice(2),['staging','prod'].map(target=>target+' '+row.cover.digest))
+  for(const target of ['staging','prod'])assert.equal(f.receipt(target).coverDigest,row.cover.digest)
+  const done=f.writes()
+  f.invoke(true)
+  assert.deepEqual(f.writes(),done)
+
+  // The same picture again changes nothing. A redraw is a new explicit request.
+  const pinned=f.pin()
+  assert.match(f.cli('cover',id,manual).stderr,/未更换/)
+  assert.deepEqual(f.pin(),pinned)
+  const redrawn=JSON.parse(f.cli('cover',id,'--redraw').stdout)
+  assert.equal(f.captures(),'11')
+  assert.equal(redrawn.cover.source,'ai')
+  assert.equal(f.pin().replaces,row.cover.digest)
+  assert.equal(readFileSync(join(f.game,'releases','covers.jsonl'),'utf8').trim().split('\n').length,3)
+})
+
+test('有未确认的发布时拒绝换封面',posix,t=>{
+  const f=fixture(t)
+  f.setPhase('unknown')
+  f.invoke(false)
+  const before=f.pin(), calls=f.platform()
+  const manual=join(f.root,'manual.png')
+  writeFileSync(manual,testPng(8,12,{seed:9}))
+  const refused=f.cli('cover',id,manual)
+  assert.equal(refused.status,1)
+  assert.match(JSON.parse(refused.stdout).problem,/未确认的发布/)
+  assert.deepEqual(f.pin(),before)
+  assert.deepEqual(f.platform(),calls)
+})
+
+test('换封面后正式号中断，续发只查原任务，状态不误报冲突',posix,t=>{
+  const f=fixture(t)
+  f.invoke(true)
+  const manual=join(f.root,'manual.png')
+  writeFileSync(manual,testPng(8,12,{seed:9}))
+  assert.equal(f.cli('cover',id,manual).status,0)
+  const next=f.pin().digest
+  f.setPhase('unknown','prod')
+  const row=f.invoke(false)
+  assert.equal(row.releases.staging.coverDigest,next)
+  assert.equal(row.releases.staging.status,'live')
+  assert.equal(row.releases.prod.status,'unknown')
+  const status=JSON.parse(f.cli('status',id).stdout)
+  assert.equal(status.publication,'incomplete')
+  assert.equal(status.problem,undefined)
+  const writes=f.writes()
+  f.setPhase('live','prod')
+  f.invoke(true)
+  assert.deepEqual(f.writes(),writes)
+  assert.equal(f.receipt('prod').coverDigest,next)
+  assert.equal(f.captures(),'1')
+})
+
+test('旧作品沿用首发截图并补记封面，不重新绘制',posix,t=>{
+  const f=fixture(t)
+  f.invoke(true)
+  const {digest}=f.pin(), covers=join(f.game,'releases','covers')
+  // The layout written before AI covers: a bare digest file and no cover record.
+  renameSync(join(covers,digest+'.png'),join(covers,digest))
+  for(const file of ['cover.json','covers.jsonl'])rmSync(join(f.game,'releases',file))
+  const writes=f.writes()
+  f.invoke(true)
+  assert.deepEqual(f.writes(),writes)
+  assert.equal(f.captures(),'1')
+  assert.equal(f.pin().source,'legacy')
+  assert.equal(f.pin().digest,digest)
+  f.ready(2)
+  f.invoke(true)
+  assert.deepEqual(f.sent().slice(2),['staging','prod'].map(target=>target+' '+digest))
 })

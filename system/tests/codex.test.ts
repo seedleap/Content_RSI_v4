@@ -88,11 +88,16 @@ test('each round gets only its dispatch note and integration resumes the origina
   assert.throws(() => codexArgs('/draft', actor, id, 'create'), /新开会话/)
   assert.throws(() => codexArgs('/work', actor, undefined, 'integrate'), /原会话/)
   // resume hands an interrupted round one back to its own session, with the same closed note.
-  const resumed = codexArgs('/draft', actor, id, 'create', true)
+  const resumed = codexArgs('/draft', actor, id, 'create', undefined, true)
   assert.deepEqual(resumed.slice(-3), ['resume', id, '-'])
   assert.equal(note(resumed), note(first))
-  assert.throws(() => codexArgs('/draft', actor, undefined, 'create', true), /新开会话/)
-  assert.deepEqual(codexArgs('/work', actor, id, 'integrate', true), next)
+  const redraw = codexArgs('/studio', actor, id, 'cover')
+  assert.deepEqual(redraw.slice(-3), ['resume', id, '-'])
+  assert.match(note(redraw), /绘制封面/)
+  assert.ok(redraw.includes('sandbox_workspace_write.network_access=false'))
+  assert.ok(!redraw.some(arg=>arg.startsWith('--image=')))
+  assert.throws(() => codexArgs('/draft', actor, undefined, 'create', undefined, true), /新开会话/)
+  assert.deepEqual(codexArgs('/work', actor, id, 'integrate', undefined, true), next)
 })
 
 test('new turn delivers stdin, captures the thread, last agent message and JSON usage', posix, async t => {

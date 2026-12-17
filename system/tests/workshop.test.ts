@@ -21,7 +21,7 @@ async function accept(){}
 // Words that belong to the integration round. Round one must not see any of them.
 const closed=/1214|loopit|底座|接入|INTEGRATION/i
 function note(req:Request){
-  const arg=codexArgs(req.cwd,req.actor,req.thread,req.phase,req.resumed).find(s=>s.startsWith('developer_instructions='))!
+  const arg=codexArgs(req.cwd,req.actor,req.thread,req.phase,req.images,req.resumed).find(s=>s.startsWith('developer_instructions='))!
   return JSON.parse(arg.slice(arg.indexOf('=')+1)) as string
 }
 function setup(t:TestContext){

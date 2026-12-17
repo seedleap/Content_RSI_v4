@@ -55,12 +55,15 @@ export async function publishTarget(product:Product, target:Target, account:{hom
   const needsDock=existsSync(join(gameDir,'current','backend/src/handler.ts'))
   if(target==='prod')check(other?.status==='live' && other.digest===digest && other.coverDigest===coverDigest &&
     other.listingDigest===listingDigest && other.gameId===gameId && other.profile!==profile,'测试号未确认公开，禁止正式发布')
+  // The pinned cover is part of the released version. Replacing it means a new delivery.
+  const same=!!prev && prev.digest===digest && prev.coverDigest===coverDigest
   if(prev){
     check(prev.profile===profile && prev.gameId===gameId,'账号或作品与回执不符')
     check(requested && requested!==other?.projectId,'测试与正式项目不能相同')
+    check(prev.status==='live' || prev.coverDigest===coverDigest,'上次发布未决且封面已更换，请人工核对')
     if(needsDock && prev.digest===digest && (prev.taskId || prev.step==='publish'))
       check(prev.dock==='bound','原任务未确认 Dock 绑定，请核对原始回执')
-    if(prev.status==='live' && prev.digest===digest && !refresh)return prev
+    if(prev.status==='live' && same && !refresh)return prev
   }
   const temp=mkdtempSync(join(tmpdir(),'Content_RSI_v4-release-'))
   const source=join(temp,'game')
@@ -111,7 +114,7 @@ export async function publishTarget(product:Product, target:Target, account:{hom
   }
   try {
     const {build,call}=commands(home,temp,signal,binary)
-    if(prev && prev.digest===digest && prev.taskId)return await confirm(prev,call)
+    if(prev && same && prev.taskId)return await confirm(prev,call)
     mkdirSync(source)
     writeFileSync(stagedCover,cover,{mode:0o600,flag:'wx'})
     if(prev && prev.status!=='live') {

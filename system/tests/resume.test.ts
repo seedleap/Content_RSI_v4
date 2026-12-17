@@ -73,7 +73,7 @@ test('an interrupted first turn continues in the original thread and draft',asyn
   assert.deepEqual(calls.map(c=>[c.phase,c.thread]),[['create',a],['integrate',a]])
   assert.deepEqual(calls.map(c=>c.resumed),[true,false])
   // The real argument builder must accept both: round one may only go back to its own session.
-  const notes=calls.map(c=>codexArgs(c.cwd,c.actor,c.thread,c.phase,c.resumed))
+  const notes=calls.map(c=>codexArgs(c.cwd,c.actor,c.thread,c.phase,c.images,c.resumed))
   assert.deepEqual(notes[0].slice(-3),['resume',a,'-'])
   assert.doesNotMatch(notes[0].find(s=>s.startsWith('developer_instructions='))!,/1214|loopit|底座|接入|INTEGRATION/i)
   assert.equal(calls[0].cwd,draft)
