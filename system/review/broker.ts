@@ -1,6 +1,7 @@
 // One background process keeps one remote debugging connection to the desktop
 // Chrome, because Chrome asks the user to approve every new connection. Each
-// production session gets its own window through it. There is no session limit.
+// writing turn gets its own window through it. There is no session limit. A window
+// opens on the first watch or frame request and closes when idle or when the turn ends.
 import { appendFileSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
 import { dirname, join } from 'node:path'
@@ -151,15 +152,6 @@ export class Broker {
     }
     const s = this.bound.get(socket)
     if (!s) throw new Error('请先登记会话')
-    if (req.op === 'open') return this.run(s, async () => {
-      const {view, fresh} = await this.view(s)
-      let status = await view.ready()
-      const start = optional(req.start) ?? (fresh ? s.position ?? 0 : undefined)
-      if (start !== undefined) status = await view.page('seek', start)
-      const info = await view.info()
-      const frame = await view.frame(960)
-      return {info, status, frame}
-    })
     if (req.op === 'watch') return this.run(s, async () => {
       const {view, fresh} = await this.view(s)
       const result = await view.watch({
@@ -170,7 +162,7 @@ export class Broker {
         width: Math.round(clamp(req.width, 240, 1280, 640)),
       })
       s.position = result.to
-      return result
+      return {...result, info: req.info ? await view.info().catch(() => undefined) : undefined}
     })
     if (req.op === 'frame') return this.run(s, async () => {
       const {count = frameCount.default, interval = frameInterval.default} = req
@@ -179,12 +171,12 @@ export class Broker {
       if (typeof interval !== 'number' || !Number.isFinite(interval) || interval < frameInterval.minimum)
         throw new Error('interval 必须至少为 ' + frameInterval.minimum + ' 秒')
       const {view, fresh} = await this.view(s)
-      const at = optional(req.at) ?? (fresh ? s.position : undefined)
+      // A newly opened window starts where this session last looked, or at the beginning.
+      const at = optional(req.at) ?? (fresh ? s.position ?? 0 : undefined)
       const result = await view.stills({at, count, interval, width: Math.round(clamp(req.width, 240, 1600, 1280))})
       s.position = result.status.time
-      return result
+      return {...result, info: req.info ? await view.info().catch(() => undefined) : undefined}
     })
-    if (req.op === 'close') return this.run(s, async () => ({closed: await this.closeView(s, 'closed by session')}))
     throw new Error('未知操作')
   }
 

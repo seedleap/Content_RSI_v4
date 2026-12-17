@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { codexArgs, invoke, type Request } from '../workshop/codex.ts'
+import { codexArgs, invoke, type Request, type Viewer } from '../workshop/codex.ts'
 import { repo } from '../workshop/files.ts'
 import { SetupError } from '../workshop/runtime.ts'
 import { sandboxNote } from '../workshop/sandbox.ts'
@@ -15,6 +15,10 @@ const usage = { input_tokens:143, output_tokens:57 }
 const finished = { type:'turn.completed', usage }
 const message = (text:string) => ({ type:'item.completed', item:{type:'agent_message',text} })
 const posix = { skip:process.platform === 'win32' && 'The fake CLI requires a POSIX shebang' }
+const note = (args:string[]) => {
+  const arg = args.find(s => s.startsWith('developer_instructions='))!
+  return JSON.parse(arg.slice(arg.indexOf('=') + 1)) as string
+}
 
 // Node runs this file in an isolated test process. Give it only a temporary
 // PATH with two entries: the test stub and this exact Node executable.
@@ -52,9 +56,9 @@ process.exitCode = mock.code
     prompt:'第一行\n「空格」 $TEST & --help\n', signal:new AbortController().signal,
     log:s => logs.push(s), onThread:value => ids.push(value),
   }
-  function run(lines:unknown[], thread?:string, code=0, stderr='', review?:string) {
+  function run(lines:unknown[], thread?:string, code=0, stderr='', review?:Viewer, phase?:Request['phase']) {
     writeFileSync(join(cwd, 'mock.json'), JSON.stringify({lines,code,stderr}))
-    return invoke({ ...request, thread, review })
+    return invoke({ ...request, thread, review, phase })
   }
   function call() {
     const recorded = JSON.parse(readFileSync(join(cwd, 'call.json'),'utf8'))
@@ -80,15 +84,15 @@ process.exitCode = mock.code
 
 test('each round gets only its dispatch note and integration resumes the original session', () => {
   const actor = { model:'fixture-only', effort:'high' }
-  const note = (args:string[]) => {
-    const arg = args.find(s => s.startsWith('developer_instructions='))!
-    return JSON.parse(arg.slice(arg.indexOf('=') + 1)) as string
-  }
   const first = codexArgs('/draft', actor), next = codexArgs('/work', actor, id, 'integrate')
   assert.ok(!first.includes('resume'))
   assert.deepEqual(next.slice(-3), ['resume', id, '-'])
   assert.doesNotMatch(note(first), /1214|loopit|底座|接入|INTEGRATION/i)
   assert.match(note(next), /封存.*loopit\//)
+  // Round one must see the video and stop when it cannot. Later turns may look again.
+  assert.match(note(first), /review_watch 和 review_frame 观看测评原视频.*看不到视频画面时停止并说明原因/)
+  assert.match(note(next), /需要时可用 review_watch 和 review_frame 回看测评原视频/)
+  for (const text of [note(first), note(next)]) assert.doesNotMatch(text, /review_open|review_close/)
   // Both writing rounds learn how to play their build inside the sandbox.
   for (const text of [note(first), note(next)]) assert.ok(text.includes(sandboxNote))
   // The outer layer only dispatches. Neither note repeats a sentence of the prompts.
@@ -163,23 +167,34 @@ test('reported turn failure and nonzero process exit both reject with redacted d
   assert.deepEqual(stub.logs, ['error: failed token [已隐藏]'])
 })
 
-test('only the first turn gets a review viewer, bound to its own link and session', posix, async t => {
+test('every writing turn gets a review viewer bound to its own link, record and session', posix, async t => {
   const stub = fixture(t)
-  const review = 'https://www.bilibili.com/video/BV1234567890/?p=2'
+  const review = {url:'https://www.bilibili.com/video/BV1234567890/?p=2', record:join(stub.cwd, '..', '观看 记录.jsonl')}
   const config = (args:string[]) => args.filter((a, i) => args[i - 1] === '-c' && a.startsWith('mcp_servers.content_rsi_review.'))
+  const envOf = (args:string[]) => config(args).find(a => a.includes('.env='))!
   await stub.run([started, finished], undefined, 0, '', review)
   const first = config(stub.call())
-  const env = first.find(a => a.includes('.env='))!
-  assert.ok(env.includes('CONTENT_RSI_V4_REVIEW_URL=' + JSON.stringify(review)))
+  const env = envOf(stub.call())
+  assert.ok(env.includes('CONTENT_RSI_V4_REVIEW_URL=' + JSON.stringify(review.url)))
+  assert.ok(env.includes('CONTENT_RSI_V4_REVIEW_RECORD=' + JSON.stringify(review.record)))
   const session = env.match(/CONTENT_RSI_V4_REVIEW_SESSION="([0-9a-f-]{36})"/)?.[1]
   assert.ok(session)
-  assert.match(env, /CONTENT_RSI_V4_REVIEW_SOCKET="[^"]+broker\.sock"/)
+  assert.match(env, /CONTENT_RSI_V4_REVIEW_SOCKET="[^"]+review-v4\/broker\.sock"/)
   assert.ok(first.some(a => /\.args=\[.*review\/mcp\.ts"\]$/.test(a)))
   assert.ok(first.includes('mcp_servers.content_rsi_review.tool_timeout_sec=1440'))
   await stub.run([started, finished], undefined, 0, '', review)
-  assert.notEqual(config(stub.call()).find(a => a.includes('.env=')), env, '每次制作会话使用新的观看会话')
+  assert.notEqual(envOf(stub.call()), env, '每个回合使用新的观看会话')
+  // Integration and repair resume the thread and may look at the same review again.
   await stub.run([started, finished], id, 0, '', review)
-  assert.deepEqual(config(stub.call()), [], '接入和返修回合不打开测评')
+  const again = envOf(stub.call())
+  assert.ok(again.includes('CONTENT_RSI_V4_REVIEW_URL=' + JSON.stringify(review.url)))
+  assert.ok(again.includes('CONTENT_RSI_V4_REVIEW_RECORD=' + JSON.stringify(review.record)))
+  assert.notEqual(again, env)
+  // The cover session never gets the review, even if one is passed in.
+  await stub.run([started, finished], id, 0, '', review, 'cover')
+  const cover = JSON.parse(readFileSync(join(stub.cwd, 'call.json'), 'utf8'))
+  assert.match(note(cover.args), /绘制封面/)
+  assert.deepEqual(config(cover.args), [])
   await stub.run([started, finished])
   assert.deepEqual(config(stub.call()), [])
 })

@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { repo, writeJSON } from '../workshop/files.ts'
-import { create, reviewLink } from '../workshop/game.ts'
+import { bind, create, reviewLink } from '../workshop/game.ts'
+import { logState } from '../workshop/ledger.ts'
+import { openDraft } from '../workshop/workspace.ts'
 
 const id='game_1217_0001'
 const url='https://example.org/review'
@@ -18,8 +20,9 @@ function sandbox(t:TestContext) {
   mkdirSync(games)
   writeFileSync(room,"console.log('TWO-PLAYER CHECK PASSED')")
   writeFileSync(shell,'#!/bin/sh\n',{mode:0o700})
+  // A debugging address that is never dialled: the fake sessions only pass it on to the viewer.
   const env:Record<string,string>={HOME:home,PATH:home,TMPDIR:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
-    CONTENT_RSI_V4_HEADLESS_SHELL:shell}
+    CONTENT_RSI_V4_HEADLESS_SHELL:shell,CONTENT_RSI_V4_CHROME:'ws://127.0.0.1:9/devtools/browser/fixture'}
   // Only the fixture executable is on PATH. No external model or platform can run.
   function cli(exit:number, ...args:string[]) {
     const result=spawnSync(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),...args],{
@@ -89,6 +92,35 @@ require('node:fs').writeFileSync(__dirname+'/called','yes')
   assert.ok(!existsSync(join(home,'called')))
 })
 
+// Round one watches the review in the logged-in desktop Chrome. Without a debugging
+// connection to find, nothing is created and no model is called.
+test('make and a first-round resume stop before any model call when no desktop Chrome can be found', {skip:process.platform==='win32'},t=>{
+  const {home,games,game,cli,env}=sandbox(t)
+  writeFileSync(join(home,'codex'),`#!${process.execPath}
+require('node:fs').writeFileSync(__dirname+'/called','yes')
+`,{mode:0o700})
+  delete env.CONTENT_RSI_V4_CHROME
+  assert.match(cli(1,'make',url,'--local-only').stderr,/未找到已开启远程调试的桌面 Chrome.*chrome:\/\/inspect\/#remote-debugging/)
+  env.CONTENT_RSI_V4_CHROME='ws://example.org/devtools/browser/remote'
+  assert.match(cli(1,'make',url,'--local-only').stderr,/只能指向本机/)
+  assert.deepEqual(readdirSync(games),[])
+  // An unfinished round one needs the review again. Its record is left as it was.
+  const g=create(games,url,actor,{id,localOnly:true})
+  // The draft lives under the CLI's temporary directory, as make would have left it.
+  const temp=process.env.TMPDIR
+  process.env.TMPDIR=home
+  try { openDraft(game,g) } finally { if (temp===undefined) delete process.env.TMPDIR; else process.env.TMPDIR=temp }
+  bind(g,'11111111-2222-3333-4444-555555555555')
+  g.status='interrupted'
+  logState(game,g,'interrupted')
+  const before=readFileSync(join(game,'game.json'))
+  const stopped=JSON.parse(cli(1,'resume',id).stdout)
+  assert.match(stopped.problem,/只能指向本机/)
+  assert.equal(stopped.resume,'npm run -s v4 -- resume '+id)
+  assert.deepEqual(readFileSync(join(game,'game.json')),before)
+  assert.ok(!existsSync(join(home,'called')))
+})
+
 test('reusing a review starts a fresh game and preserves the previous one', {skip:process.platform==='win32'},t=>{
   const {home,games,cli}=sandbox(t)
   const calls=join(home,'calls')
@@ -110,6 +142,8 @@ console.log(JSON.stringify({type:'turn.completed'}))
   const second=make()
   assert.equal(first.status,'blocked')
   assert.equal(second.status,'blocked')
+  // The fake session never received a frame, so the review counts as unwatchable.
+  assert.match(first.problem,/测评无法观看：首轮没有拿到测评视频画面/)
   assert.notEqual(first.gameId,second.gameId)
   assert.ok(!('line' in first))
   assert.ok(!existsSync(join(games,first.gameId,'releases')))
@@ -186,6 +220,9 @@ test('resume continues a dropped turn in the original session and never repeats 
 const fs = require('node:fs')
 fs.appendFileSync(__dirname+'/calls',JSON.stringify({args:process.argv.slice(2),cwd:process.cwd(),prompt:fs.readFileSync(0,'utf8')})+'\\n')
 console.log(JSON.stringify({type:'thread.started',thread_id:'${thread}'}))
+// Stands in for the viewer: frames of the review went back to this turn.
+const viewer=(process.argv.find(a=>a.startsWith('mcp_servers.content_rsi_review.env='))||'').match(/CONTENT_RSI_V4_REVIEW_RECORD=("[^"]*")/)
+if (viewer) fs.appendFileSync(JSON.parse(viewer[1]),JSON.stringify({tool:'review_watch',frames:6,from:0,to:60,duration:60})+'\\n')
 if (fs.readFileSync(__dirname+'/mode','utf8')==='drop') process.exitCode = 3
 else {
   console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'done'}}))

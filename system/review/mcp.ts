@@ -1,33 +1,33 @@
-// MCP server for the first Codex turn. It can only show the review link that
-// make passed in, in this session's own Chrome window.
+// MCP server for one writing turn. It only shows the review link that make passed
+// in, in this session's own Chrome window, which opens on first use and closes when
+// idle or when the turn ends. Every call is written to the viewing record, so the
+// workshop can tell whether the session actually received frames of the video.
 import { createInterface } from 'node:readline'
 import { BrokerClient, ensureBroker, frameCount, frameInterval, watchFrames, watchRate } from './client.ts'
+import { noteViewing, type Viewing } from './record.ts'
 import type { Frame } from './viewer.ts'
 
 const url = process.env.CONTENT_RSI_V4_REVIEW_URL ?? ''
 const session = process.env.CONTENT_RSI_V4_REVIEW_SESSION ?? ''
 const socket = process.env.CONTENT_RSI_V4_REVIEW_SOCKET ?? ''
+const record = process.env.CONTENT_RSI_V4_REVIEW_RECORD ?? ''
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
 
 const number = (description:string, minimum:number, maximum:number) => ({type: 'number', description, minimum, maximum})
 const tools = [
-  {name: 'review_open', description: '在本会话独立的 Chrome 后台窗口打开给定测评，不抢焦点。声音遵循 Chrome 和播放器设置。返回标题、简介、时长、分P、字幕和当前画面。可重复调用。',
-    inputSchema: {type: 'object', properties: {start: number('从第几秒开始，默认从头或上次看到的位置', 0, 86400)}, additionalProperties: false}},
-  {name: 'review_watch', description: '从当前位置（或 start）连续播放一段，返回途中均匀截取的画面和这段的网页字幕，播完自动暂停。按顺序多次调用即可看完整个测评。',
+  {name: 'review_watch', description: '播放测评原视频的一段，返回途中均匀截取的画面和这段的网页字幕，播完暂停。每张画面标注播放器时间。本回合首次调用时附带标题、简介、时长和分P。',
     inputSchema: {type: 'object', properties: {
       start: number('起始秒数，省略则接着上次', 0, 86400),
-      seconds: number('本段播放秒数，默认 60，最多 180', 1, 180),
-      frames: {type: 'integer', description: `本段截取画面数，默认 ${watchFrames.default}，最多 ${watchFrames.maximum}`, ...watchFrames},
-      rate: {type: 'number', description: '播放倍速，默认 1，0.25 到 2', ...watchRate},
+      seconds: number('播放秒数，默认 60，最多 180', 1, 180),
+      frames: {type: 'integer', description: `截取画面数，默认 ${watchFrames.default}，最多 ${watchFrames.maximum}，0 只读字幕`, ...watchFrames},
+      rate: {type: 'number', description: '倍速，默认 1，0.25 到 2', ...watchRate},
     }, additionalProperties: false}},
-  {name: 'review_frame', description: '在暂停状态下查看一张或连续多张高清画面，逐张标注播放器时间，停在最后一张。到片尾提前结束。',
+  {name: 'review_frame', description: '暂停查看测评原视频的高清画面。从 at 起每隔 interval 秒取一张，共 count 张，停在最后一张，到片尾提前结束。本回合首次调用时附带标题、简介、时长和分P。',
     inputSchema: {type: 'object', properties: {
-      at: number('首张所在秒数，支持小数，省略则从当前位置开始', 0, 86400),
-      count: {type: 'integer', description: '画面数，默认 1，最多 16', ...frameCount},
-      interval: {type: 'number', description: '相邻画面的间隔秒数，默认 0.1。小于视频帧间隔时画面可能相同', ...frameInterval},
+      at: number('首张所在秒数，支持小数，省略则取当前位置', 0, 86400),
+      count: {type: 'integer', description: `张数，默认 1，最多 ${frameCount.maximum}`, ...frameCount},
+      interval: {type: 'number', description: '间隔秒数，默认 0.1。小于视频帧间隔时画面可能相同', ...frameInterval},
     }, additionalProperties: false}},
-  {name: 'review_close', description: '看完后关闭本会话的测评窗口。之后如需回看可再次 review_open。',
-    inputSchema: {type: 'object', properties: {}, additionalProperties: false}},
 ].map(tool => ({...tool, annotations: {readOnlyHint: true, destructiveHint: false, idempotentHint: false}}))
 
 const clock = (t:number) => {
@@ -37,6 +37,15 @@ const clock = (t:number) => {
   return minutes + ':' + seconds + '.' + String(ms % 1000).padStart(3, '0')
 }
 const image = (f:Frame) => [{type: 'text', text: '画面 ' + clock(f.time)}, {type: 'image', data: f.data, mimeType: 'image/jpeg'}]
+
+type Info = {title?:string, author?:string, description?:string, subtitles?:string[], parts?:{page:number, title:string, duration:number}[]}
+function about(info:Info, duration:number) {
+  const parts = Array.isArray(info.parts) && info.parts.length > 1
+    ? '分P：' + info.parts.map(p => p.page + '.' + p.title + '(' + clock(p.duration) + ')').join('；') : ''
+  return ['标题：' + (info.title ?? ''), info.author ? 'UP 主：' + info.author : '', '时长：' + clock(duration),
+    '字幕：' + (info.subtitles?.length ? info.subtitles.join('、') : '页面未提供，可从画面内文字和简介获取信息'),
+    info.description ? '简介：' + info.description : '', parts].filter(Boolean).join('\n')
+}
 
 let client:BrokerClient|undefined
 async function broker() {
@@ -48,35 +57,35 @@ async function broker() {
   return next
 }
 
+// The record is written before the result goes back, so it never claims less than was shown.
+const note = (entry:Viewing) => { if (record) noteViewing(record, entry) }
+let introduced = false
 async function call(name:string, args:any) {
   const wait = Number(process.env.CONTENT_RSI_V4_CHROME_WAIT_MS ?? 180000) + 120000
   const b = await broker()
-  if (name === 'review_open') {
-    const {info, status, frame} = await b.request('open', {start: args?.start}, wait)
-    const parts = Array.isArray(info.parts) && info.parts.length > 1
-      ? '\n分P：' + info.parts.map((p:any) => p.page + '.' + p.title + '(' + clock(p.duration) + ')').join('；') : ''
-    const text = ['标题：' + (info.title ?? status.title ?? ''), info.author ? 'UP 主：' + info.author : '',
-      '时长：' + clock(status.duration) + '，当前 ' + clock(status.time) + '，画面 ' + status.width + 'x' + status.height,
-      '字幕：' + (info.subtitles?.length ? info.subtitles.join('、') : '页面未提供，可从画面内文字和简介获取信息'),
-      info.description ? '简介：' + info.description : ''].filter(Boolean).join('\n') + parts
-    return [{type: 'text', text}, ...image(frame)]
-  }
+  const info = !introduced
   if (name === 'review_watch') {
     const seconds = Number(args?.seconds ?? 60), rate = Number(args?.rate ?? 1)
-    const r = await b.request('watch', args ?? {}, wait + (Number.isFinite(seconds / rate) ? seconds / rate * 1500 : 360000))
+    const {start, frames} = args ?? {}
+    const r = await b.request('watch', {start, seconds: args?.seconds, frames, rate: args?.rate, info},
+      wait + (Number.isFinite(seconds / rate) ? seconds / rate * 1500 : 360000))
     const lines = r.subtitles.lines.map((c:any) => '[' + clock(c.from) + '] ' + c.text)
-    const text = ['已看 ' + clock(r.from) + '–' + clock(r.to) + ' / ' + clock(r.duration) + (r.ended ? '，测评已播完' : ''),
-      ...r.notes, lines.length ? '字幕：\n' + lines.join('\n') : '本段没有字幕'].join('\n')
+    const text = [r.info ? about(r.info, r.duration) : '',
+      '已看 ' + clock(r.from) + '–' + clock(r.to) + ' / ' + clock(r.duration) + (r.ended ? '，测评已播完' : ''),
+      ...r.notes, lines.length ? '字幕：\n' + lines.join('\n') : '本段没有字幕'].filter(Boolean).join('\n')
+    note({tool: name, frames: r.frames.length, from: r.from, to: r.to, duration: r.duration})
+    introduced ||= Boolean(r.info)
     return [{type: 'text', text}, ...r.frames.flatMap(image)]
   }
   if (name === 'review_frame') {
-    const {status, frames} = await b.request('frame', {at: args?.at, count: args?.count, interval: args?.interval}, wait)
+    const r = await b.request('frame', {at: args?.at, count: args?.count, interval: args?.interval, info}, wait)
+    const {status, frames} = r
     const end = frames.length < (args?.count ?? 1) ? '，已到片尾，返回 ' + frames.length + ' 张' : ''
-    return [{type: 'text', text: '当前 ' + clock(status.time) + ' / ' + clock(status.duration) + end}, ...frames.flatMap(image)]
-  }
-  if (name === 'review_close') {
-    const {closed} = await b.request('close', {}, 30000)
-    return [{type: 'text', text: closed ? '已关闭本会话的测评窗口' : '本会话没有打开的测评窗口'}]
+    const text = [r.info ? about(r.info, status.duration) : '', '当前 ' + clock(status.time) + ' / ' + clock(status.duration) + end]
+      .filter(Boolean).join('\n')
+    note({tool: name, frames: frames.length, from: frames[0]?.time, to: frames.at(-1)?.time, duration: status.duration})
+    introduced ||= Boolean(r.info)
+    return [{type: 'text', text}, ...frames.flatMap(image)]
   }
   throw new Error('未知工具 ' + name)
 }
@@ -88,16 +97,18 @@ async function handle(msg:any) {
   if (method === 'initialize') {
     const asked = params?.protocolVersion
     return send({id, result: {protocolVersion: versions.includes(asked) ? asked : versions[0],
-      capabilities: {tools: {}}, serverInfo: {name: 'content-rsi-v4-review', version: '1.0.0'},
-      instructions: '只用这些工具观看本次制作的测评。看完调用 review_close。'}})
+      capabilities: {tools: {}}, serverInfo: {name: 'content-rsi-v4-review', version: '2.0.0'}}})
   }
   if (method === 'ping') return send({id, result: {}})
   if (method === 'tools/list') return send({id, result: {tools}})
   if (method === 'tools/call') {
+    const name = String(params?.name)
     try {
-      return send({id, result: {content: await call(String(params?.name), params?.arguments)}})
+      return send({id, result: {content: await call(name, params?.arguments)}})
     } catch (e) {
-      return send({id, result: {isError: true, content: [{type: 'text', text: '观看工具出错：' + String((e as Error)?.message ?? e)}]}})
+      const error = String((e as Error)?.message ?? e)
+      try { note({tool: name, error: error.slice(0, 500)}) } catch { /* the record itself failed */ }
+      return send({id, result: {isError: true, content: [{type: 'text', text: '观看工具出错：' + error}]}})
     }
   }
   send({id, error: {code: -32601, message: 'Method not found'}})
