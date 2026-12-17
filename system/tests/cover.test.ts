@@ -62,8 +62,10 @@ test('封面会话不联网，只在首轮附带实机截图', () => {
   assert.ok(args.indexOf('--image=/studio/refs/ref-02.png') < args.indexOf('--json'))
   assert.match(args.find(a => a.startsWith('developer_instructions='))!,/绘制封面/)
   assert.equal(args.at(-1),'-')
+  assert.equal(args[args.indexOf('--sandbox')+1],'workspace-write')
   const make = codexArgs('/work',defaultActor)
-  assert.ok(make.includes('sandbox_workspace_write.network_access=true'))
+  assert.equal(make[make.indexOf('--sandbox')+1],'danger-full-access')
+  assert.ok(!make.some(a => a.startsWith('sandbox_workspace_write.')))
   assert.ok(!make.some(a => a.startsWith('--image')))
 })
 

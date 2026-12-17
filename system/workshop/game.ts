@@ -1,6 +1,6 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { join } from 'node:path'
 import { assertDigest, copySource, digestSource, nextGameId, validGame } from './files.ts'
 import { checkHash, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
 import { foundationDigest, installBase } from './foundation.ts'
@@ -78,25 +78,15 @@ export function fail(dir:string,g:Game,e:unknown,blocked=false,stopped=false){
   g.problem=!stopped&&!blocked&&environmentFailure(e)?safeLine('本机验收环境异常，未占用返修，修复后运行 check 复验：'+problem):problem
   logState(dir,g,g.status)
 }
+// Round one is free to build and play its game however it likes. The seal only
+// keeps what it left: at least one source file and no loopit/, the folder the
+// foundation is installed into. Starting the game is round two's job.
 function checkPrototype(folder:string){
+  if(!readdirSync(folder).length)throw new Error('首轮工作区没有可封存的源文件')
   if(existsSync(join(folder,'loopit')))throw new Error('原型包含预留的 loopit/，请移开该目录')
-  if(!lstatSync(join(folder,'index.html'),{throwIfNoEntry:false})?.isFile())
-    throw new Error('原型根目录缺少 index.html')
-  const page=readFileSync(join(folder,'index.html'),'utf8')
-  const scripts=page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)
-  for(const [,attrs,body] of scripts) {
-    if(/\btype\s*=\s*['"](?:application\/json|importmap)/i.test(attrs))continue
-    const src=attrs.match(/\bsrc\s*=\s*["']([^"']+)/i)?.[1]
-    if(!src && body.trim().length>12)return
-    if(!src || src.startsWith('//'))continue
-    const path=resolve(folder,src.split(/[?#]/)[0].replace(/^\//,''))
-    if(path.startsWith(folder+sep) && lstatSync(path,{throwIfNoEntry:false})?.isFile())return
-  }
-  throw new Error('原型没有可用的本地脚本入口')
 }
 
-type Probe = (source:string, digest:string, signal:AbortSignal, draft:string)=>Promise<void>
-export async function savePrototype(dir:string,g:Game,signal:AbortSignal,probe?:Probe) {
+export function savePrototype(dir:string,g:Game) {
   if(g.prototype || g.run.phase!=='create')throw new Error('每款游戏的原型只保留一次')
   bind(g,g.threadId)
   const tmp=mkdtempSync(join(dir,'.prototype-'))
@@ -105,11 +95,8 @@ export async function savePrototype(dir:string,g:Game,signal:AbortSignal,probe?:
     copySource(draft,tmp)
     checkPrototype(tmp)
     const digest=digestSource(tmp)
-    const launch=probe??(await import('./preview.ts')).probePrototype
-    await launch(tmp,digest,signal,draft)
-    signal.throwIfAborted()
-    assertDigest(tmp,digest)
-    assertDigest(workPath(dir,g),digest)
+    // A process the session left running may still be writing. Seal a settled draft only.
+    assertDigest(draft,digest)
     const dest=join(dir,'prototype')
     // A crash can land between the rename and the ledger. Adopt only the identical seal.
     const sealed=lstatSync(dest,{throwIfNoEntry:false})

@@ -14,12 +14,10 @@ const actor={model:'stub',effort:'high'}
 function sandbox(t:TestContext) {
   const home=realpathSync(mkdtempSync(join(tmpdir(),'v4-cli-')))
   t.after(()=>rmSync(home,{recursive:true,force:true}))
-  const games=join(home,'games'), game=join(games,id), room=join(home,'check-room.mjs'), shell=join(home,'headless-shell')
+  const games=join(home,'games'), game=join(games,id), room=join(home,'check-room.mjs')
   mkdirSync(games)
   writeFileSync(room,"console.log('TWO-PLAYER CHECK PASSED')")
-  writeFileSync(shell,'#!/bin/sh\n',{mode:0o700})
-  const env:Record<string,string>={HOME:home,PATH:home,TMPDIR:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
-    CONTENT_RSI_V4_HEADLESS_SHELL:shell}
+  const env:Record<string,string>={HOME:home,PATH:home,TMPDIR:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room}
   // Only the fixture executable is on PATH. No external model or platform can run.
   function cli(exit:number, ...args:string[]) {
     const result=spawnSync(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),...args],{
@@ -71,20 +69,6 @@ require('node:fs').writeFileSync(__dirname+'/called','yes')
   assert.match(cli(1,'make',url,'--local-only').stderr,/check-room\.mjs/)
   env.CONTENT_RSI_V4_ROOM_CHECK='relative/check-room.mjs'
   cli(1,'make',url)
-  assert.deepEqual(readdirSync(games),[])
-  assert.ok(!existsSync(join(home,'called')))
-})
-
-// Both rounds play their builds in the sandbox with Playwright's Headless Shell.
-test('make stops before any model call or new game when the sandbox browser is missing', {skip:process.platform==='win32'},t=>{
-  const {home,games,cli,env}=sandbox(t)
-  writeFileSync(join(home,'codex'),`#!${process.execPath}
-require('node:fs').writeFileSync(__dirname+'/called','yes')
-`,{mode:0o700})
-  for (const value of [join(home,'missing-shell'),'relative/headless-shell',join(home,'check-room.mjs')]) {
-    env.CONTENT_RSI_V4_HEADLESS_SHELL=value
-    assert.match(cli(1,'make',url,'--local-only').stderr,/Headless Shell.*CONTENT_RSI_V4_HEADLESS_SHELL/)
-  }
   assert.deepEqual(readdirSync(games),[])
   assert.ok(!existsSync(join(home,'called')))
 })
@@ -207,9 +191,9 @@ else {
   assert.equal(second.cwd,first.cwd)
   assert.ok(second.prompt!==first.prompt && second.prompt.endsWith('\n\n'+first.prompt))
   assert.equal(first.prompt,readFileSync(join(repo,'method/prompts/create.md'),'utf8').replace('{{review_url}}',url))
-  // The fixture leaves no prototype, so the seal reaches a verdict and stops here.
+  // The fixture leaves no source file, so the seal reaches a verdict and stops here.
   assert.equal(resumed.status,'blocked')
-  assert.match(resumed.problem,/index\.html/)
+  assert.match(resumed.problem,/没有可封存的源文件/)
   assert.equal(resumed.resume,undefined)
   const file=join(game,'game.json'), before=readFileSync(file)
   assert.match(JSON.parse(cli(1,'resume',id).stdout).problem,/不再续作/)

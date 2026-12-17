@@ -6,11 +6,10 @@
 
 ## 从本机试玩开始
 
-准备 Node.js 22.16 或更高版本、pnpm 10、已登录的 Codex CLI、已登录测评网站的桌面 Chrome 和 Loopit Creator 工具包。验收时会运行工具包中的官方房间检查。首次制作前请按下方「观看测评」配置 Chrome。在仓库根目录安装依赖和制作会话试玩用的浏览器。
+准备 Node.js 22.16 或更高版本、pnpm 10、已登录的 Codex CLI、已登录测评网站的桌面 Chrome 和 Loopit Creator 工具包。验收时会运行工具包中的官方房间检查。首次制作前请按下方「观看测评」配置 Chrome，并了解「制作环境」中会话的权限。在仓库根目录安装依赖。
 
 ```sh
 npm ci
-npx playwright install chromium-headless-shell
 npm run -s v4 -- --help
 ```
 
@@ -39,14 +38,15 @@ npm run -s v4 -- play game_1217_0001
 
 可用 `CONTENT_RSI_V4_CHROME` 指定本机调试地址，`CONTENT_RSI_V4_CHROME_LINGER_MS` 调整断开前的等待时间，`CONTENT_RSI_V4_REVIEW_IDLE_MS` 调整窗口的空闲关闭时间。
 
-## 沙箱内试玩
+## 制作环境
 
-制作会话的命令运行在 Codex 的 `workspace-write` 沙箱里。macOS 沙箱不允许 Chrome 注册 MachPortRendezvous 服务，也不允许打开 IOSurface 和 GPU 设备，桌面 Chrome 和多进程模式会崩溃，GPU 合成下拿不到 WebGL。
+首轮、接入和返修三个制作阶段都用 `codex exec --sandbox danger-full-access` 运行，不设工作区沙箱，也不指定试玩用的浏览器、启动参数或包缓存，怎么试玩由会话自己决定。
 
-- **浏览器**　首轮、接入和返修会话都从环境变量 `PLAYWRIGHT_HEADLESS_SHELL` 拿到本仓库 Playwright 版本的 Headless Shell，说明里要求加 `--single-process --enable-unsafe-swiftshader --disable-gpu` 启动，WebGL2 走软件渲染。不提供提权或桌面控制。封面会话不需要。
-- **包缓存**　npm 和 pnpm 缓存设在会话工作目录的 `.npm` 和 `.pnpm-store`，不进原型封存和成品，随工作区删除。原型封存前的启动检查离线安装时读取同一份缓存。
-- **预检**　`make`、`resume` 和 `check` 在调用 Codex 前确认 Headless Shell 可执行，缺失时停止，不新建作品。可用 `CONTENT_RSI_V4_HEADLESS_SHELL` 指定绝对路径。
-- **证据**　沙箱内试玩属于会话自报。单进程和软件渲染下的帧率与性能不作依据，签收证据仍来自工坊在沙箱外的验收。
+- **权限**　会话的命令以当前用户的权限直接运行，可以联网，也能访问本机文件。环境变量只传白名单，不含登录凭据和发布配置。外层说明只写工作目录和边界，末尾是原句「请不要查看当前工作目录以外的文件」。这条边界只靠说明约束，没有系统隔离。
+- **工作目录**　首轮在仓库和游戏库之外新建的空目录里，只拿到创作提示和测评链接。原型封存后，原会话才在 `work/` 看到原型副本和 `loopit/` 底座。每款作品各用独立的目录和会话，可以多款并行。
+- **原型封存**　首轮结束后不做浏览器验收，也不要求入口文件。工坊把首轮工作区原样复制、计算摘要，存为 `prototype/`。只拒绝没有源文件、含预留的 `loopit/`、含软链接或特殊文件的结果。依赖和缓存目录（如 `node_modules`、`.npm`、`.pnpm-store`）不进封存。
+- **封面**　封面会话不属于制作阶段，仍在断网的 `workspace-write` 沙箱里绘制。
+- **证据**　会话自己的试玩和实测属于自报，签收证据仍来自工坊的验收。
 
 ## 制作与公开发布
 
@@ -133,7 +133,7 @@ npm ci
 保持两轮渐进式披露，`make` 和 `resume` 使用同一顺序。
 
 1. 首轮只把创作提示和测评链接交给制作会话，在仓库和游戏库之外的空目录做原型。首轮中断后只续接本作原会话和原草稿目录。
-2. 原型通过启动检查并封存后，才把 1214 底座放进原型副本，向原会话发送接入要求。验收失败由原会话返修一次。
+2. 原型封存后，才把 1214 底座放进原型副本，向原会话发送接入要求。验收失败由原会话返修一次。
 
 两轮提示词按原文发送，续作只在原文前加续作说明。外层会话说明只写工作目录和边界。改动流程时补上对应测试，把操作细节写在 README 的相应章节。`AGENTS.md` 只保留目录分工和调度边界。
 
@@ -151,7 +151,7 @@ npm run test:workflow
 
 `npm test` 的观看测试使用临时 Chrome 配置和本机 HTTPS 测评页，不连接你的日常浏览器。
 
-`npm run test:workflow` 使用临时游戏库、真实底座、Chrome 和本机联机房间，截取实机画面并回放首个核心操作。底座样例还会断网 23.6 秒，等待保座期结束，验证恢复联网后自动进入新房间且提示消失。官方房间检查、模型绘制封面与双号发布使用测试替身，不会公开游戏。`CONTENT_RSI_V4_TEST_COVER=1 npm test` 另外用 Chrome 核对封面转换和本机截图。`CONTENT_RSI_V4_TEST_SANDBOX=1 npm test` 另外在 macOS 上用 `codex sandbox` 按制作会话的沙箱和环境启动 Headless Shell，核对多进程模式仍会崩溃、说明里的参数能跑 WebGL2、触控点击和截图，不调用模型。推荐测试使用假的 Loopit 和 `explore_pid_queue.py`，不会访问真实名单。
+`npm run test:workflow` 使用临时游戏库、真实底座、Chrome 和本机联机房间，截取实机画面并回放首个核心操作。底座样例还会断网 23.6 秒，等待保座期结束，验证恢复联网后自动进入新房间且提示消失。官方房间检查、模型绘制封面与双号发布使用测试替身，不会公开游戏。`CONTENT_RSI_V4_TEST_COVER=1 npm test` 另外用 Chrome 核对封面转换和本机截图。推荐测试使用假的 Loopit 和 `explore_pid_queue.py`，不会访问真实名单。
 
 ### Creator 0.2.19 的 Dock 本地检查
 

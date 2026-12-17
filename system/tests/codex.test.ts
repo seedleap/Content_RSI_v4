@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { codexArgs, invoke, type Request } from '../workshop/codex.ts'
 import { repo } from '../workshop/files.ts'
-import { SetupError } from '../workshop/runtime.ts'
-import { sandboxNote } from '../workshop/sandbox.ts'
 
 const id = '01020304-0102-0304-0506-070809101112'
 const other = '01020304-0102-0304-0506-070809101113'
@@ -15,6 +13,7 @@ const usage = { input_tokens:143, output_tokens:57 }
 const finished = { type:'turn.completed', usage }
 const message = (text:string) => ({ type:'item.completed', item:{type:'agent_message',text} })
 const posix = { skip:process.platform === 'win32' && 'The fake CLI requires a POSIX shebang' }
+const boundary = '请不要查看当前工作目录以外的文件。'
 
 // Node runs this file in an isolated test process. Give it only a temporary
 // PATH with two entries: the test stub and this exact Node executable.
@@ -23,11 +22,9 @@ function fixture(t:TestContext) {
   const bin = join(root, 'bin')
   const cwd = join(root, '空 工作区')
   const home = join(root, 'home')
-  const shell = join(root, 'headless-shell')
   for (const path of [bin, cwd, home]) mkdirSync(path)
-  writeFileSync(shell, '#!/bin/sh\n', { mode:0o700 })
   const original = process.env
-  process.env = { PATH:bin, HOME:home, CODEX_HOME:home, TMPDIR:root, CONTENT_RSI_V4_HEADLESS_SHELL:shell }
+  process.env = { PATH:bin, HOME:home, CODEX_HOME:home, TMPDIR:root }
   t.after(() => {
     process.env = original
     rmSync(root, { recursive:true, force:true })
@@ -38,8 +35,7 @@ const fs = require('node:fs')
 const mock = JSON.parse(fs.readFileSync('mock.json','utf8'))
 fs.writeFileSync('call.json', JSON.stringify({
   args:process.argv.slice(2), cwd:process.cwd(), prompt:fs.readFileSync(0,'utf8'),
-  home:process.env.HOME, path:process.env.PATH, cache:process.env.npm_config_cache,
-  store:process.env.npm_config_store_dir, shell:process.env.PLAYWRIGHT_HEADLESS_SHELL
+  home:process.env.HOME, path:process.env.PATH, keys:Object.keys(process.env)
 }))
 for (const line of mock.lines) console.log(typeof line === 'string' ? line : JSON.stringify(line))
 if (mock.stderr) console.error(mock.stderr)
@@ -62,10 +58,9 @@ process.exitCode = mock.code
     assert.equal(recorded.path, bin)
     assert.equal(recorded.cwd, cwd)
     assert.equal(recorded.prompt, request.prompt)
-    // Package caches live in excluded folders of the workspace, beside the sandbox browser.
-    assert.equal(recorded.cache, join(cwd, '.npm'))
-    assert.equal(recorded.store, join(cwd, '.pnpm-store'))
-    assert.equal(recorded.shell, shell)
+    // No sandbox browser or workspace package caches: the session chooses its own tools.
+    for (const key of ['PLAYWRIGHT_HEADLESS_SHELL', 'npm_config_cache', 'npm_config_store_dir'])
+      assert.ok(!recorded.keys.includes(key), key)
     const args:string[] = recorded.args
     assert.equal(args[args.indexOf('-C') + 1], '.')
     assert.ok(!args.includes(cwd))
@@ -75,7 +70,7 @@ process.exitCode = mock.code
     assert.equal(args.at(-1), '-')
     return args
   }
-  return { run, call, ids, logs, cwd }
+  return { run, call, ids, logs }
 }
 
 test('each round gets only its dispatch note and integration resumes the original session', () => {
@@ -89,8 +84,13 @@ test('each round gets only its dispatch note and integration resumes the origina
   assert.deepEqual(next.slice(-3), ['resume', id, '-'])
   assert.doesNotMatch(note(first), /1214|loopit|底座|接入|INTEGRATION/i)
   assert.match(note(next), /封存.*loopit\//)
-  // Both writing rounds learn how to play their build inside the sandbox.
-  for (const text of [note(first), note(next)]) assert.ok(text.includes(sandboxNote))
+  // Writers run without a sandbox or play instructions. The original sentence is their reading boundary.
+  for (const args of [first, next]) {
+    assert.equal(args[args.indexOf('--sandbox') + 1], 'danger-full-access')
+    assert.ok(!args.some(arg => arg.startsWith('sandbox_workspace_write.')))
+    assert.ok(note(args).endsWith(boundary))
+    assert.doesNotMatch(note(args), /沙箱|Headless|PLAYWRIGHT|\.npm|pnpm-store|单进程/)
+  }
   // The outer layer only dispatches. Neither note repeats a sentence of the prompts.
   const sentences = ['create', 'integrate'].flatMap(name =>
     readFileSync(join(repo, 'method/prompts', name + '.md'), 'utf8').split(/[。\n]/))
@@ -106,7 +106,8 @@ test('each round gets only its dispatch note and integration resumes the origina
   const redraw = codexArgs('/studio', actor, id, 'cover')
   assert.deepEqual(redraw.slice(-3), ['resume', id, '-'])
   assert.match(note(redraw), /绘制封面/)
-  assert.ok(!note(redraw).includes(sandboxNote))
+  assert.ok(!note(redraw).includes(boundary))
+  assert.equal(redraw[redraw.indexOf('--sandbox') + 1], 'workspace-write')
   assert.ok(redraw.includes('sandbox_workspace_write.network_access=false'))
   assert.ok(!redraw.some(arg=>arg.startsWith('--image=')))
   assert.throws(() => codexArgs('/draft', actor, undefined, 'create', undefined, true), /新开会话/)
@@ -121,14 +122,6 @@ test('new turn delivers stdin, captures the thread, last agent message and JSON 
   assert.deepEqual(stub.ids, [id])
   assert.deepEqual(stub.logs, ['准备中','已完成'])
   assert.ok(!stub.call().includes('resume'))
-})
-
-test('a writer turn stops before Codex starts when the sandbox browser is missing', posix, async t => {
-  const stub = fixture(t)
-  process.env.CONTENT_RSI_V4_HEADLESS_SHELL = join(stub.cwd, 'missing-shell')
-  await assert.rejects(stub.run([started, finished]), (e:Error) => e instanceof SetupError && /Headless Shell/.test(e.message))
-  assert.ok(!existsSync(join(stub.cwd, 'call.json')))
-  assert.deepEqual(stub.ids, [])
 })
 
 test('resume uses the exact thread and keeps unavailable usage unknown', posix, async t => {

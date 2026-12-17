@@ -16,7 +16,6 @@ const link='https://example.org/review'
 const html='<button>Tap</button><script>document.querySelector("button").onclick=e=>e.target.innerText="ok"</script>'
 const signal=new AbortController().signal
 const noop=()=>{}
-async function accept(){}
 async function passed(){return {core:'verified',action:'tap',steps:1,touch:'single'} as const}
 async function never():Promise<never>{throw Error('不应再派发')}
 const opening=readFileSync(join(repo,'method/prompts/create.md'),'utf8').replace('{{review_url}}',link)
@@ -55,12 +54,12 @@ test('an interrupted first turn continues in the original thread and draft',asyn
     draft=req.cwd
     writeFileSync(join(req.cwd,'index.html'),'<p>half</p>')
     return halt.now()
-  },passed,accept),/任务已停止/)
+  },passed),/任务已停止/)
   removeDraft(t,draft)
   const stopped=readGame(dir)
   assert.equal(stopped.status,'interrupted')
   assert.equal(stopped.threadId,a)
-  await assert.rejects(runTurns(dir,stopped,signal,noop,never,passed,accept),/resume/)
+  await assert.rejects(runTurns(dir,stopped,signal,noop,never,passed),/resume/)
   const calls:Request[]=[]
   const done=await resumeTurns(dir,stopped,signal,noop,async req=>{
     calls.push(req)
@@ -70,7 +69,7 @@ test('an interrupted first turn continues in the original thread and draft',asyn
       writeFileSync(join(req.cwd,'index.html'),html)
     }
     return {id:a,result:'ok',tokens:{input_tokens:5,output_tokens:1}}
-  },passed,accept)
+  },passed)
   assert.deepEqual(calls.map(c=>[c.phase,c.thread]),[['create',a],['integrate',a]])
   assert.deepEqual(calls.map(c=>c.resumed),[true,false])
   // The real argument builder must accept both: round one may only go back to its own session.
@@ -91,10 +90,16 @@ test('an interrupted first turn continues in the original thread and draft',asyn
 
 test('finished turns are skipped and an unfinished integration continues in work/',async t=>{
   const {dir,g,author,stop}=setup(t)
-  const sealing=stop()
-  await assert.rejects(runTurns(dir,g,sealing.signal,noop,author,passed,async()=>sealing.now()),/任务已停止/)
+  // Ctrl+C lands as round one completes: its report is on disk, the seal has not run.
+  const sealing=new AbortController()
+  await assert.rejects(runTurns(dir,g,sealing.signal,noop,async req=>{
+    const reply=await author(req)
+    sealing.abort()
+    return reply
+  },passed),/aborted/)
   removeDraft(t,g.draft)
   assert.equal(readGame(dir).status,'interrupted')
+  assert.ok(!existsSync(join(dir,'prototype')))
   const calls:Request[]=[]
   const joining=stop()
   await assert.rejects(resumeTurns(dir,readGame(dir),joining.signal,noop,async req=>{
@@ -102,7 +107,7 @@ test('finished turns are skipped and an unfinished integration continues in work
     req.onThread(a)
     writeFileSync(join(req.cwd,'loopit','README.md'),'partial')
     return joining.now()
-  },passed,accept),/任务已停止/)
+  },passed),/任务已停止/)
   assert.deepEqual(calls.map(c=>c.phase),['integrate'])
   assert.equal(calls[0].prompt,integration)
   assert.equal(readGame(dir).status,'interrupted')
@@ -111,7 +116,7 @@ test('finished turns are skipped and an unfinished integration continues in work
     again.push(req)
     assert.equal(readFileSync(join(req.cwd,'loopit','README.md'),'utf8'),'partial')
     return author(req)
-  },passed,accept)
+  },passed)
   assert.equal(again.length,1)
   assert.equal(again[0].thread,a)
   assert.equal(again[0].cwd,join(dir,'work'))
@@ -123,16 +128,16 @@ test('finished turns are skipped and an unfinished integration continues in work
 test('an interrupted check reruns locally without dispatching or spending the repair',async t=>{
   const {dir,g,author,stop}=setup(t)
   const checking=stop()
-  await assert.rejects(runTurns(dir,g,checking.signal,noop,author,async()=>checking.now(),accept),/任务已停止/)
+  await assert.rejects(runTurns(dir,g,checking.signal,noop,author,async()=>checking.now()),/任务已停止/)
   const stopped=readGame(dir)
   assert.equal(stopped.status,'interrupted')
   assert.equal(stopped.run.repairs,0)
   let checks=0
-  const done=await resumeTurns(dir,stopped,signal,noop,never,async()=>{checks++;return passed()},accept)
+  const done=await resumeTurns(dir,stopped,signal,noop,never,async()=>{checks++;return passed()})
   assert.equal(checks,1)
   assert.equal(done.status,'ready')
   assert.equal(done.run.repairs,0)
-  await assert.rejects(resumeTurns(dir,done,signal,noop,never,passed,accept),/无需续作/)
+  await assert.rejects(resumeTurns(dir,done,signal,noop,never,passed),/无需续作/)
 })
 
 test('an unfinished repair continues with the original failure and the count stays at one',async t=>{
@@ -140,7 +145,7 @@ test('an unfinished repair continues with the original failure and the count sta
   await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
     if(req.prompt.includes('missing firstAction'))throw Error('network down')
     return author(req)
-  },async()=>{throw Error('missing firstAction')},accept),/network down/)
+  },async()=>{throw Error('missing firstAction')}),/network down/)
   const blocked=readGame(dir)
   assert.equal(blocked.status,'blocked')
   assert.equal(blocked.run.repairs,1)
@@ -152,7 +157,7 @@ test('an unfinished repair continues with the original failure and the count sta
   await assert.rejects(resumeTurns(dir,blocked,signal,noop,async req=>{
     calls.push(req)
     return author(req)
-  },async()=>{checks++;throw Error('still broken')},accept),/still broken/)
+  },async()=>{checks++;throw Error('still broken')}),/still broken/)
   assert.equal(calls.length,1)
   assert.equal(calls[0].thread,a)
   assert.equal(calls[0].cwd,join(dir,'work'))
@@ -162,7 +167,7 @@ test('an unfinished repair continues with the original failure and the count sta
   assert.equal(failed.status,'failed')
   assert.equal(failed.run.repairs,1)
   const before=ledger()
-  await assert.rejects(resumeTurns(dir,failed,signal,noop,never,passed,accept),/返修次数已用完.*still broken/)
+  await assert.rejects(resumeTurns(dir,failed,signal,noop,never,passed),/返修次数已用完.*still broken/)
   assert.deepEqual(ledger(),before)
   assert.equal(events().filter(e=>e.action==='repair-started').length,1)
   assert.ok(!existsSync(join(dir,'current')))
@@ -176,10 +181,10 @@ test('an interrupted final check reruns once the repair is on disk',async t=>{
     if(++checks===1)throw Error('missing firstAction')
     checking.abort()
     throw Error('任务已停止')
-  },accept),/任务已停止/)
+  }),/任务已停止/)
   assert.equal(readGame(dir).status,'interrupted')
   assert.equal(readGame(dir).run.repairs,1)
-  const done=await resumeTurns(dir,readGame(dir),signal,noop,never,async()=>{checks++;return passed()},accept)
+  const done=await resumeTurns(dir,readGame(dir),signal,noop,never,async()=>{checks++;return passed()})
   assert.equal(checks,3)
   assert.equal(done.status,'ready')
   assert.equal(done.run.repairs,1)
@@ -187,10 +192,10 @@ test('an interrupted final check reruns once the repair is on disk',async t=>{
 
 test('a review that could not be watched is not resumed',async t=>{
   const {dir,g,author,ledger}=setup(t)
-  await assert.rejects(runTurns(dir,g,signal,noop,async req=>({...await author(req),result:'无法观看测评'}),passed,accept),/测评无法观看/)
+  await assert.rejects(runTurns(dir,g,signal,noop,async req=>({...await author(req),result:'无法观看测评'}),passed),/测评无法观看/)
   removeDraft(t,g.draft)
   const before=ledger()
-  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed,accept),/不再续作.*测评无法观看/)
+  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed),/不再续作.*测评无法观看/)
   assert.deepEqual(ledger(),before)
 })
 
@@ -201,13 +206,13 @@ test('a stop right after an unwatchable report still ends without a prototype',a
     const reply=await author(req)
     try{halt.now()}catch{}
     return {...reply,result:'无法观看测评'}
-  },passed,accept),/aborted/)
+  },passed),/aborted/)
   removeDraft(t,g.draft)
   assert.equal(readGame(dir).status,'interrupted')
-  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed,async()=>{throw Error('不应封存')}),/测评无法观看/)
+  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed),/测评无法观看/)
   assert.equal(readGame(dir).status,'blocked')
   assert.ok(!existsSync(join(dir,'prototype')))
-  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed,accept),/不再续作/)
+  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed),/不再续作/)
 })
 
 test('resume never replaces the original draft or opens a second session over it',async t=>{
@@ -217,7 +222,7 @@ test('resume never replaces the original draft or opens a second session over it
     openDraft(dir,g)
     removeDraft(t,g.draft)
     const calls:Request[]=[]
-    const done=await resumeTurns(dir,readGame(dir),signal,noop,async req=>{calls.push(req);return author(req)},passed,accept)
+    const done=await resumeTurns(dir,readGame(dir),signal,noop,async req=>{calls.push(req);return author(req)},passed)
     assert.equal(calls[0].thread,undefined)
     assert.equal(calls[0].cwd,g.draft)
     assert.equal(calls[0].prompt,opening)
@@ -229,7 +234,7 @@ test('resume never replaces the original draft or opens a second session over it
     removeDraft(t,g.draft)
     writeFileSync(join(instructions(dir,g).work,'index.html'),html)
     const before=ledger()
-    await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed,accept),/没有会话记录/)
+    await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed),/没有会话记录/)
     assert.deepEqual(ledger(),before)
   }
   {
@@ -239,7 +244,7 @@ test('resume never replaces the original draft or opens a second session over it
     logState(dir,g,'session')
     const draft=g.draft!
     rmSync(dirname(draft),{recursive:true})
-    await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed,accept),/首轮工作区缺失/)
+    await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed),/首轮工作区缺失/)
     assert.ok(!existsSync(dirname(draft)))
     assert.equal(readGame(dir).draft,draft)
   }
@@ -260,12 +265,12 @@ test('a seal or work copy left by a crash is adopted only when identical',async 
     copySource(draft,join(dir,'prototype'))
     if(changed)writeFileSync(join(dir,'prototype','index.html'),'<p>other</p>')
     const calls:Request[]=[]
-    const result=resumeTurns(dir,readGame(dir),signal,noop,async req=>{calls.push(req);return author(req)},passed,accept)
+    const result=resumeTurns(dir,readGame(dir),signal,noop,async req=>{calls.push(req);return author(req)},passed)
     if(changed){
       await assert.rejects(result,/原型已存在，拒绝覆盖/)
       assert.equal(readGame(dir).status,'blocked')
       assert.equal(readFileSync(join(dir,'prototype','index.html'),'utf8'),'<p>other</p>')
-      await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed,accept),/不再续作/)
+      await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed),/不再续作/)
       continue
     }
     const done=await result
@@ -279,14 +284,14 @@ test('a seal or work copy left by a crash is adopted only when identical',async 
     removeDraft(t,g.draft)
     bind(g,a)
     writeFileSync(join(instructions(dir,g).work,'index.html'),html)
-    await savePrototype(dir,g,signal,accept)
+    savePrototype(dir,g)
     const sealed=readFileSync(join(dir,'game.json'))
     integrate(dir,g)
     // The copy landed, the ledger did not.
     writeFileSync(join(dir,'game.json'),sealed)
     if(changed)writeFileSync(join(dir,'work','loopit','notes.md'),'local edit')
     const calls:Request[]=[]
-    const result=resumeTurns(dir,readGame(dir),signal,noop,async req=>{calls.push(req);return author(req)},passed,accept)
+    const result=resumeTurns(dir,readGame(dir),signal,noop,async req=>{calls.push(req);return author(req)},passed)
     if(changed){
       await assert.rejects(result,/拒绝覆盖/)
       assert.equal(readFileSync(join(dir,'work','loopit','notes.md'),'utf8'),'local edit')
@@ -307,7 +312,7 @@ test('a changed acceptance method stops resume before any dispatch',async t=>{
   g.run.methodId=sha(JSON.stringify(stale))
   logState(dir,g,'started')
   const before=ledger()
-  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed,accept),/验收方法已变化/)
+  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed),/验收方法已变化/)
   assert.deepEqual(ledger(),before)
   assert.equal(readGame(dir).draft,undefined)
 })

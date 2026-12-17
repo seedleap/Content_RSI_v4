@@ -50,7 +50,7 @@ export function canResume(dir:string, g:Game) {
 
 // Call under the game's writer lock, after recovering an interrupted switch.
 export async function resumeTurns(dir:string, g:Game, signal:AbortSignal, log:Report, engine=invoke,
-  verifier?:Parameters<typeof produce>[5], probe?:Parameters<typeof produce>[6]) {
+  verifier?:Parameters<typeof produce>[5]) {
   signal.throwIfAborted()
   const {step,resumed} = resumePoint(dir,g)
   log('从'+names[step]+'继续'+(resumed ? '，沿用原会话' : '')+'，已用返修 '+g.run.repairs+' 次')
@@ -58,5 +58,5 @@ export async function resumeTurns(dir:string, g:Game, signal:AbortSignal, log:Re
     : step==='integrate' && g.run.phase==='create' ? 'prototype' : 'integrating'
   delete g.problem
   logState(dir,g,'resumed')
-  return produce(dir,g,signal,log,engine,verifier,probe,resumed)
+  return produce(dir,g,signal,log,engine,verifier,resumed)
 }

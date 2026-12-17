@@ -33,9 +33,8 @@ function sandbox(t:TestContext) {
   for(const path of [bin,games,temp])mkdirSync(path)
   const log=join(home,'calls.jsonl'), plan=join(home,'plan.json')
   writeFileSync(plan,'[]')
-  const room=join(home,'check-room.mjs'), shell=join(home,'headless-shell')
+  const room=join(home,'check-room.mjs')
   writeFileSync(room,"console.log('TWO-PLAYER CHECK PASSED')")
-  writeFileSync(shell,'#!/bin/sh\n',{mode:0o700})
   // A step may stop the CLI once the session is on record: SIGINT is Ctrl+C,
   // SIGKILL leaves the lock and the ledger exactly as a crash would.
   writeFileSync(join(bin,'codex'),`#!${process.execPath}
@@ -82,8 +81,7 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
   function run(...args:string[]) {
     const result=spawnSync(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),...args],{
       cwd:home,encoding:'utf8',timeout:30000,
-      env:{HOME:home,PATH:bin,TMPDIR:temp,CODEX_HOME:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
-        CONTENT_RSI_V4_HEADLESS_SHELL:shell},
+      env:{HOME:home,PATH:bin,TMPDIR:temp,CODEX_HOME:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room},
     })
     assert.ifError(result.error)
     return result
@@ -117,7 +115,7 @@ async function integrating(games:string) {
   bind(g,A)
   logState(dir,g,'session')
   writeFileSync(join(instructions(dir,g).work,'index.html'),html)
-  await savePrototype(dir,g,signal,async()=>{})
+  savePrototype(dir,g)
   integrate(dir,g)
   return {g,dir}
 }
@@ -143,9 +141,9 @@ for(const interrupt of ['sigint','kill'] as const){
     assert.equal(pending.resume,'npm run -s v4 -- resume '+id)
     assert.equal(f.calls().length,1)
 
-    // The resumed turn hands in no index.html, so the seal stops before any
-    // browser is needed. Everything up to that point is the production path.
-    f.queue([{read:['notes.md'],message:'继续'}])
+    // The resumed turn hands in the reserved loopit/, so the seal reaches a verdict
+    // before integration. Everything up to that point is the production path.
+    f.queue([{read:['notes.md'],write:{'loopit/early.md':'early'},message:'继续'}])
     const resumed=f.cli(1,'resume',id)
     assert.equal(f.pending(),0)
     const [first,next]=f.calls()
@@ -171,7 +169,7 @@ for(const interrupt of ['sigint','kill'] as const){
     assert.equal(after.run.runId,before.run.runId)
     assert.equal(after.threadId,A)
     assert.equal(after.status,'blocked')
-    assert.match(after.problem??'',/index\.html/)
+    assert.match(after.problem??'',/预留的 loopit/)
     assert.equal(resumed.json.gameId,id)
     assert.ok(!existsSync(join(f.dir,'prototype')))
     assert.ok(!existsSync(join(f.dir,'work')))
