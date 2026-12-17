@@ -11,6 +11,7 @@ import { copySource, digestSource, gamePath, newGameId, nextGameId, repo, validG
 import { assertPinned } from '../workshop/foundation.ts'
 import { checkHash, evidenceOf, heldReason, readGame, readMethod, recoverSwitch, type Evidence } from '../workshop/ledger.ts'
 import { SetupError } from '../workshop/runtime.ts'
+import { noteViewing } from '../review/record.ts'
 
 const a='ab000000-1234-1234-1234-123456789abc'
 const b='ab000000-1234-1234-1234-123456789def'
@@ -26,6 +27,8 @@ function note(req:Request){
   return JSON.parse(arg.slice(arg.indexOf('=')+1)) as string
 }
 const verified:Evidence={core:'verified',action:'tap',steps:1,touch:'combo'}
+// What the viewer writes when frames of the review went back to the session.
+const watch=(req:Request)=>noteViewing(req.review!.record,{tool:'review_watch',frames:4,from:0,to:40,duration:95})
 async function passed(){return verified}
 function setup(t:TestContext){
   const root=mkdtempSync(join(tmpdir(),'Content_RSI_v4-unit-'))
@@ -50,10 +53,14 @@ function setup(t:TestContext){
   }
   async function author(req:Request){
     req.onThread(a)
-    if(!req.thread)writeFileSync(join(req.cwd,'index.html'),html)
+    if(!req.thread){
+      watch(req)
+      writeFileSync(join(req.cwd,'index.html'),html)
+    }
     return {id:a,result:'ok',tokens:undefined}
   }
-  return {root,g,dir,work,events,open,first,author}
+  const ledger=()=>readFileSync(join(dir,'runs',g.run.runId,'events.jsonl'),'utf8')
+  return {root,g,dir,work,events,open,first,author,ledger}
 }
 test('dated game directories use local month and day, four digits and no zero ID',t=>{
   const {root}=setup(t)
@@ -105,7 +112,8 @@ test('round one sees only the creative prompt and review, the sealed prototype t
       assert.deepEqual(readdirSync(req.cwd),[])
       assert.deepEqual(readdirSync(dirname(req.cwd)),['work'])
       assert.ok(!req.cwd.startsWith(repo+sep)&&!req.cwd.startsWith(root+sep))
-      assert.equal(req.review,link)
+      assert.deepEqual(req.review,{url:link,record:join(dir,'runs',g.run.runId,'review.jsonl')})
+      assert.equal(readFileSync(req.review!.record,'utf8'),'')
       assert.equal(req.prompt,expected)
       assert.ok(req.prompt.includes(link))
       assert.ok(!req.prompt.includes('{{review_url}}'))
@@ -115,11 +123,13 @@ test('round one sees only the creative prompt and review, the sealed prototype t
       assert.doesNotMatch(req.prompt,closed)
       assert.doesNotMatch(note(req),closed)
       assert.ok(!existsSync(join(dir,'prototype'))&&!existsSync(join(dir,'work')))
+      watch(req)
       writeFileSync(join(req.cwd,'index.html'),html)
     }else{
       assert.equal(req.phase,'integrate')
       assert.equal(req.thread,a)
-      assert.equal(req.review,undefined)
+      // Integration may look at the same review again. The record keeps growing in one place.
+      assert.deepEqual(req.review,calls[0].review)
       assert.equal(req.prompt,integration)
       assert.match(req.prompt,/1214/)
       assert.match(note(req),/封存/)
@@ -158,6 +168,7 @@ test('the foundation and integration prompt stay closed until the prototype is s
   await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
     calls.push(req)
     req.onThread(a)
+    watch(req)
     return {id:a,result:'ok',tokens:undefined}
   },passed),/没有可封存的源文件/)
   assert.deepEqual(calls.map(c=>[c.phase,c.thread]),[['create',undefined]])
@@ -209,14 +220,40 @@ test('draft stays isolated after a refused seal, cannot be rebound or replaced w
   assert.throws(()=>savePrototype(dir,g),/首轮工作区缺失/)
   assert.ok(!existsSync(join(dir,'prototype')))
 })
-test('blocked reviews never produce a game, even with an index.html',async t=>{
-  const {dir,g,author}=setup(t)
-  await assert.rejects(runTurns(dir,g,signal,noop,async req=>({
-    ...await author(req),result:'无法观看测评'
-  }),passed),/测评无法观看/)
-  assert.equal(readGame(dir).status,'blocked')
-  assert.equal(readGame(dir).run.repairs,0)
-  assert.ok(!existsSync(join(dir,'prototype')))
+// The verdict comes from the viewer's record, never from how the report is worded.
+const blind=(seen?:Parameters<typeof noteViewing>[1])=>async(req:Request)=>{
+  req.onThread(a)
+  if(seen)noteViewing(req.review!.record,seen)
+  writeFileSync(join(req.cwd,'index.html'),html)
+  return {id:a,result:'原型已完成',tokens:undefined}
+}
+test('a first round without review frames never produces a game, even with an index.html',async t=>{
+  for(const [seen,reason] of [
+    [undefined,/测评无法观看：首轮没有拿到测评视频画面，会话没有调用观看工具/],
+    [{tool:'review_watch',error:'未找到已开启远程调试的桌面 Chrome。请在本机 Chrome 打开 chrome://inspect/#remote-debugging'},
+      /测评无法观看：首轮没有拿到测评视频画面，观看工具报告：未找到已开启远程调试的桌面 Chrome.*remote-debugging/],
+    [{tool:'review_watch',frames:0,from:0,to:60,duration:95},/测评无法观看：首轮没有拿到测评视频画面$/],
+  ] as const){
+    const {dir,g}=setup(t)
+    await assert.rejects(runTurns(dir,g,signal,noop,blind(seen),passed),reason)
+    const after=readGame(dir)
+    assert.equal(after.status,'blocked')
+    assert.match(after.problem!,reason)
+    assert.equal(after.run.repairs,0)
+    assert.ok(!existsSync(join(dir,'prototype')))
+    assert.ok(!existsSync(join(dir,'work')))
+    rmSync(dir,{recursive:true})
+  }
+})
+test('frames that reached round one let the prototype through, whatever the report says',async t=>{
+  const {dir,g,ledger}=setup(t)
+  const engine=blind({tool:'review_frame',frames:2,from:31,to:31.1,duration:95})
+  const done=await runTurns(dir,g,signal,noop,async req=>{
+    const reply=await engine(req)
+    return req.thread?reply:{...reply,result:'后半段无法观看测评，已按前半段完成原型'}
+  },passed)
+  assert.equal(done.status,'ready')
+  assert.match(ledger(),/首轮看到测评画面 2 张，连续播放 0:00 \/ 全长 1:35/)
 })
 test('a different thread can neither integrate nor repair the prototype',async t=>{
   const {dir,g,author}=setup(t)

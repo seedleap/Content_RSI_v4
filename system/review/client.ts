@@ -11,13 +11,13 @@ export const watchRate = {minimum: 0.25, default: 1, maximum: 2} as const
 export const frameCount = {minimum: 1, default: 1, maximum: 16} as const
 export const frameInterval = {minimum: 0.001, default: 0.1} as const
 
-// Older brokers inject forced muting. Leave their sessions running while new
-// sessions share a broker that respects the player's audio settings.
+// Each protocol change gets its own broker. Older brokers keep serving the sessions
+// that started them, and new sessions share one that opens windows on demand.
 export function reviewSocket() {
-  if (process.platform === 'win32') return '\\\\.\\pipe\\content-rsi-v4-review-v3-' + userInfo().username
+  if (process.platform === 'win32') return '\\\\.\\pipe\\content-rsi-v4-review-v4-' + userInfo().username
   let base = tmpdir()
   try { base = realpathSync(base) } catch { /* use as is */ }
-  const path = join(base, 'Content_RSI_v4-review-v3', 'broker.sock')
+  const path = join(base, 'Content_RSI_v4-review-v4', 'broker.sock')
   if (path.length <= 100) return path
   // Unix socket paths are short. Fall back to a per-user private directory in /tmp.
   const tag = createHash('sha256').update(path).digest('hex').slice(0, 10)
@@ -100,7 +100,7 @@ export async function ensureBroker(path:string) {
   throw new Error('无法启动观看代理')
 }
 
-// Called by make after the first turn: close this session's window if one is left.
+// Called after every writing turn: close this session's window if one is left.
 export async function endReview(path:string, session:string) {
   if (process.platform !== 'win32' && !existsSync(path)) return false
   let client:BrokerClient|undefined

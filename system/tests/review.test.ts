@@ -13,6 +13,7 @@ import { after, before, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Chrome, chromeEndpoint } from '../review/cdp.ts'
 import { endReview } from '../review/client.ts'
+import { viewed } from '../review/record.ts'
 
 const binary = process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
   : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'].find(existsSync) ?? ''
@@ -94,11 +95,12 @@ after(async () => {
 type Content = {type:string, text?:string, data?:string}
 function viewer(env:Record<string, string> = {}) {
   const session = randomUUID()
+  const record = join(root, session + '.jsonl')
   const child = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../review/mcp.ts')], {
     stdio: ['pipe', 'pipe', 'inherit'],
     env: {PATH: process.env.PATH ?? '', HOME: root, TMPDIR: root, CONTENT_RSI_V4_CHROME: endpoint,
       CONTENT_RSI_V4_REVIEW_URL: review, CONTENT_RSI_V4_REVIEW_SESSION: session, CONTENT_RSI_V4_REVIEW_SOCKET: socket,
-      CONTENT_RSI_V4_CHROME_LINGER_MS: '1500', ...env},
+      CONTENT_RSI_V4_REVIEW_RECORD: record, CONTENT_RSI_V4_CHROME_LINGER_MS: '1500', ...env},
   })
   servers.push(child)
   let next = 1
@@ -119,12 +121,17 @@ function viewer(env:Record<string, string> = {}) {
     return {error: !!result.isError, text: content.filter(c => c.type === 'text').map(c => c.text).join('\n'),
       images: content.filter(c => c.type === 'image').map(c => c.data!)}
   }
-  return {session, child, rpc, tool}
+  return {session, record, child, rpc, tool}
 }
 async function windows() {
   const {targetInfos} = await observer.send('Target.getTargets')
   const pages = targetInfos.filter((t:any) => t.type === 'page' && t.url.startsWith('https://' + host) && !t.url.includes('/mine/'))
-  return Promise.all(pages.map(async (t:any) => ({...t, windowId: (await observer.send('Browser.getWindowForTarget', {targetId: t.targetId})).windowId})))
+  // A target that is closing can still be listed. Skip it once its window is gone.
+  const found = await Promise.all(pages.map(async (t:any) => {
+    const window = await observer.send('Browser.getWindowForTarget', {targetId: t.targetId}).catch(() => null)
+    return window ? [{...t, windowId: window.windowId}] : []
+  }))
+  return found.flat()
 }
 // Read the native media state from an isolated world, where the page cannot patch prototypes.
 async function inspect(targetId:string) {
@@ -153,19 +160,23 @@ async function inspect(targetId:string) {
 }
 const jpeg = (data:string) => Buffer.from(data, 'base64').subarray(0, 2).toString('hex') === 'ffd8'
 
-test('parallel review windows respect each player’s audio settings and keep playback independent', {skip}, async () => {
+test('parallel review windows open on first use, respect each player’s audio settings and keep playback independent', {skip}, async () => {
   const a = viewer(), b = viewer({CONTENT_RSI_V4_REVIEW_URL: review + '?muted'})
   for (const v of [a, b]) {
     const init = await v.rpc('initialize', {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'test', version: '1'}})
     assert.equal(init.result.protocolVersion, '2025-06-18')
     const names = (await v.rpc('tools/list')).result.tools.map((t:any) => t.name)
-    assert.deepEqual(names, ['review_open', 'review_watch', 'review_frame', 'review_close'])
+    assert.deepEqual(names, ['review_watch', 'review_frame'])
   }
-  const opened = await Promise.all([a.tool('review_open'), b.tool('review_open')])
+  assert.equal((await windows()).length, 0, '调用观看工具之前不开窗')
+  // No open call: the first look at the review opens the window and introduces it once.
+  const opened = await Promise.all([a.tool('review_frame'), b.tool('review_frame')])
   for (const o of opened) {
     assert.ok(!o.error, o.text)
     assert.match(o.text, /标题：测试测评/)
     assert.match(o.text, /时长：00:12\.000/)
+    assert.match(o.text, /简介：一段用于验证的测评/)
+    assert.match(o.text, /当前 00:00\.000 \/ 00:12\.000/)
     assert.ok(o.images.length === 1 && jpeg(o.images[0]))
   }
   const open = await windows()
@@ -188,6 +199,7 @@ test('parallel review windows respect each player’s audio settings and keep pl
   assert.match(first.text, /已看 00:00\.000–00:0[23]\.\d{3} \/ 00:12\.000/)
   assert.match(second.text, /已看 00:06\.500–00:09\.\d{3} \/ 00:12\.000/)
   assert.match(first.text, /\[00:00\.000\] 第一句/)
+  assert.doesNotMatch(first.text + second.text, /标题：|简介：/, '标题和简介只在本回合首次调用时附带')
   assert.match(second.text, /\[00:06\.000\] 第二句/)
   assert.doesNotMatch(first.text, /第二句/)
   assert.equal(first.images.length, 3)
@@ -225,11 +237,13 @@ test('parallel review windows respect each player’s audio settings and keep pl
   const target = (await windows()).find(w => w.url.includes('/review/'))
   assert.equal((await inspect(target.targetId)).href, '/review/')
 
-  // Each session only closes its own window.
-  assert.match((await a.tool('review_close')).text, /已关闭/)
+  // A window closed from outside reopens on the next call, at the last position.
+  const mineWindow = (await windows()).find(w => w.url === review)
+  await observer.send('Target.closeTarget', {targetId: mineWindow.targetId})
+  for (let i = 0; i < 50 && (await windows()).length > 1; i++) await sleep(100)
   assert.equal((await windows()).length, 1)
   const reopened = await a.tool('review_frame')
-  assert.match(reopened.text, /当前 00:05\.000/, '重新打开时回到上次位置')
+  assert.match(reopened.text, /^当前 00:05\.000/, '重新打开时回到上次位置，不再重复介绍')
   assert.equal((await windows()).length, 2)
   b.child.stdin!.end()
   for (let i = 0; i < 50 && (await windows()).length > 1; i++) await sleep(100)
@@ -237,8 +251,18 @@ test('parallel review windows respect each player’s audio settings and keep pl
   assert.equal(await endReview(socket, a.session), true)
   assert.equal((await windows()).length, 0)
   assert.equal(await endReview(socket, a.session), false)
-  assert.match((await a.tool('review_open')).text, /观看已结束/)
+  assert.match((await a.tool('review_frame')).text, /观看已结束/)
   a.child.stdin!.end()
+  // The record lists every frame that went back to the session, and the last refusal.
+  const lines = readFileSync(a.record, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  assert.deepEqual(lines.map(l => [l.tool, l.frames ?? l.error]),
+    [['review_frame', 1], ['review_watch', 3], ['review_frame', 1], ['review_frame', 1], ['review_frame', '本次制作的观看已结束']])
+  const seen = viewed(a.record)!
+  assert.equal(seen.frames, 6)
+  assert.equal(seen.duration, 12)
+  assert.ok(seen.played > 2 && seen.played <= 3.2, String(seen.played))
+  assert.match(seen.error!, /观看已结束/)
+  assert.equal(viewed(b.record)!.frames, 1 + 2 + 1)
   for (let i = 0; i < 60 && existsSync(socket); i++) await sleep(100)
   assert.ok(!existsSync(socket), '空闲后代理退出')
 })
@@ -304,10 +328,16 @@ test('review_frame captures a paused sequence on the video timeline and stops at
 test('zero linger still accepts the first client and reports an unreachable Chrome', {skip}, async () => {
   const v = viewer({CONTENT_RSI_V4_CHROME: 'ws://127.0.0.1:9/devtools/browser/none', CONTENT_RSI_V4_CHROME_LINGER_MS: '0',
     CONTENT_RSI_V4_REVIEW_SOCKET: join(root, 'u', 'broker.sock')})
-  const r = await v.tool('review_open')
+  const r = await v.tool('review_watch')
   assert.ok(r.error)
   assert.match(r.text, /chrome:\/\/inspect\/#remote-debugging/)
+  assert.equal(r.images.length, 0)
   v.child.stdin!.end()
+  // No frame reached the session, and the record says why.
+  const seen = viewed(v.record)!
+  assert.equal(seen.calls, 1)
+  assert.equal(seen.frames, 0)
+  assert.match(seen.error!, /chrome:\/\/inspect\/#remote-debugging/)
 })
 
 test('Chrome discovery only accepts a local debugging connection', async t => {
@@ -323,4 +353,7 @@ test('Chrome discovery only accepts a local debugging connection', async t => {
   await assert.rejects(chromeEndpoint(), /只能指向本机/)
   webSocketDebuggerUrl = 'ws://127.0.0.1:9222/devtools/browser/local'
   assert.equal(await chromeEndpoint(), webSocketDebuggerUrl)
+  // Nothing listening: say where to turn debugging on, not just that a fetch failed.
+  t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('fetch failed') })
+  await assert.rejects(chromeEndpoint(), /无法从 http:\/\/localhost:9222 读取 Chrome 调试连接.*chrome:\/\/inspect\/#remote-debugging/)
 })

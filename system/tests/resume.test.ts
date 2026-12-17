@@ -9,6 +9,7 @@ import { codexArgs, resumeCheck, runTurns, type Request } from '../workshop/code
 import { resumeTurns } from '../workshop/resume.ts'
 import { copySource, digestSource, gamePath, repo, sha, writeJSON } from '../workshop/files.ts'
 import { logState, readGame, readMethod } from '../workshop/ledger.ts'
+import { noteViewing } from '../review/record.ts'
 
 const a='ab000000-1234-1234-1234-123456789abc'
 const actor={model:'test-model',effort:'high'}
@@ -21,6 +22,13 @@ async function never():Promise<never>{throw Error('不应再派发')}
 const opening=readFileSync(join(repo,'method/prompts/create.md'),'utf8').replace('{{review_url}}',link)
 const integration=readFileSync(join(repo,'method/prompts/integrate.md'),'utf8').trim()
 const continued=(req:Request,prompt:string)=>req.prompt!==prompt && req.prompt.endsWith('\n\n'+prompt)
+const watch=(req:Request)=>noteViewing(req.review!.record,{tool:'review_watch',frames:3,from:0,to:30,duration:80})
+// A first round that produced a page but never received a frame of the review.
+async function blind(req:Request){
+  req.onThread(a)
+  writeFileSync(join(req.cwd,'index.html'),html)
+  return {id:a,result:'无法观看测评',tokens:undefined}
+}
 
 function setup(t:TestContext){
   const root=mkdtempSync(join(tmpdir(),'Content_RSI_v4-resume-'))
@@ -36,7 +44,10 @@ function setup(t:TestContext){
   }
   async function author(req:Request){
     req.onThread(a)
-    if(!req.thread)writeFileSync(join(req.cwd,'index.html'),html)
+    if(!req.thread){
+      watch(req)
+      writeFileSync(join(req.cwd,'index.html'),html)
+    }
     return {id:a,result:'ok',tokens:undefined}
   }
   return {root,g,dir,events,ledger,stop,author}
@@ -52,6 +63,8 @@ test('an interrupted first turn continues in the original thread and draft',asyn
   await assert.rejects(runTurns(dir,g,halt.signal,noop,async req=>{
     req.onThread(a)
     draft=req.cwd
+    // The session watched the review before the stop. It remembers what it saw.
+    watch(req)
     writeFileSync(join(req.cwd,'index.html'),'<p>half</p>')
     return halt.now()
   },passed),/任务已停止/)
@@ -72,6 +85,8 @@ test('an interrupted first turn continues in the original thread and draft',asyn
   },passed)
   assert.deepEqual(calls.map(c=>[c.phase,c.thread]),[['create',a],['integrate',a]])
   assert.deepEqual(calls.map(c=>c.resumed),[true,false])
+  // Frames seen before the stop count. Both turns keep the same viewer and record.
+  for(const c of calls)assert.deepEqual(c.review,{url:link,record:join(dir,'runs',g.run.runId,'review.jsonl')})
   // The real argument builder must accept both: round one may only go back to its own session.
   const notes=calls.map(c=>codexArgs(c.cwd,c.actor,c.thread,c.phase,c.images,c.resumed))
   assert.deepEqual(notes[0].slice(-3),['resume',a,'-'])
@@ -191,8 +206,8 @@ test('an interrupted final check reruns once the repair is on disk',async t=>{
 })
 
 test('a review that could not be watched is not resumed',async t=>{
-  const {dir,g,author,ledger}=setup(t)
-  await assert.rejects(runTurns(dir,g,signal,noop,async req=>({...await author(req),result:'无法观看测评'}),passed),/测评无法观看/)
+  const {dir,g,ledger}=setup(t)
+  await assert.rejects(runTurns(dir,g,signal,noop,blind,passed),/测评无法观看/)
   removeDraft(t,g.draft)
   const before=ledger()
   await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed),/不再续作.*测评无法观看/)
@@ -200,12 +215,12 @@ test('a review that could not be watched is not resumed',async t=>{
 })
 
 test('a stop right after an unwatchable report still ends without a prototype',async t=>{
-  const {dir,g,author,stop}=setup(t)
+  const {dir,g,stop}=setup(t)
   const halt=stop()
   await assert.rejects(runTurns(dir,g,halt.signal,noop,async req=>{
-    const reply=await author(req)
+    const reply=await blind(req)
     try{halt.now()}catch{}
-    return {...reply,result:'无法观看测评'}
+    return reply
   },passed),/aborted/)
   removeDraft(t,g.draft)
   assert.equal(readGame(dir).status,'interrupted')
@@ -261,6 +276,7 @@ test('a seal or work copy left by a crash is adopted only when identical',async 
     writeFileSync(join(draft,'index.html'),html)
     mkdirSync(join(dir,'runs',g.run.runId),{recursive:true})
     writeFileSync(join(dir,'runs',g.run.runId,'create.md'),'ok')
+    // Like a round one from before the viewing record: no record, so no frame check.
     // The rename landed, the ledger did not.
     copySource(draft,join(dir,'prototype'))
     if(changed)writeFileSync(join(dir,'prototype','index.html'),'<p>other</p>')

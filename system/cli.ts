@@ -1,6 +1,6 @@
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { defaultActor, resumeCheck, runTurns } from './workshop/codex.ts'
+import { defaultActor, finished, resumeCheck, runTurns } from './workshop/codex.ts'
 import { gamePath, newGameId, recoverLock, repo, withLock } from './workshop/files.ts'
 import { create, reviewLink } from './workshop/game.ts'
 import { evidenceOf, heldReason, readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
@@ -11,6 +11,7 @@ import { autoRelease } from './release/automatic.ts'
 import { latest, type Receipt } from './release/index.ts'
 import { coverFile, readPin, replaceCover } from './release/pin.ts'
 import { recommend } from './recommend/index.ts'
+import { chromeEndpoint } from './review/cdp.ts'
 
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
@@ -143,9 +144,10 @@ async function make(value:string, args:string[]) {
   const id = values.id
   if (id!==undefined && !newGameId.test(id))
     throw new Error('--id 格式为 game_MMDD_0001 至 game_MMDD_9999')
-  // 验收工具缺失时，在调用模型之前停止，不新建作品。
+  // 验收工具或观看测评的桌面 Chrome 缺失时，在调用模型之前停止，不新建作品。
   reviewLink(value)
   installedRoomCheck()
+  await chromeEndpoint()
   const g = create(root,value,defaultActor,{id,localOnly:values['local-only']===true})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
@@ -165,7 +167,11 @@ async function resume(dir:string) {
     const g = readGame(dir)
     log('续作 '+g.gameId)
     try {
-      if (!g.current) installedRoomCheck()
+      if (!g.current) {
+        installedRoomCheck()
+        // 首轮必须看到测评。之后的回看可选，Chrome 不可用时不拦。
+        if (g.run.phase==='create' && !g.prototype && !finished(dir,g,'create')) await chromeEndpoint()
+      }
       print(await finish(dir,g.current ? g : await resumeTurns(dir,g,signal,log)))
     } catch (e) {
       print(failure(dir,g,e))

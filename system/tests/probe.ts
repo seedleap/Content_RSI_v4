@@ -75,9 +75,12 @@ export function mockCodex(review:string) {
   for (const key of ['PLAYWRIGHT_HEADLESS_SHELL', 'npm_config_cache', 'npm_config_store_dir'])
     assert.equal(process.env[key], undefined, key)
   const firstRound = !existsSync(project)
-  // A resumed first round also watches the original review. Later turns cannot.
-  assert.equal(Boolean(viewer), firstRound)
-  if (viewer) assert.ok(viewer.includes('CONTENT_RSI_V4_REVIEW_URL=' + JSON.stringify(review)))
+  // Every writing turn, resumed or not, can look at the original review again.
+  assert.ok(viewer?.includes('CONTENT_RSI_V4_REVIEW_URL=' + JSON.stringify(review)), '制作回合应能观看测评')
+  // Stands in for the viewer: round one received frames of the review.
+  const record = viewer!.match(/CONTENT_RSI_V4_REVIEW_RECORD=("[^"]*")/)?.[1]
+  assert.ok(record, '观看工具缺少记录位置')
+  if (firstRound) appendFileSync(JSON.parse(record), JSON.stringify({tool: 'review_watch', frames: 12, from: 0, to: 60, duration: 75}) + '\n')
   // The integration prompt mentions firstAction as well. Only a repair quotes the failed check.
   const phase = firstRound ? 'create' : /未发现玩法调用 firstAction/.test(prompt) ? 'repair' : 'integrate'
   const earlier = (existsSync(turns) ? readFileSync(turns, 'utf8').split('\n') : []).filter(l => l.split(' ')[0] === phase)

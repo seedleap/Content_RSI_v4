@@ -32,7 +32,7 @@ const secrets={
 
 type Call={args:string[],cwd:string,prompt:string,env:Record<string,string>,tree:string[],parent:string[],
   prior:Record<string,boolean>,files:Record<string,string>}
-type Step={thread?:string,write?:Record<string,string>,read?:string[],message?:string}
+type Step={thread?:string,write?:Record<string,string>,read?:string[],message?:string,blind?:boolean}
 
 function fixture(t:TestContext) {
   const root=realpathSync(mkdtempSync(join(tmpdir(),'Content_RSI_v4-phases-')))
@@ -58,6 +58,9 @@ fs.appendFileSync(log,JSON.stringify({args,cwd,prompt,env:process.env,tree:tree.
   parent:fs.readdirSync(path.dirname(cwd)).sort(),prior,files})+'\\n')
 const at=args.indexOf('resume')
 console.log(JSON.stringify({type:'thread.started',thread_id:at<0?step.thread:args[at+1]}))
+// Stands in for the viewer: frames of the review went back to this turn.
+const viewer=(args.find(a=>a.startsWith('mcp_servers.content_rsi_review.env='))||'').match(/CONTENT_RSI_V4_REVIEW_RECORD=("[^"]*")/)
+if(viewer&&!step.blind)fs.appendFileSync(JSON.parse(viewer[1]),JSON.stringify({tool:'review_watch',frames:2,from:0,to:20,duration:60})+'\\n')
 for(const [file,body] of Object.entries(step.write||{})){
   fs.mkdirSync(path.dirname(file),{recursive:true})
   fs.writeFileSync(file,body)
@@ -138,11 +141,16 @@ test('round one sees only the review, round two only the prototype and foundatio
   assert.equal(first.prompt.split(review).length,2)
   for(const text of [first.prompt,instructions(first)])assert.doesNotMatch(text,foundation)
   assert.ok(!first.prompt.includes(template('integrate').trim().slice(0,24)))
-  assert.match(instructions(first),/查看给定测评/)
+  assert.match(instructions(first),/观看测评原视频.*看不到视频画面时停止/)
+  const record=join(dir,'runs',g.run.runId,'review.jsonl')
+  const viewer=(call:Call)=>option(call,'mcp_servers.content_rsi_review.env')
+  assert.ok(viewer(first).includes('CONTENT_RSI_V4_REVIEW_URL='+JSON.stringify(review)))
+  assert.ok(viewer(first).includes('CONTENT_RSI_V4_REVIEW_RECORD='+JSON.stringify(record)))
 
   // Round two: the same session continues on a copy of the sealed prototype
-  // with the foundation installed. The review is not handed over again, the
-  // draft is gone and the ledger is not part of the workspace.
+  // with the foundation installed. The prompt does not repeat the review link,
+  // but the viewer can show it again. The draft is gone and the ledger is not
+  // part of the workspace.
   assert.deepEqual(second.args.slice(-3),['resume',A,'-'])
   assert.notEqual(second.cwd,first.cwd)
   assert.deepEqual(second.prior,{[first.cwd]:false})
@@ -152,7 +160,14 @@ test('round one sees only the review, round two only the prototype and foundatio
   assert.equal(second.prompt,template('integrate').trim())
   assert.doesNotMatch(second.prompt,/https?:\/\/example\.org\b/i)
   assert.match(instructions(second),/loopit\//)
-  assert.doesNotMatch(instructions(second),/查看给定测评/)
+  assert.match(instructions(second),/回看测评原视频/)
+  assert.doesNotMatch(instructions(second),/看不到视频画面时停止/)
+  for(const call of [second,repair]){
+    assert.ok(viewer(call).includes('CONTENT_RSI_V4_REVIEW_URL='+JSON.stringify(review)))
+    assert.ok(viewer(call).includes('CONTENT_RSI_V4_REVIEW_RECORD='+JSON.stringify(record)))
+    assert.notEqual(viewer(call),viewer(first),'每个回合用新的观看窗口')
+  }
+  assert.equal(readFileSync(record,'utf8').trim().split('\n').length,3)
 
   // The repair stays in round two: same session, same copy, the check result only.
   assert.deepEqual(repair.args.slice(-3),['resume',A,'-'])
@@ -247,6 +262,20 @@ test('a round one that leaves no source file is not sealed or integrated',posix,
   await assert.rejects(runTurns(dir,g,signal,()=>{},invoke,async()=>verified),/没有可封存的源文件/)
   assert.equal(f.calls().length,1)
   assert.equal(readGame(dir).status,'blocked')
+  assert.ok(!existsSync(join(dir,'prototype')))
+  assert.ok(!existsSync(join(dir,'work')))
+})
+
+test('a first round that never received review frames stops before the seal, whatever it reports',posix,async t=>{
+  const f=fixture(t)
+  const g=create(f.games,review,actor,{id:'game_1217_0001'})
+  const dir=gamePath(f.games,g.gameId)
+  f.queue([{thread:A,write:{'index.html':html('甲')},blind:true,message:'原型已完成'}])
+  await assert.rejects(runTurns(dir,g,signal,()=>{},invoke,async()=>verified),
+    /测评无法观看：首轮没有拿到测评视频画面，会话没有调用观看工具/)
+  assert.equal(f.calls().length,1)
+  assert.equal(readGame(dir).status,'blocked')
+  assert.equal(readFileSync(join(dir,'runs',g.run.runId,'review.jsonl'),'utf8'),'')
   assert.ok(!existsSync(join(dir,'prototype')))
   assert.ok(!existsSync(join(dir,'work')))
 })

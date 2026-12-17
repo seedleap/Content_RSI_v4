@@ -3,7 +3,7 @@
 // Interruptions are real: Ctrl+C reaches the CLI and a crash kills it outright.
 // Every call goes through the real Codex argument builder, so resume must keep
 // the two-round disclosure: an interrupted round one returns to its own session
-// with the round-one note, round two never gets the review again.
+// with the round-one note. Later turns get the viewer back, never the round-one note.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -53,6 +53,9 @@ const files=Object.fromEntries((step.read||[]).map(f=>[f,fs.existsSync(f)?fs.rea
 fs.appendFileSync(log,JSON.stringify({args,cwd,prompt,env:process.env,tree:tree.sort(),files})+'\\n')
 const at=args.indexOf('resume'), thread=at<0?${JSON.stringify(A)}:args[at+1]
 console.log(JSON.stringify({type:'thread.started',thread_id:thread}))
+// Stands in for the viewer: frames of the review went back to this turn.
+const viewer=(args.find(a=>a.startsWith('mcp_servers.content_rsi_review.env='))||'').match(/CONTENT_RSI_V4_REVIEW_RECORD=("[^"]*")/)
+if(viewer)fs.appendFileSync(JSON.parse(viewer[1]),JSON.stringify({tool:'review_frame',frames:1,from:3,to:3,duration:40})+'\\n')
 for(const [file,body] of Object.entries(step.write||{})){
   fs.mkdirSync(path.dirname(file),{recursive:true})
   fs.writeFileSync(file,body)
@@ -81,7 +84,8 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
   function run(...args:string[]) {
     const result=spawnSync(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),...args],{
       cwd:home,encoding:'utf8',timeout:30000,
-      env:{HOME:home,PATH:bin,TMPDIR:temp,CODEX_HOME:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room},
+      env:{HOME:home,PATH:bin,TMPDIR:temp,CODEX_HOME:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
+        CONTENT_RSI_V4_CHROME:'ws://127.0.0.1:9/devtools/browser/fixture'},
     })
     assert.ifError(result.error)
     return result
@@ -201,9 +205,12 @@ test('resume continues an interrupted integration in its work copy and keeps the
     assert.equal(call.cwd,join(dir,'work'))
     assert.doesNotMatch(call.prompt,/https?:\/\/example\.org\b/i)
     assert.match(developer(call),/loopit\//)
-    assert.doesNotMatch(developer(call),/查看给定测评/)
-    assert.ok(!call.args.some(arg=>arg.startsWith('mcp_servers.content_rsi_review.')))
-    assert.doesNotMatch(call.args.join('\n'),/https?:\/\/example\.org\b/i)
+    assert.match(developer(call),/回看测评原视频/)
+    assert.doesNotMatch(developer(call),/看不到视频画面时停止/)
+    // The prompt never repeats the link. Only the viewer, bound to this game's review, carries it.
+    const viewer=call.args.find(arg=>arg.startsWith('mcp_servers.content_rsi_review.env='))
+    assert.ok(viewer?.includes('CONTENT_RSI_V4_REVIEW_URL='+JSON.stringify(review)))
+    assert.ok(viewer?.includes('CONTENT_RSI_V4_REVIEW_RECORD='+JSON.stringify(join(dir,'runs',g.run.runId,'review.jsonl'))))
   }
   assert.ok(again.prompt.endsWith('\n\n'+readFileSync(join(repo,'method/prompts/integrate.md'),'utf8').trim()))
   // Only the interrupted turn carries the continuation note. The repair is a first dispatch.

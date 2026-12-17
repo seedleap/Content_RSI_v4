@@ -18,6 +18,8 @@ const env={
   CONTENT_RSI_V4_GAMES_DIR:games, CONTENT_RSI_V4_LOOPIT_BIN:join(root,'loopit'),
   CONTENT_RSI_V4_STAGING_HOME:testHome, CONTENT_RSI_V4_PROD_HOME:officialHome, CONTENT_RSI_V4_REVIEW_WAIT_MS:'0',
   CONTENT_RSI_V4_ROOM_CHECK:join(root,'check-room.cjs'),
+  // Never dialled: the mock sessions stand in for the viewer and only check its binding.
+  CONTENT_RSI_V4_CHROME:'ws://127.0.0.1:9/devtools/browser/fixture',
 }
 function installMocks(){
   for(const dir of [testHome,officialHome,env.HOME,env.TMPDIR])mkdirSync(dir)
@@ -157,6 +159,9 @@ try{
   assert.deepEqual(readdirSync(games),[gameId])
   const history=readFileSync(turns,'utf8')
   assert.deepEqual(history.trim().split('\n'),['create kill','create','integrate drop','integrate','repair sigint','repair'])
+  // Frames seen before the crash count toward round one's viewing record.
+  const events=readFileSync(join(home,'runs',ledger(gameId).run.runId,'events.jsonl'),'utf8')
+  assert.match(events,/首轮看到测评画面 24 张，连续播放 1:00 \/ 全长 1:15/)
   assert.equal(readFileSync(join(root,'interrupts'),'utf8'),'')
   // A delivered local game has nothing left to resume: no new turn, no release.
   assert.equal(cli(0,'resume',gameId).publication,'local-only')
