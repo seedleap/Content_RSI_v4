@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { createInterface } from 'node:readline'
 
 const windows = process.platform === 'win32'
@@ -28,20 +28,30 @@ export function stopGroup(pid?:number, sig: NodeJS.Signals='SIGTERM') {
     try { process.kill(-pid, sig) } catch { /* already exited */ }
   }
 }
+// Only the package managers' .cmd shims need a shell on Windows.
+const packageArgs = ['install','ci','build','--prefer-offline','--offline','--frozen-lockfile',
+  '--ignore-scripts','--no-audit','--no-fund']
 export function run(cmd:string,args:string[],cwd:string,signal:AbortSignal,onLine:Report,
   options:{env?:Record<string,string>,input?:string,error?:Report,timeout?:number,onIpc?:(child:ChildProcess)=>void}={}) {
   signal.throwIfAborted()
   return new Promise<void>((ok,fail)=>{
-    // Windows package managers use .cmd shims. Only pass the fixed installation
-    // and build options through the command interpreter, never a game path.
-    const shim = windows && (cmd === 'pnpm' || cmd === 'npm')
-    if (shim && !args.every(arg => /^[a-z0-9_=-]+$/i.test(arg))) throw new Error('无效的包管理器参数')
-    const env = options.env ?? cleanEnv()
-    const child = spawn(shim ? 'cmd.exe' : cmd, shim ? ['/d', '/c', cmd, ...args] : args, {
-      cwd, detached:!windows, windowsHide:true,
-      env:shim ? { ...env, npm_config_shell_emulator:'true' } : env,
+    const config:SpawnOptions = {
+      cwd, detached:!windows, windowsHide:true, shell:false, env:options.env ?? cleanEnv(),
       stdio:options.onIpc?['pipe','pipe','pipe','ipc']:['pipe','pipe','pipe'],
-    })
+    }
+    let child:ChildProcess
+    if (windows && (cmd === 'pnpm' || cmd === 'npm')) {
+      const flags = args.map(arg => {
+        const flag = packageArgs.find(value => value===arg)
+        if (!flag) throw new Error('无效的包管理器参数')
+        return flag
+      })
+      config.env = {...config.env,npm_config_shell_emulator:'true'}
+      child = spawn('cmd.exe', ['/d','/c',cmd,...flags], config)
+    } else {
+      // Script and workspace paths are passed as literal arguments, including on Windows.
+      child = spawn(cmd, args, config)
+    }
     options.onIpc?.(child)
     let issue:Error|undefined, killTimer:NodeJS.Timeout|undefined,tail=''
     function terminate(e:Error) {

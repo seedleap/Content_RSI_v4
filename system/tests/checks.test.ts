@@ -132,7 +132,7 @@ function roomTool(t:TestContext) {
     process.env = env
     rmSync(dir, { recursive:true, force:true })
   })
-  const work = join(dir, 'game')
+  const work = join(dir, 'game & demo')
   mkdirSync(work)
   const use = (name:string, body:string) => {
     const script = join(dir, name + '.mjs')
@@ -147,7 +147,7 @@ test('the official room check must state a pass and reports only rule names and 
   const { work, use } = roomTool(t)
   const signal = new AbortController().signal
   const log:string[] = []
-  use('pass', `import assert from 'node:assert/strict'
+  use('room check (official) & pass', `import assert from 'node:assert/strict'
 import { realpathSync } from 'node:fs'
 const args = process.argv.slice(2)
 assert.equal(args[0], '--workspace')
