@@ -155,7 +155,7 @@ test('已发布的标准实验可同包接续或明确停止，原属不清时�
   writeJSON(join(prev,'accepted.json'),{project:old.project,publication:'published',cardHash:sha(readFileSync(a.card!))})
   await assert.rejects(run('--plain'),/--retire/)
   await assert.rejects(run('--restore'),/--retire/)
-  const retiring=await run('--plain','--retire',first.id)
+  const retiring=await run('--plain','--retire','retired, '+first.id+' ')
   assert.equal(retiring.phase,'editing')
   await run('--cancel')
   writeJSON(f,{...first,maxUnits:1800})

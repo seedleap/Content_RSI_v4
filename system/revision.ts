@@ -170,7 +170,7 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
       const proof=readJSON<{project:string,cardHash:string}>(join(prior,'accepted.json'))
       check(proof.project===prod.projectId && proof.cardHash===sha(readFileSync(file)),'原实验卡与回执不符')
       const active=experiments(readJSON<Card>(file)).filter(x=>Date.parse(x.endsAt)>Date.now()).map(x=>x.id)
-      r.retired=retire?.split(',')??[]
+      r.retired=retire?.split(',').map(id=>id.trim()).filter(Boolean)??[]
       check(active.every(id=>r!.retired!.includes(id)),'在服实验需用新卡保留，或明确停止 --retire '+active.join(','))
     }
     const work=join(folder(dir,r.id),'work')
