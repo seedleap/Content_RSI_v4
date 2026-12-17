@@ -4,6 +4,7 @@ import { defaultActor, runTurns } from './workshop/codex.ts'
 import { gamePath, newGameId, recoverLock, repo, withLock } from './workshop/files.ts'
 import { create } from './workshop/game.ts'
 import { readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
+import { canResume, resumeTurns } from './workshop/resume.ts'
 import { safeLine } from './workshop/runtime.ts'
 import { autoRelease } from './release/automatic.ts'
 import { latest, type Receipt } from './release/index.ts'
@@ -16,6 +17,7 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   make <公开测评链接> [--local-only] [--id game_MMDD_NNNN]
        每次新建一款游戏，验收后默认公开发布到测试号和正式号。
        --local-only 仅做本地成品。--id 指定未使用的新编号。
+  resume <编号>   制作中断后按原会话、原工作区和已完成阶段续作，沿用原发布模式
   status <编号>   查本机制作记录与两端最近回执
   play <编号>     启动本地试玩，按 Ctrl+C 停止
   publish <编号>  公开发布已验收成品或核对上次未决任务。首发前按实机画面让 AI 绘制封面并固定
@@ -30,7 +32,7 @@ const message = (e:unknown) => e instanceof SyntaxError ? '本机记录解析失
   safeLine(e instanceof Error ? e.message : String(e)).replace(/[\r\n]+/g,' ')
 const controller = new AbortController()
 const { signal } = controller
-for (const event of ['SIGINT','SIGTERM'] as const)
+for (const event of ['SIGINT','SIGTERM','SIGHUP'] as const)
   process.once(event, () => { process.exitCode = 130; controller.abort() })
 
 function receipt(r?:Receipt) {
@@ -46,7 +48,8 @@ function receipt(r?:Receipt) {
 function summary(dir:string, g:Game) {
   const {gameId,status,current,problem,threadId} = g
   const play = current ? 'npm run -s v4 -- play '+gameId : undefined
-  const info = {gameId,status,current,threadId,repairs:g.run.repairs,problem,play}
+  const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,
+    problem,play,resume:hint(dir,g)}
   try {
     const staging = latest(dir,'staging'), prod = latest(dir,'prod')
     const both = [staging,prod]
@@ -69,15 +72,25 @@ function summary(dir:string, g:Game) {
   }
 }
 
-function print(row:{gameId:string,status?:string,url?:string,problem?:string,play?:string,publication?:string,
-  releases?:ReturnType<typeof summary>['releases'],repairs?:number,cover?:{file:string}}) {
+// Only an unfinished production that resume would accept gets the hint.
+function hint(dir:string, g:Game) {
+  return !g.current && canResume(dir,g) ? 'npm run -s v4 -- resume '+g.gameId : undefined
+}
+function failure(dir:string, g:Game, e:unknown) {
+  if (!signal.aborted) process.exitCode = 1
+  const status = g.status==='blocked' || g.status==='interrupted' ? g.status : 'failed'
+  return {gameId:g.gameId,status,repairs:g.run.repairs,localOnly:g.localOnly!==false,problem:message(e),resume:hint(dir,g)}
+}
+
+function print(row:{gameId:string,status?:string,url?:string,problem?:string,play?:string,resume?:string,
+  publication?:string,releases?:ReturnType<typeof summary>['releases'],repairs?:number,cover?:{file:string}}) {
   if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
   const {staging,prod} = row.releases ?? {}
   const result = row.url || (row.publication==='live' ? '双号已上线' :
     row.publication==='local-only' ? '本地已验收' : row.publication==='incomplete' ? '发布未完成' : row.status)
   console.log([row.gameId,result,
     staging && '测试号 '+staging.status,prod && '正式号 '+prod.status,prod?.url ?? staging?.url,
-    row.problem,row.play,row.cover && '封面 '+row.cover.file].filter(Boolean).join('  '))
+    row.problem,row.play,row.resume,row.cover && '封面 '+row.cover.file].filter(Boolean).join('  '))
 }
 
 async function publish(dir:string, g:Game) {
@@ -92,6 +105,9 @@ async function publish(dir:string, g:Game) {
   }
 }
 
+// Records without a saved mode predate it and are never published automatically.
+const finish = (dir:string, g:Game) => g.localOnly===false ? publish(dir,g) : summary(dir,g)
+
 async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
     'local-only':{type:'boolean'}, id:{type:'string'},
@@ -100,20 +116,30 @@ async function make(value:string, args:string[]) {
   const id = values.id
   if (id!==undefined && !newGameId.test(id))
     throw new Error('--id 格式为 game_MMDD_0001 至 game_MMDD_9999')
-  const g = create(root,value,defaultActor,{id})
-  const {gameId} = g
-  const dir = gamePath(root,gameId)
-  log(gameId)
+  const g = create(root,value,defaultActor,{id,localOnly:values['local-only']===true})
+  const dir = gamePath(root,g.gameId)
+  log(g.gameId)
   try {
-    const result = await withLock(dir,async () => {
-      const ready = await runTurns(dir,g,signal,log)
-      return values['local-only'] ? summary(dir,ready) : publish(dir,ready)
-    })
-    print(result)
+    print(await withLock(dir,async () => finish(dir,await runTurns(dir,g,signal,log))))
   } catch (e) {
-    if (!signal.aborted) process.exitCode = 1
-    print({gameId,status:g.status==='blocked'?'blocked':'failed',repairs:g.run.repairs,problem:message(e)})
+    print(failure(dir,g,e))
   }
+}
+
+// Continue from the last durable stage under the original writer lock. A finished
+// build goes straight to the recorded mode, so receipts decide what is left to publish.
+async function resume(dir:string) {
+  recoverLock(dir)
+  await withLock(dir,async () => {
+    recoverSwitch(dir)
+    const g = readGame(dir)
+    log('续作 '+g.gameId)
+    try {
+      print(await finish(dir,g.current ? g : await resumeTurns(dir,g,signal,log)))
+    } catch (e) {
+      print(failure(dir,g,e))
+    }
+  })
 }
 
 // Replacing a pinned cover is always an explicit request and never publishes by itself.
@@ -158,8 +184,9 @@ async function main([command,value,...args]:string[]) {
   if (command==='make') return make(value,args)
   if (command==='cover') return cover(gamePath(root,value),args)
   if (command==='recommend') return recommendation(value,args)
-  if (args.length || !['status','play','publish'].includes(command)) throw new Error(help)
+  if (args.length || !['status','play','publish','resume'].includes(command)) throw new Error(help)
   const dir = gamePath(root,value)
+  if (command==='resume') return resume(dir)
   if (command==='status') return print(summary(dir,readGame(dir)))
   if (command==='play') {
     const {preview} = await import('./workshop/preview.ts')
