@@ -125,9 +125,10 @@ export class ReviewWindow {
     return r.result.value as T
   }
 
-  private assertOnReview() {
+  private assertOnReview(strayed = this.strayed) {
     if (this.gone) throw new Error('测评窗口已关闭')
     if (this.returns > 3) throw new Error('测评页面多次跳转到其他内容，已停止观看')
+    if (this.strayed !== strayed) throw new Error('测评页面曾跳转到其他内容，已返回原测评，请重新观看此段')
   }
 
   // Wait for the review's own video. A hidden window (minimized or on another
@@ -154,6 +155,24 @@ export class ReviewWindow {
     const shot = await this.chrome.send('Page.captureScreenshot', {format: 'jpeg', quality: Math.round(quality * 100),
       captureBeyondViewport: true, clip: {x: r.x, y: r.y, width: r.width, height: r.height, scale}}, this.session)
     return {time: r.time, data: shot.data, width: Math.round(r.width * scale), height: Math.round(r.height * scale)}
+  }
+
+  async stills(opts:{at?:number, count:number, interval:number, width:number}) {
+    let status = await this.ready()
+    if (!status.paused) status = await this.page<PageStatus>('stop')
+    const from = opts.at ?? status.time
+    const strayed = this.strayed
+    const frames:Frame[] = []
+    for (let i = 0; i < opts.count; i++) {
+      // Seek from the original start so rounding in the player never accumulates.
+      const target = from + i * opts.interval
+      if (i > 0 && target >= status.duration) break
+      if (opts.at !== undefined || i > 0) status = await this.page<PageStatus>('seek', target)
+      this.assertOnReview(strayed)
+      frames.push(await this.frame(opts.width, 0.8))
+      this.assertOnReview(strayed)
+    }
+    return {status, frames}
   }
 
   async cues(from:number, to:number) {
@@ -191,8 +210,7 @@ export class ReviewWindow {
     try {
       status = await this.page<PageStatus>('start', opts.rate)
       for (;;) {
-        this.assertOnReview()
-        if (this.strayed !== strayed) throw new Error('测评页面曾跳转到其他内容，已返回原测评，请重新观看此段')
+        this.assertOnReview(strayed)
         while (marks.length && status.time >= marks[0] - 0.05) {
           marks.shift()
           frames.push(await this.frame(opts.width))

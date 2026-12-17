@@ -7,13 +7,17 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 export const watchFrames = {minimum: 0, default: 12, maximum: 16} as const
+export const watchRate = {minimum: 0.25, default: 1, maximum: 2} as const
+export const frameCount = {minimum: 1, default: 1, maximum: 16} as const
+export const frameInterval = {minimum: 0.001, default: 0.1} as const
 
-// All sessions of this user share one broker socket in a private directory.
+// A lingering v1 broker only returns one frame and clamps playback to 0.5x.
+// Leave its active sessions alone while new sessions share the v2 broker.
 export function reviewSocket() {
-  if (process.platform === 'win32') return '\\\\.\\pipe\\content-rsi-v4-review-' + userInfo().username
+  if (process.platform === 'win32') return '\\\\.\\pipe\\content-rsi-v4-review-v2-' + userInfo().username
   let base = tmpdir()
   try { base = realpathSync(base) } catch { /* use as is */ }
-  const path = join(base, 'Content_RSI_v4-review', 'broker.sock')
+  const path = join(base, 'Content_RSI_v4-review-v2', 'broker.sock')
   if (path.length <= 100) return path
   // Unix socket paths are short. Fall back to a per-user private directory in /tmp.
   const tag = createHash('sha256').update(path).digest('hex').slice(0, 10)

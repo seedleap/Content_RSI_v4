@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, readFileSync, rmSync, statSync, writeFileSy
 import { createServer, type Socket } from 'node:net'
 import { dirname, join } from 'node:path'
 import { Chrome, chromeEndpoint } from './cdp.ts'
-import { prepareDir, watchFrames } from './client.ts'
+import { frameCount, frameInterval, prepareDir, watchFrames, watchRate } from './client.ts'
 import { checkReviewUrl, ReviewWindow } from './viewer.ts'
 
 const ms = (name:string, fallback:number) => {
@@ -166,17 +166,23 @@ export class Broker {
         start: optional(req.start) ?? (fresh ? s.position ?? 0 : undefined),
         seconds: clamp(req.seconds, 1, 180, 60),
         frames: Math.round(clamp(req.frames, watchFrames.minimum, watchFrames.maximum, watchFrames.default)),
-        rate: clamp(req.rate, 0.5, 2, 1), width: Math.round(clamp(req.width, 240, 1280, 640)),
+        rate: clamp(req.rate, watchRate.minimum, watchRate.maximum, watchRate.default),
+        width: Math.round(clamp(req.width, 240, 1280, 640)),
       })
       s.position = result.to
       return result
     })
     if (req.op === 'frame') return this.run(s, async () => {
+      const {count = frameCount.default, interval = frameInterval.default} = req
+      if (typeof count !== 'number' || !Number.isInteger(count) || count < frameCount.minimum || count > frameCount.maximum)
+        throw new Error('count 必须是 1 到 ' + frameCount.maximum + ' 之间的整数')
+      if (typeof interval !== 'number' || !Number.isFinite(interval) || interval < frameInterval.minimum)
+        throw new Error('interval 必须至少为 ' + frameInterval.minimum + ' 秒')
       const {view, fresh} = await this.view(s)
-      let status = await view.ready()
       const at = optional(req.at) ?? (fresh ? s.position : undefined)
-      if (at !== undefined) status = await view.page('seek', at)
-      return {status, frame: await view.frame(Math.round(clamp(req.width, 240, 1600, 1280)), 0.8)}
+      const result = await view.stills({at, count, interval, width: Math.round(clamp(req.width, 240, 1600, 1280))})
+      s.position = result.status.time
+      return result
     })
     if (req.op === 'close') return this.run(s, async () => ({closed: await this.closeView(s, 'closed by session')}))
     throw new Error('未知操作')

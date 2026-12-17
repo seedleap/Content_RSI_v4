@@ -29,10 +29,11 @@ function reviewServer(review:Review){
   for(const key of ['CONTENT_RSI_V4_CHROME','CONTENT_RSI_V4_CHROME_WAIT_MS','CONTENT_RSI_V4_CHROME_LINGER_MS','CONTENT_RSI_V4_REVIEW_IDLE_MS'])
     if(process.env[key])env[key]=process.env[key]!
   const key=(name:string)=>'mcp_servers.'+viewer+'.'+name
+  // A 180 s segment at 0.25x can use the full 1,380 s broker budget including Chrome startup.
   return ['-c',key('command')+'='+JSON.stringify(process.execPath),
     '-c',key('args')+'='+JSON.stringify(['--experimental-strip-types','--no-warnings',join(import.meta.dirname,'../review/mcp.ts')]),
     '-c',key('env')+'={'+Object.entries(env).map(([k,v])=>k+'='+JSON.stringify(v)).join(',')+'}',
-    '-c',key('startup_timeout_sec')+'=30','-c',key('tool_timeout_sec')+'=900']
+    '-c',key('startup_timeout_sec')+'=30','-c',key('tool_timeout_sec')+'=1440']
 }
 
 // Round one opens a new session. Only resume may hand an interrupted round one

@@ -135,6 +135,8 @@ async function inspect(targetId:string) {
       {expression, returnByValue: true, ...(contextId ? {contextId} : {})}, sessionId)).result.value
     return {
       nativeMuted: await read('document.querySelector("video").muted', executionContextId),
+      playbackRate: await read('document.querySelector("video").playbackRate', executionContextId),
+      paused: await read('document.querySelector("video").paused', executionContextId),
       pageMuted: await read('document.querySelector("video").muted'),
       volumeEvents: await read('volumeEvents'),
       heard: await read('window.heard'),
@@ -158,7 +160,7 @@ test('parallel sessions watch the review in separate silent windows without dist
   for (const o of opened) {
     assert.ok(!o.error, o.text)
     assert.match(o.text, /标题：测试测评/)
-    assert.match(o.text, /时长：0:12/)
+    assert.match(o.text, /时长：00:12\.000/)
     assert.ok(o.images.length === 1 && jpeg(o.images[0]))
   }
   const open = await windows()
@@ -178,10 +180,10 @@ test('parallel sessions watch the review in separate silent windows without dist
   await inUser('speak()')
   const [first, second] = await watching
   assert.ok(!first.error && !second.error, first.text + second.text)
-  assert.match(first.text, /已看 0:00–0:0[23] \/ 0:12/)
-  assert.match(second.text, /已看 0:06–0:09 \/ 0:12/)
-  assert.match(first.text, /\[0:00\] 第一句/)
-  assert.match(second.text, /\[0:06\] 第二句/)
+  assert.match(first.text, /已看 00:00\.000–00:0[23]\.\d{3} \/ 00:12\.000/)
+  assert.match(second.text, /已看 00:06\.500–00:09\.\d{3} \/ 00:12\.000/)
+  assert.match(first.text, /\[00:00\.000\] 第一句/)
+  assert.match(second.text, /\[00:06\.000\] 第二句/)
   assert.doesNotMatch(first.text, /第二句/)
   assert.equal(first.images.length, 3)
   assert.equal(second.images.length, 2)
@@ -204,7 +206,8 @@ test('parallel sessions watch the review in separate silent windows without dist
 
   const frame = await a.tool('review_frame', {at: 5})
   assert.ok(!frame.error, frame.text)
-  assert.match(frame.text, /当前 0:05 \/ 0:12/)
+  assert.match(frame.text, /当前 00:05\.000 \/ 00:12\.000/)
+  assert.equal(frame.images.length, 1)
   assert.ok(jpeg(frame.images[0]))
 
   // Playing past the end does not let the page move on to another work.
@@ -217,7 +220,7 @@ test('parallel sessions watch the review in separate silent windows without dist
   assert.match((await a.tool('review_close')).text, /已关闭/)
   assert.equal((await windows()).length, 1)
   const reopened = await a.tool('review_frame')
-  assert.match(reopened.text, /当前 0:05/, '重新打开时回到上次位置')
+  assert.match(reopened.text, /当前 00:05\.000/, '重新打开时回到上次位置')
   assert.equal((await windows()).length, 2)
   b.child.stdin!.end()
   for (let i = 0; i < 50 && (await windows()).length > 1; i++) await sleep(100)
@@ -245,6 +248,48 @@ test('review_watch samples 12 frames by default and accepts up to 16', {skip}, a
     assert.equal(segment.images.length, count, segment.text)
     assert.ok(segment.images.every(jpeg))
   }
+})
+
+test('review_watch plays at quarter speed and labels each image in milliseconds', {skip}, async t => {
+  const v = viewer()
+  t.after(() => { v.child.stdin!.end() })
+  const {tools} = (await v.rpc('tools/list')).result
+  const props = tools.find((tool:any) => tool.name === 'review_watch').inputSchema.properties
+  assert.equal(props.rate.minimum, 0.25)
+  const segment = await v.tool('review_watch', {start: 1.125, seconds: 1, frames: 4, rate: 0.25})
+  assert.ok(!segment.error, segment.text)
+  assert.match(segment.text, /已看 00:01\.125–/)
+  assert.equal(segment.images.length, 4)
+  assert.equal(segment.text.match(/画面 00:\d\d\.\d{3}/g)?.length, 4)
+  const state = await inspect((await windows())[0].targetId)
+  assert.equal(state.playbackRate, 0.25)
+  assert.equal(state.paused, true)
+})
+
+test('review_frame captures a paused sequence on the video timeline and stops at the end', {skip}, async t => {
+  const v = viewer()
+  t.after(() => { v.child.stdin!.end() })
+  const {tools} = (await v.rpc('tools/list')).result
+  const props = tools.find((tool:any) => tool.name === 'review_frame').inputSchema.properties
+  assert.equal(props.count.default, 1)
+  assert.equal(props.interval.default, 0.1)
+  const times = (s:string) => [...s.matchAll(/画面 (\d+:\d\d\.\d{3})/g)].map(m => m[1])
+  const burst = await v.tool('review_frame', {at: 1.125, count: 8, interval: 0.1})
+  assert.ok(!burst.error, burst.text)
+  assert.deepEqual(times(burst.text), Array.from({length: 8}, (_, i) => '00:01.' + (125 + i * 100)))
+  assert.equal(burst.images.length, 8)
+  assert.ok(burst.images.every(jpeg))
+  assert.equal(new Set(burst.images).size, 8, '测试视频为每秒十帧，间隔 100 毫秒应取得不同画面')
+  assert.equal((await inspect((await windows())[0].targetId)).paused, true)
+  const next = await v.tool('review_frame', {count: 2, interval: 0.025})
+  assert.deepEqual(times(next.text), ['00:01.825', '00:01.850'])
+  const tail = await v.tool('review_frame', {at: 11.875, count: 8})
+  assert.deepEqual(times(tail.text), ['00:11.875', '00:11.975'])
+  assert.equal(tail.images.length, 2)
+  assert.match(tail.text, /片尾/)
+  assert.deepEqual(times((await v.tool('review_frame')).text), ['00:11.975'])
+  for (const args of [{count: 0}, {count: 1.5}, {count: props.count.maximum + 1}, {interval: 0}])
+    assert.ok((await v.tool('review_frame', args)).error)
 })
 
 test('zero linger still accepts the first client and reports an unreachable Chrome', {skip}, async () => {
