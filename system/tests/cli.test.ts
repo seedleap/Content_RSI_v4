@@ -163,7 +163,7 @@ else {
   assert.deepEqual(second.args.slice(-3),['resume',thread,'-'])
   assert.equal(second.cwd,first.cwd)
   assert.ok(second.prompt!==first.prompt && second.prompt.endsWith('\n\n'+first.prompt))
-  assert.ok(second.prompt.includes(url))
+  assert.equal(first.prompt,readFileSync(join(repo,'method/prompts/create.md'),'utf8').replace('{{review_url}}',url))
   // The fixture leaves no prototype, so the seal reaches a verdict and stops here.
   assert.equal(resumed.status,'blocked')
   assert.match(resumed.problem,/index\.html/)

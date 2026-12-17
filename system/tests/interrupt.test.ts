@@ -190,7 +190,7 @@ test('resume continues an interrupted integration in its work copy and keeps the
   for(const call of [again,repair]){
     assert.deepEqual(call.args.slice(-3),['resume',A,'-'])
     assert.equal(call.cwd,join(dir,'work'))
-    assert.ok(!call.prompt.includes(review))
+    assert.doesNotMatch(call.prompt,/https?:\/\/example\.org\b/i)
     assert.match(developer(call),/loopit\//)
     assert.doesNotMatch(developer(call),/查看给定测评/)
   }

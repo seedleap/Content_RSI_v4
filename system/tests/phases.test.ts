@@ -142,7 +142,7 @@ test('round one sees only the review, round two only the prototype and foundatio
   assert.ok(second.tree.includes('loopit/INTEGRATION.md'))
   assert.ok(!second.tree.some(file=>ledger.includes(file.split('/')[0])),'接入工作区含制作记录')
   assert.equal(second.prompt,template('integrate').trim())
-  assert.ok(!second.prompt.includes(review))
+  assert.doesNotMatch(second.prompt,/https?:\/\/example\.org\b/i)
   assert.match(instructions(second),/loopit\//)
   assert.doesNotMatch(instructions(second),/查看给定测评/)
 
@@ -151,7 +151,7 @@ test('round one sees only the review, round two only the prototype and foundatio
   assert.equal(repair.cwd,second.cwd)
   assert.equal(repair.files['loopit/NOTES.md'],'integrated')
   assert.match(repair.prompt,/needs fix: 缺少游戏专属的双端同步测试/)
-  assert.ok(!repair.prompt.includes(review))
+  assert.doesNotMatch(repair.prompt,/https?:\/\/example\.org\b/i)
   assert.equal(instructions(repair),instructions(second))
 
   assert.equal(ready.status,'ready')
