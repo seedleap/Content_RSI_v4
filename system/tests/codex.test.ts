@@ -58,7 +58,8 @@ process.exitCode = mock.code
     assert.equal(recorded.cwd, cwd)
     assert.equal(recorded.prompt, request.prompt)
     const args:string[] = recorded.args
-    assert.equal(args[args.indexOf('-C') + 1], cwd)
+    assert.equal(args[args.indexOf('-C') + 1], '.')
+    assert.ok(!args.includes(cwd))
     assert.equal(args[args.indexOf('-m') + 1], request.actor.model)
     assert.ok(args.includes('model_reasoning_effort="high"'))
     assert.ok(args.includes('--json'))

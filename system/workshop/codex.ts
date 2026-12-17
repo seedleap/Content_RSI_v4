@@ -64,7 +64,10 @@ export async function invoke(req:Request){
   const review=req.review && (req.phase??(req.thread?'integrate':'create'))==='create'
     ? {url:req.review,session:randomUUID(),socket:reviewSocket()} : undefined
   try{
-    await run('codex',codexArgs(req.cwd,req.actor,req.thread,req.phase,req.images,req.resumed,review),req.cwd,req.signal,line=>{
+    // spawn sets the exact working directory. Resolve -C there instead of
+    // passing the environment-derived workspace path through argv as well.
+    const args=codexArgs('.',req.actor,req.thread,req.phase,req.images,req.resumed,review)
+    await run('codex',args,req.cwd,req.signal,line=>{
       let evt
       try{evt=JSON.parse(line)}catch{return}
       if(evt.type==='thread.started'){

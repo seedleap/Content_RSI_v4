@@ -196,7 +196,8 @@ test('resume continues an interrupted integration in its work copy and keeps the
     assert.doesNotMatch(call.prompt,/https?:\/\/example\.org\b/i)
     assert.match(developer(call),/loopit\//)
     assert.doesNotMatch(developer(call),/查看给定测评/)
-    assert.ok(!call.args.some(arg=>arg.includes('mcp_servers.content_rsi_review.')||arg.includes(review)))
+    assert.ok(!call.args.some(arg=>arg.startsWith('mcp_servers.content_rsi_review.')))
+    assert.doesNotMatch(call.args.join('\n'),/https?:\/\/example\.org\b/i)
   }
   assert.ok(again.prompt.endsWith('\n\n'+readFileSync(join(repo,'method/prompts/integrate.md'),'utf8').trim()))
   // Only the interrupted turn carries the continuation note. The repair is a first dispatch.

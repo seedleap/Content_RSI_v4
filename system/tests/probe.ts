@@ -47,7 +47,8 @@ export function mockCodex(review:string) {
   const resume = args.indexOf('resume')
   const work = process.cwd()
   const root = dirname(process.argv[1])
-  assert.equal(args[args.indexOf('-C') + 1], work)
+  assert.equal(args[args.indexOf('-C') + 1], '.')
+  assert.ok(!args.includes(work))
   const template = (phase:string) => readFileSync(join(repo, 'method/prompts', phase + '.md'), 'utf8')
   const thread = '11111111-1111-1111-1111-111111111111'
   const project = join(work, 'loopit')
