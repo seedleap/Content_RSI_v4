@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { invoke, type Request } from '../workshop/codex.ts'
+import { codexArgs, invoke, type Request } from '../workshop/codex.ts'
+import { repo } from '../workshop/files.ts'
 
 const id = '01020304-0102-0304-0506-070809101112'
 const other = '01020304-0102-0304-0506-070809101113'
@@ -66,6 +67,27 @@ process.exitCode = mock.code
   }
   return { run, call, ids, logs }
 }
+
+test('each round gets only its dispatch note and integration resumes the original session', () => {
+  const actor = { model:'fixture-only', effort:'high' }
+  const note = (args:string[]) => {
+    const arg = args.find(s => s.startsWith('developer_instructions='))!
+    return JSON.parse(arg.slice(arg.indexOf('=') + 1)) as string
+  }
+  const first = codexArgs('/draft', actor), next = codexArgs('/work', actor, id, 'integrate')
+  assert.ok(!first.includes('resume'))
+  assert.deepEqual(next.slice(-3), ['resume', id, '-'])
+  assert.doesNotMatch(note(first), /1214|loopit|底座|接入|INTEGRATION/i)
+  assert.match(note(next), /封存.*loopit\//)
+  // The outer layer only dispatches. Neither note repeats a sentence of the prompts.
+  const sentences = ['create', 'integrate'].flatMap(name =>
+    readFileSync(join(repo, 'method/prompts', name + '.md'), 'utf8').split(/[。\n]/))
+    .map(s => s.trim()).filter(s => s.length >= 8)
+  assert.ok(sentences.length > 20)
+  for (const text of [note(first), note(next)]) for (const s of sentences) assert.ok(!text.includes(s), s)
+  assert.throws(() => codexArgs('/draft', actor, id, 'create'), /新开会话/)
+  assert.throws(() => codexArgs('/work', actor, undefined, 'integrate'), /原会话/)
+})
 
 test('new turn delivers stdin, captures the thread, last agent message and JSON usage', posix, async t => {
   const stub = fixture(t)

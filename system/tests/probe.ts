@@ -24,7 +24,8 @@ export function mockCodex(review:string) {
   const thread = '11111111-1111-1111-1111-111111111111'
   const project = join(work, 'loopit')
   const component = join(project, 'src/Game.tsx')
-  const instructions = args.find(a => a.startsWith('developer_instructions='))!
+  const instructions = args.find(a => a.startsWith('developer_instructions='))
+  assert.ok(instructions, '缺少调度说明')
   const draft = join(root, 'draft')
   const firstRound = !existsSync(project)
   // The integration prompt mentions firstAction as well. Only a repair quotes the failed check.
@@ -50,6 +51,8 @@ export function mockCodex(review:string) {
   } else {
     assert.equal(args[resume + 1], thread)
     assert.ok(!prompt.includes(review))
+    assert.match(instructions, /封存/)
+    assert.ok(existsSync('index.html') && existsSync(join(project, 'INTEGRATION.md')))
     if (phase === 'integrate') {
       if (!existsSync(join(project, 'server/probe.test.ts'))) {
         assert.equal(prompt, template('integrate').trim())
