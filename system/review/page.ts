@@ -180,11 +180,15 @@ function install(key:string) {
     async seek(time:number) {
       const el = pick()
       if (!el) throw new Error('no video')
-      const target = Math.max(0, Math.min(time, Number.isFinite(el.duration) ? Math.max(0, el.duration - 0.1) : time))
-      if (Math.abs(el.currentTime - target) < 0.05) return status()
-      await new Promise<void>(done => {
-        const timer = setTimeout(done, 15000)
-        el.addEventListener('seeked', () => { clearTimeout(timer); done() }, {once: true})
+      const target = Math.max(0, Math.min(time, Number.isFinite(el.duration) ? el.duration - 0.001 : time))
+      if (!el.seeking && Math.abs(el.currentTime - target) < 0.0005) return status()
+      await new Promise<void>((done, fail) => {
+        const seeked = () => { clearTimeout(timer); done() }
+        const timer = setTimeout(() => {
+          el.removeEventListener('seeked', seeked)
+          fail(new Error('视频定位超时'))
+        }, 15000)
+        el.addEventListener('seeked', seeked, {once: true})
         el.currentTime = target
       })
       return status()
@@ -216,8 +220,9 @@ function install(key:string) {
       canvas.width = Math.max(1, Math.round(el.videoWidth * scale))
       canvas.height = Math.max(1, Math.round(el.videoHeight * scale))
       try {
+        const time = el.currentTime
         canvas.getContext('2d')!.drawImage(el, 0, 0, canvas.width, canvas.height)
-        return {data: canvas.toDataURL('image/jpeg', quality).split(',')[1], width: canvas.width, height: canvas.height, time: el.currentTime}
+        return {data: canvas.toDataURL('image/jpeg', quality).split(',')[1], width: canvas.width, height: canvas.height, time}
       } catch { return {error: 'protected'} }
     },
     rect() {

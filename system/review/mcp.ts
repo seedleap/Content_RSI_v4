@@ -1,7 +1,7 @@
 // MCP server for the first Codex turn. It can only show the review link that
 // make passed in, in this session's own Chrome window.
 import { createInterface } from 'node:readline'
-import { BrokerClient, ensureBroker } from './client.ts'
+import { BrokerClient, ensureBroker, frameCount, frameInterval, watchFrames, watchRate } from './client.ts'
 import type { Frame } from './viewer.ts'
 
 const url = process.env.CONTENT_RSI_V4_REVIEW_URL ?? ''
@@ -17,18 +17,24 @@ const tools = [
     inputSchema: {type: 'object', properties: {
       start: number('起始秒数，省略则接着上次', 0, 86400),
       seconds: number('本段播放秒数，默认 60，最多 180', 1, 180),
-      frames: {type: 'integer', description: '本段截取画面数，默认 4，最多 8', minimum: 0, maximum: 8},
-      rate: number('播放倍速，默认 1，0.5 到 2', 0.5, 2),
+      frames: {type: 'integer', description: `本段截取画面数，默认 ${watchFrames.default}，最多 ${watchFrames.maximum}`, ...watchFrames},
+      rate: {type: 'number', description: '播放倍速，默认 1，0.25 到 2', ...watchRate},
     }, additionalProperties: false}},
-  {name: 'review_frame', description: '暂停状态下查看一帧高清画面，可指定秒数，用于看清界面、数值和细节。',
-    inputSchema: {type: 'object', properties: {at: number('秒数，省略则为当前位置', 0, 86400)}, additionalProperties: false}},
+  {name: 'review_frame', description: '在暂停状态下查看一张或连续多张高清画面，逐张标注播放器时间，停在最后一张。到片尾提前结束。',
+    inputSchema: {type: 'object', properties: {
+      at: number('首张所在秒数，支持小数，省略则从当前位置开始', 0, 86400),
+      count: {type: 'integer', description: '画面数，默认 1，最多 16', ...frameCount},
+      interval: {type: 'number', description: '相邻画面的间隔秒数，默认 0.1。小于视频帧间隔时画面可能相同', ...frameInterval},
+    }, additionalProperties: false}},
   {name: 'review_close', description: '看完后关闭本会话的测评窗口。之后如需回看可再次 review_open。',
     inputSchema: {type: 'object', properties: {}, additionalProperties: false}},
 ].map(tool => ({...tool, annotations: {readOnlyHint: true, destructiveHint: false, idempotentHint: false}}))
 
 const clock = (t:number) => {
-  const s = Math.max(0, Math.floor(t || 0))
-  return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
+  const ms = Number.isFinite(t) ? Math.max(0, Math.round(t * 1000)) : 0
+  const minutes = String(Math.floor(ms / 60000)).padStart(2, '0')
+  const seconds = String(Math.floor(ms / 1000) % 60).padStart(2, '0')
+  return minutes + ':' + seconds + '.' + String(ms % 1000).padStart(3, '0')
 }
 const image = (f:Frame) => [{type: 'text', text: '画面 ' + clock(f.time)}, {type: 'image', data: f.data, mimeType: 'image/jpeg'}]
 
@@ -64,8 +70,9 @@ async function call(name:string, args:any) {
     return [{type: 'text', text}, ...r.frames.flatMap(image)]
   }
   if (name === 'review_frame') {
-    const {status, frame} = await b.request('frame', {at: args?.at}, wait)
-    return [{type: 'text', text: '当前 ' + clock(status.time) + ' / ' + clock(status.duration)}, ...image(frame)]
+    const {status, frames} = await b.request('frame', {at: args?.at, count: args?.count, interval: args?.interval}, wait)
+    const end = frames.length < (args?.count ?? 1) ? '，已到片尾，返回 ' + frames.length + ' 张' : ''
+    return [{type: 'text', text: '当前 ' + clock(status.time) + ' / ' + clock(status.duration) + end}, ...frames.flatMap(image)]
   }
   if (name === 'review_close') {
     const {closed} = await b.request('close', {}, 30000)

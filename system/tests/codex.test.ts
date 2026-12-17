@@ -155,7 +155,7 @@ test('only the first turn gets a review viewer, bound to its own link and sessio
   assert.ok(session)
   assert.match(env, /CONTENT_RSI_V4_REVIEW_SOCKET="[^"]+broker\.sock"/)
   assert.ok(first.some(a => /\.args=\[.*review\/mcp\.ts"\]$/.test(a)))
-  assert.ok(first.includes('mcp_servers.content_rsi_review.tool_timeout_sec=900'))
+  assert.ok(first.includes('mcp_servers.content_rsi_review.tool_timeout_sec=1440'))
   await stub.run([started, finished], undefined, 0, '', review)
   assert.notEqual(config(stub.call()).find(a => a.includes('.env=')), env, '每次制作会话使用新的观看会话')
   await stub.run([started, finished], id, 0, '', review)
