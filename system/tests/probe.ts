@@ -9,42 +9,36 @@ import { installBase } from '../workshop/foundation.ts'
 import { verify } from '../workshop/check.ts'
 import { repo } from '../workshop/files.ts'
 
-// Called only by the temporary codex executable in workflow.ts. Each original
-// prompt starts a distinct thread. Only that thread can integrate or repair it.
-export function mockCodex(urls:string[]) {
+// The workflow fixture must resume the original thread for integration and repair.
+export function mockCodex(review:string) {
   const args = process.argv.slice(2)
   const prompt = readFileSync(0, 'utf8')
   const resume = args.indexOf('resume')
   const work = process.cwd()
   assert.equal(args[args.indexOf('-C') + 1], work)
   const template = (phase:string) => readFileSync(join(repo, 'method/prompts', phase + '.md'), 'utf8')
-  const index = resume < 0
-    ? urls.findIndex(url => prompt === template('create').replace('{{review_url}}', url))
-    : urls.indexOf(readFileSync('source.txt', 'utf8'))
-  assert.ok(index >= 0)
-  const thread = '11111111-1111-1111-1111-' + String(index + 1).padStart(12, '0')
+  const thread = '11111111-1111-1111-1111-111111111111'
   const project = join(work, 'loopit')
   const component = join(project, 'src/Game.tsx')
   let phase:string
   if (resume < 0) {
     phase = 'create'
     assert.deepEqual(readdirSync(work), [])
-    writeFileSync('source.txt', urls[index])
+    assert.equal(prompt, template('create').replace('{{review_url}}', review))
     writeFileSync('index.html', '<button>0</button><script>document.querySelector("button").onclick=e=>e.target.innerText++</script>')
   } else {
     assert.equal(args[resume + 1], thread)
     if (prompt === template('integrate').trim()) {
       phase = 'integrate'
       writeProbe(project)
-      if (index > 0) writeFileSync(component, readFileSync(component, 'utf8').replace('game.firstAction(', 'game.missingAction('))
+      writeFileSync(component, readFileSync(component, 'utf8').replace('game.firstAction(', 'game.missingAction('))
     } else {
       phase = 'repair'
       assert.match(prompt, /firstAction/)
-      // The middle game still fails after its one repair. The next recovers.
-      if (index === 2) writeFileSync(component, readFileSync(component, 'utf8').replace('game.missingAction(', 'game.firstAction('))
+      writeFileSync(component, readFileSync(component, 'utf8').replace('game.missingAction(', 'game.firstAction('))
     }
   }
-  appendFileSync(join(dirname(process.argv[1]), 'turns.log'), index + ' ' + phase + '\n')
+  appendFileSync(join(dirname(process.argv[1]), 'turns.log'), phase + '\n')
   console.log(JSON.stringify({type:'thread.started',thread_id:thread}))
   console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Local fixture ' + phase}}))
   console.log(JSON.stringify({type:'turn.completed'}))

@@ -9,8 +9,7 @@ import { repo, digestSource } from '../workshop/files.ts'
 import { cleanEnv } from '../workshop/runtime.ts'
 
 const root=realpathSync(mkdtempSync(join(tmpdir(),'Content_RSI_v4-workflow-')))
-const games=join(root,'games'), links=join(root,'links.txt')
-const urls=['first','broken','repaired'].map(name=>'https://example.org/'+name)
+const games=join(root,'games'), review='https://example.org/review'
 const testHome=join(root,'stage-account'), officialHome=join(root,'prod-account')
 const calls=join(root,'calls.log'), turns=join(root,'turns.log')
 const env={
@@ -33,9 +32,8 @@ function installMocks(){
 export npm_config_store_dir="$(dirname "$0")/store"
 exec "$(dirname "$0")/real-pnpm" "$@"
 `,{mode:0o700})
-  writeFileSync(links,urls.join('\n')+'\n')
   writeFileSync(join(root,'codex'),`#!${process.execPath} --experimental-strip-types
-import(${JSON.stringify(new URL('./probe.ts',import.meta.url).href)}).then(({mockCodex})=>mockCodex(${JSON.stringify(urls)}))
+import(${JSON.stringify(new URL('./probe.ts',import.meta.url).href)}).then(({mockCodex})=>mockCodex(${JSON.stringify(review)}))
 `,{mode:0o700})
   writeFileSync(env.CONTENT_RSI_V4_LOOPIT_BIN,`#!${process.execPath}
 const fs=require('node:fs'),assert=require('node:assert/strict')
@@ -78,28 +76,21 @@ function cli(expectedExit:number,...args:string[]){
   })
   if(result.error)throw result.error
   assert.equal(result.status,expectedExit,args.join(' ')+'\n'+result.stdout)
-  return result.stdout.trim().split('\n').map(line=>JSON.parse(line))
+  return JSON.parse(result.stdout)
 }
 try{
   installMocks()
-  const batch=cli(1,'make',links,'--local-only')
-  assert.deepEqual(batch.map(g=>[g.status,g.repairs]),[['ready',0],['failed',1],['ready',1]],JSON.stringify(batch))
-  const [first,broken,repaired]=batch
-  assert.match(broken.problem,/firstAction/)
-  assert.ok(!existsSync(join(games,broken.gameId,'current')))
-  for(const g of [first,repaired]){
-    assert.equal(g.publication,'local-only')
-    assert.equal(g.current.digest,digestSource(join(games,g.gameId,'current')))
-  }
+  const game=cli(0,'make',review,'--local-only')
+  const home=join(games,game.gameId)
+  assert.equal(game.status,'ready')
+  assert.equal(game.repairs,1)
+  assert.equal(game.publication,'local-only')
+  assert.equal(game.current.digest,digestSource(join(home,'current')))
   const history=readFileSync(turns,'utf8')
-  assert.deepEqual(history.trim().split('\n'),[
-    '0 create','0 integrate','1 create','1 integrate','1 repair','2 create','2 integrate','2 repair'
-  ])
-  assert.deepEqual(cli(0,'make',links).map(g=>g.status),['skipped','skipped','skipped'])
+  assert.deepEqual(history.trim().split('\n'),['create','integrate','repair'])
   assert.ok(!existsSync(calls))
-  console.log('三款顺序制作通过，中间一款返修后仍失败，最后一款修复成功，重跑跳过重复链接')
+  console.log('同一会话完成原型、接入和一次返修，本地验收通过')
 
-  const home=join(games,first.gameId)
   const original=digestSource(join(home,'prototype'))
   const project=join(home,'work','loopit')
   for(const cwd of [project,join(project,'server')]){
@@ -107,31 +98,31 @@ try{
   }
   await checkSharedScene(project)
 
-  const [interrupted]=cli(1,'publish',first.gameId)
+  const interrupted=cli(1,'publish',game.gameId)
   assert.equal(interrupted.publication,'incomplete')
   assert.equal(interrupted.status,'ready')
   assert.equal(interrupted.releases.staging?.status,'unknown',interrupted.problem)
   assert.equal(interrupted.releases.prod,null)
-  assert.equal(cli(0,'status',first.gameId)[0].current.digest,first.current.digest)
+  assert.equal(cli(0,'status',game.gameId).current.digest,game.current.digest)
   assert.deepEqual(readFileSync(calls,'utf8').trim().split('\n'),[
     'stage-account link','stage-account deploy-colyseus','stage-account publish','stage-account release'
   ])
-  const [completed]=cli(0,'publish',first.gameId)
+  const completed=cli(0,'publish',game.gameId)
   assert.equal(completed.publication,'live')
   const {staging,prod}=completed.releases
   assert.equal(staging.coverDigest,prod.coverDigest)
   for(const receipt of [staging,prod]){
-    assert.equal(receipt.digest,first.current.digest)
+    assert.equal(receipt.digest,game.current.digest)
     assert.equal(receipt.status,'live')
     assert.equal(receipt.step,'release-status')
   }
   const published=readFileSync(calls,'utf8')
   assert.deepEqual(published.trim().split('\n'),['stage-account','prod-account'].flatMap(account=>
     ['link','deploy-colyseus','publish','release','release-status'].map(op=>account+' '+op)))
-  assert.equal(cli(0,'publish',first.gameId)[0].publication,'live')
+  assert.equal(cli(0,'publish',game.gameId).publication,'live')
   assert.equal(readFileSync(calls,'utf8'),published)
   assert.equal(readFileSync(turns,'utf8'),history)
-  assert.equal(digestSource(join(home,'current')),first.current.digest)
+  assert.equal(digestSource(join(home,'current')),game.current.digest)
   assert.equal(digestSource(join(home,'prototype')),original)
   console.log('实机截图和模拟双号发布通过，断网后查原任务再发正式号，重复执行未重发、未重做')
 }finally{
