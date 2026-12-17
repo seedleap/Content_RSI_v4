@@ -22,7 +22,7 @@ const foundation=/loopit|1214|底座|INTEGRATION|接入/i
 const ledger=['game.json','method.json','runs.jsonl','runs','prototype','current','releases','.switch','.writer']
 const posix={skip:process.platform==='win32' && 'The fake CLI requires a POSIX shebang'}
 const signal=new AbortController().signal
-const verified={core:'verified',action:'tap',steps:1,touch:'single'} as const
+const verified={core:'verified',action:'tap',steps:1} as const
 // Values a production shell may hold. None of them may reach a writer.
 const secrets={
   OPENAI_API_KEY:'sk-fixture-openai-0000000000', GH_TOKEN:'gh-fixture-token', NODE_OPTIONS:'--require=/nonexistent',

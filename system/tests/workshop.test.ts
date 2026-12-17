@@ -26,7 +26,7 @@ function note(req:Request){
   const arg=codexArgs(req.cwd,req.actor,req.thread,req.phase,req.images,req.resumed).find(s=>s.startsWith('developer_instructions='))!
   return JSON.parse(arg.slice(arg.indexOf('=')+1)) as string
 }
-const verified:Evidence={core:'verified',action:'tap',steps:1,touch:'combo'}
+const verified:Evidence={core:'verified',action:'tap',steps:1}
 async function passed(){return verified}
 function setup(t:TestContext){
   const root=mkdtempSync(join(tmpdir(),'Content_RSI_v4-unit-'))
@@ -352,13 +352,13 @@ test('an unverified first core action uses the one repair, then signs off withou
     return author(req)
   },async()=>{
     checks++
-    return {core:'unverified',problem:'首个核心操作回放未通过：找不到标记',touch:'single'}
+    return {core:'unverified',problem:'首个核心操作回放未通过：找不到标记'}
   },accept)
   assert.equal(checks,2)
   assert.equal(done.status,'ready')
   assert.equal(done.run.repairs,1)
   assert.match(prompts[2],/首个核心操作回放未通过/)
-  assert.deepEqual(evidenceOf(done),{core:'unverified',problem:'首个核心操作回放未通过：找不到标记',touch:'single',digest:done.current!.digest})
+  assert.deepEqual(evidenceOf(done),{core:'unverified',problem:'首个核心操作回放未通过：找不到标记',digest:done.current!.digest})
   assert.match(heldReason(done)!,/未自动公开.*找不到标记/)
 })
 test('verified evidence is bound to the archived digest and permits automatic publication',async t=>{
@@ -408,21 +408,37 @@ test('a recheck needs a finished integration turn',async t=>{
   assert.equal(readGame(dir).status,'blocked')
   await assert.rejects(resumeCheck(dir,readGame(dir),signal,noop,author,passed),/只有接入回合已完成/)
 })
-test('a changed foundation file is restored before the single repair turn',async t=>{
-  const {dir,g,author}=setup(t)
+test('a changed foundation file is restored before the checks and costs no repair on its own',async t=>{
   const original=readFileSync(join(repo,'method/foundation/1214/src/events.ts'),'utf8')
+  const edit=(req:Request)=>writeFileSync(join(req.cwd,'loopit','src/events.ts'),original.replace("'room_joined'","'room_seen'"))
+  {
+    const {dir,g,author}=setup(t)
+    const done=await runTurns(dir,g,signal,noop,async req=>{
+      if(req.thread)edit(req)
+      return author(req)
+    },async cwd=>{
+      assertPinned(cwd)
+      return verified
+    },accept)
+    assert.equal(done.status,'ready')
+    assert.equal(done.run.repairs,0)
+    assert.equal(readFileSync(join(dir,'current','src/events.ts'),'utf8'),original)
+  }
+  // Another failure still takes the one repair, and the repair learns what was put back.
+  const {dir,g,author}=setup(t)
   const prompts:string[]=[]
+  let n=0
   const done=await runTurns(dir,g,signal,noop,async req=>{
     prompts.push(req.prompt)
-    const events=join(req.cwd,'loopit','src/events.ts')
-    if(req.thread&&prompts.length===2)writeFileSync(events,original.replace("'room_joined'","'room_seen'"))
-    if(prompts.length===3)assert.equal(readFileSync(events,'utf8'),original)
+    if(req.thread)edit(req)
     return author(req)
   },async cwd=>{
     assertPinned(cwd)
+    if(n++===0)throw Error('build failed')
     return verified
   },accept)
   assert.equal(done.status,'ready')
   assert.equal(done.run.repairs,1)
-  assert.match(prompts[2],/工坊已把 src\/events\.ts 恢复为 1214 原版/)
+  assert.match(prompts[2],/工坊已把 src\/events\.ts 恢复为 1214 原版.*build failed/)
+  assert.equal(readFileSync(join(dir,'current','src/events.ts'),'utf8'),original)
 })

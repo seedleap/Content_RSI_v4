@@ -10,8 +10,8 @@ type Method = {
 }
 export type Snapshot = {runId:string, methodId:string, digest:string}
 // 工坊自己测到的玩法证据。core 为 verified 才表示真实触控后底座在正式局记录了首个核心操作。
-export type Evidence = {touch:'combo'|'single'} & (
-  {core:'verified', action:string, steps:number} | {core:'unverified', problem:string})
+// 旧记录可能另带 touch 字段，原样保留。
+export type Evidence = {core:'verified', action:string, steps:number} | {core:'unverified', problem:string}
 export type Game = {
   schemaVersion:1, gameId:string, title:string, url:string,
   createdAt:string, updatedAt:string, threadId?:string, draft?:string, localOnly?:boolean,
@@ -24,7 +24,7 @@ export type Game = {
 }
 export const now = ()=>new Date().toISOString()
 export function checkHash(){
-  return sha(['check.ts','foundation.ts','connection.ts','runtime.ts','touch.ts','roomCheck.ts'].map(f=>sha(readFileSync(join(import.meta.dirname,f)))).join('/'))
+  return sha(['check.ts','foundation.ts','runtime.ts','touch.ts','roomCheck.ts'].map(f=>sha(readFileSync(join(import.meta.dirname,f)))).join('/'))
 }
 export function evidenceOf(g:Game){
   return g.current && g.evidence?.digest===g.current.digest ? g.evidence : undefined

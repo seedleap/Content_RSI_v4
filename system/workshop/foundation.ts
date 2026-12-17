@@ -28,26 +28,29 @@ const fingerprint = (dir:string, name:string) => {
   const file = join(dir,name)
   return lstatSync(file,{throwIfNoEntry:false})?.isFile() ? sha(readFileSync(file)) : undefined
 }
-export class PinnedFileError extends Error {
-  files:string[]
-  constructor(files:string[]) {
-    super('1214 底座缺少或改动了 '+files.join('、')+'。这些文件须与底座原版一致，本作改动请写在 Game.tsx、view.ts、rules.ts 等玩法文件中')
-    this.files = files
-  }
-}
+const changedPinned = (dir:string) => pinnedFiles.filter(name => fingerprint(dir,name) !== fingerprint(base,name))
 export function assertPinned(dir:string) {
-  const changed = pinnedFiles.filter(name => fingerprint(dir,name) !== fingerprint(base,name))
-  if (changed.length) throw new PinnedFileError(changed)
+  const changed = changedPinned(dir)
+  if (changed.length) throw new Error('1214 底座缺少或改动了 '+changed.join('、')+'。这些文件须与底座原版一致，本作改动请写在 Game.tsx、view.ts、rules.ts 等玩法文件中')
 }
-// 返修前由工坊放回原版，原会话再把本作改动移到玩法文件。
-export function restorePinned(dir:string, files:string[]) {
-  const restored = files.filter(name => pinnedFiles.includes(name))
-  for (const name of restored) {
-    mkdirSync(dirname(join(dir,name)),{recursive:true})
+// 验收前由工坊把改动过的固定文件放回原版，再照常验收，不单独占用返修。
+// 只沿真实目录逐级进入，原位置的软链接或目录只删除该项，不会写到副本以外。
+export function restorePinned(dir:string) {
+  if (!lstatSync(dir).isDirectory()) throw new Error('工作副本不是普通目录')
+  const changed = changedPinned(dir)
+  for (const name of changed) {
+    let folder = dir
+    for (const part of dirname(name).split('/')) {
+      folder = join(folder,part)
+      const entry = lstatSync(folder,{throwIfNoEntry:false})
+      if (!entry) mkdirSync(folder)
+      else if (!entry.isDirectory()) throw new Error('底座目录 '+dirname(name)+' 被替换为文件或软链接')
+    }
+    rmSync(join(dir,name),{recursive:true,force:true})
     copyFileSync(join(base,name),join(dir,name))
   }
   assertPinned(dir)
-  return restored
+  return changed
 }
 
 export function foundationDigest() {

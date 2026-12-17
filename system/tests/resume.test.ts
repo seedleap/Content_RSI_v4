@@ -17,7 +17,7 @@ const html='<button>Tap</button><script>document.querySelector("button").onclick
 const signal=new AbortController().signal
 const noop=()=>{}
 async function accept(){}
-async function passed(){return {core:'verified',action:'tap',steps:1,touch:'single'} as const}
+async function passed(){return {core:'verified',action:'tap',steps:1} as const}
 async function never():Promise<never>{throw Error('不应再派发')}
 const opening=readFileSync(join(repo,'method/prompts/create.md'),'utf8').replace('{{review_url}}',link)
 const integration=readFileSync(join(repo,'method/prompts/integrate.md'),'utf8').trim()

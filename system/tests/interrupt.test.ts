@@ -213,7 +213,7 @@ test('resume continues an interrupted integration in its work copy and keeps the
   assert.equal(again.files['loopit/NOTES.md'],'half')
   assert.equal(again.files['index.html'],html)
   assert.equal(repair.files['loopit/NOTES.md'],'resumed')
-  assert.match(repair.prompt,/双端同步测试/)
+  assert.match(repair.prompt,/README\.md/)
 
   const failed=readGame(dir)
   assert.equal(result.json.status,'failed')

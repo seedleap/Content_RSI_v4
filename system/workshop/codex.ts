@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { bind, check, fail, instructions, integrate, savePrototype, type Verifier } from './game.ts'
-import { PinnedFileError, restorePinned } from './foundation.ts'
 import { type Actor, type Game, logState } from './ledger.ts'
 import { type Report, cleanEnv, environmentFailure, run, safeLine } from './runtime.ts'
 import { sandboxNote, sessionEnv } from './sandbox.ts'
@@ -188,17 +187,6 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
       return await check(dir,g,signal,record,verifier,false)
     }catch(e){
       if(signal.aborted || existsSync(join(dir,'.switch')) || environmentFailure(e))throw e
-      if(e instanceof PinnedFileError){
-        try{
-          const restored=restorePinned(join(dir,'work','loopit'),e.files).join('、')
-          record('已恢复底座原文件 '+restored)
-          // 续作也要看到工坊恢复过哪些文件，随首次验收原因一起落盘。
-          g.problem='工坊已把 '+restored+' 恢复为 1214 原版，请把本作需要的改动移到玩法文件，不要再改这些文件。'+g.problem
-        }catch(failure){
-          fail(dir,g,failure,false,signal.aborted)
-          throw failure
-        }
-      }
       g.run.repairs=1
       logState(dir,g,'repair-started')
     }

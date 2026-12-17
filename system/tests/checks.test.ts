@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { audit, desktopHint, instructionInSource, verify } from '../workshop/check.ts'
-import { PinnedFileError, installBase, pinnedFiles, restorePinned } from '../workshop/foundation.ts'
+import { audit, verify } from '../workshop/check.ts'
+import { installBase, pinnedFiles, restorePinned } from '../workshop/foundation.ts'
 import { repo } from '../workshop/files.ts'
 import { installedRoomCheck, roomIssues, verifyRoom } from '../workshop/roomCheck.ts'
 import { SetupError, environmentFailure, run, safeLine } from '../workshop/runtime.ts'
@@ -17,16 +17,14 @@ function fresh(t: TestContext) {
   return join(dir, 'loopit')
 }
 
-test('an untouched 1214 template fails before pnpm or a browser can start', async t => {
+test('an untouched 1214 template fails on its missing release materials before pnpm or a browser can start', async t => {
   const cwd = fresh(t)
   const log:string[] = []
-  await assert.rejects(verify(cwd, new AbortController().signal, s => log.push(s)), /双端同步/)
+  await assert.rejects(verify(cwd, new AbortController().signal, s => log.push(s)), /README\.md/)
   assert.deepEqual(log, [])
   writeProbe(cwd)
   audit(cwd)
   assert.throws(() => writeProbe(cwd), /空底座/)
-  writeFileSync(join(cwd, 'server/shared/protocol.ts'), 'export type Input = never')
-  assert.throws(() => audit(cwd), /空协议/)
 })
 
 test('missing release materials trigger repair before the game becomes immutable', t => {
@@ -41,37 +39,28 @@ test('missing release materials trigger repair before the game becomes immutable
   assert.throws(() => audit(cwd), /README.md/)
 })
 
-test('audit requires the live game events and the 1214 connection code', t => {
+// Gameplay, wording, controls and how the session writes its tests are left to the creator.
+test('audit checks only the pinned foundation, the release materials and the standard build entry', t => {
   const cwd = fresh(t)
   writeProbe(cwd)
   const game = join(cwd, 'src/Game.tsx')
-  const source = readFileSync(game, 'utf8')
-  writeFileSync(game, source.replace("game.firstAction('tap')", "void 0 // game.firstAction('tap')"))
-  assert.throws(() => audit(cwd), /firstAction/)
-  writeFileSync(game, source.replace('ready: true', 'ready: false'))
-  assert.throws(() => audit(cwd), /未就绪/)
-  writeFileSync(game, source)
-  rmSync(join(cwd, 'src/continuity.ts'))
-  assert.throws(() => audit(cwd), /1214 底座缺少/)
-})
-
-test('a game must retain the multiplayer and cloud save files from the foundation',t=>{
-  for(const part of ['src/presence.ts','server/presence.ts','server/shared/pose.ts','server/capacity.test.ts',
-    'backend/src/handler.ts','backend/dock.indexes.json','server/cloudSave.ts']){
-    const cwd=fresh(t)
-    writeProbe(cwd)
-    rmSync(join(cwd,part))
-    assert.throws(()=>audit(cwd),/1214 底座缺少/)
+  writeFileSync(game, readFileSync(game, 'utf8')
+    .replace("game.milestone('pair')", 'void 0')
+    .replace('data-lp-core="tap"', 'data-hint="Use WASD or the arrow keys, click with the mouse"'))
+  rmSync(join(cwd, 'server/probe.test.ts'))
+  audit(cwd)
+  const manifest = join(cwd, 'package.json'), original = readFileSync(manifest, 'utf8')
+  writeFileSync(manifest, original.replace('&& pnpm test ', '&& '))
+  assert.throws(() => audit(cwd), /构建与测试入口/)
+  writeFileSync(manifest, original)
+  for (const part of ['src/continuity.ts','src/presence.ts','server/presence.ts','server/shared/pose.ts','server/capacity.test.ts',
+    'backend/src/handler.ts','backend/dock.indexes.json','server/cloudSave.ts']) {
+    const file = join(cwd, part), body = readFileSync(file)
+    rmSync(file)
+    assert.throws(() => audit(cwd), /1214 底座缺少或改动了/, part)
+    writeFileSync(file, body)
   }
-})
-
-test('desktop hints in multiple languages are rejected, touch controls are allowed', () => {
-  for (const hint of ['W/A/S/D', 'Press spacebar', '鼠标', 'Teclado', 'ratón', 'Tombol panah']) {
-    assert.match(hint, desktopHint)
-  }
-  assert.match("const instructions = 'Use WASD to move'", instructionInSource)
-  assert.doesNotMatch("if (event.key === 'a') move()", instructionInSource)
-  assert.doesNotMatch('触摸屏幕 · Tap to start', desktopHint)
+  audit(cwd)
 })
 
 test('process cancellation terminates a running worker, logs redact credentials', async () => {
@@ -84,10 +73,10 @@ test('process cancellation terminates a running worker, logs redact credentials'
   assert.doesNotMatch(safeLine('token=abc123 https://example.com/?code=private'), /abc123|private/)
 })
 
-test('foundation files the creator must keep are compared byte for byte and restored for the repair', t => {
+test('changed foundation files are compared byte for byte and restored in place, never outside the copy', t => {
   const cwd = fresh(t)
   writeProbe(cwd)
-  audit(cwd)
+  assert.deepEqual(restorePinned(cwd), [])
   // A dropped seat event, a removed save write branch and a renamed save index all used to pass.
   const edits:[string,string,string][] = [
     ['src/events.ts', "emit('room_joined', 'room', { rid: s.roomId })", 'void 0'],
@@ -100,16 +89,25 @@ test('foundation files the creator must keep are compared byte for byte and rest
     writeFileSync(path, before.replace(from, to))
   }
   rmSync(join(cwd, 'server/room/persist.ts'))
+  // A link in place of a pinned file is replaced, its target outside the copy stays untouched.
+  const outside = join(cwd, '..', 'outside.ts')
+  writeFileSync(outside, 'outside')
+  rmSync(join(cwd, 'src/presence.ts'))
+  symlinkSync(outside, join(cwd, 'src/presence.ts'))
   const game = readFileSync(join(cwd, 'src/Game.tsx'), 'utf8')
-  let error:unknown
-  try { audit(cwd) } catch (e) { error = e }
-  assert.ok(error instanceof PinnedFileError)
-  const files = [...edits.map(([file]) => file), 'server/room/persist.ts'].sort()
-  assert.deepEqual([...error.files].sort(), files)
-  assert.match(error.message, /1214 底座缺少或改动了/)
-  assert.deepEqual(restorePinned(cwd, [...error.files, 'src/Game.tsx']).sort(), files)
+  assert.throws(() => audit(cwd), /1214 底座缺少或改动了/)
+  const files = [...edits.map(([file]) => file), 'server/room/persist.ts', 'src/presence.ts'].sort()
+  assert.deepEqual(restorePinned(cwd).sort(), files)
+  assert.equal(readFileSync(outside, 'utf8'), 'outside')
+  assert.ok(lstatSync(join(cwd, 'src/presence.ts')).isFile())
   assert.equal(readFileSync(join(cwd, 'src/Game.tsx'), 'utf8'), game)
   audit(cwd)
+  // A linked folder is never followed.
+  rmSync(join(cwd, 'server/room'), { recursive:true })
+  mkdirSync(join(cwd, '..', 'elsewhere'))
+  symlinkSync(join(cwd, '..', 'elsewhere'), join(cwd, 'server/room'))
+  assert.throws(() => restorePinned(cwd), /server\/room 被替换/)
+  assert.deepEqual(readdirSync(join(cwd, '..', 'elsewhere')), [])
 })
 
 test('the pinned list matches the foundation and INTEGRATION.md and covers both RoomKits', () => {
