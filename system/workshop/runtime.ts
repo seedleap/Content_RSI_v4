@@ -40,14 +40,15 @@ export function run(cmd:string,args:string[],cwd:string,signal:AbortSignal,onLin
       stdio:options.onIpc?['pipe','pipe','pipe','ipc']:['pipe','pipe','pipe'],
     }
     let child:ChildProcess
-    if (windows && (cmd === 'pnpm' || cmd === 'npm')) {
+    const shim = windows && (cmd==='pnpm' ? 'pnpm' : cmd==='npm' ? 'npm' : undefined)
+    if (shim) {
       const flags = args.map(arg => {
         const flag = packageArgs.find(value => value===arg)
         if (!flag) throw new Error('无效的包管理器参数')
         return flag
       })
       config.env = {...config.env,npm_config_shell_emulator:'true'}
-      child = spawn('cmd.exe', ['/d','/c',cmd,...flags], config)
+      child = spawn('cmd.exe', ['/d','/c',shim,...flags], config)
     } else {
       // Script and workspace paths are passed as literal arguments, including on Windows.
       child = spawn(cmd, args, config)
