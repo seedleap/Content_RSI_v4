@@ -86,6 +86,7 @@ test('first turn is isolated and integration is tied to the exact session',async
   g.title='尚未公开的标题'
   const template=readFileSync(join(repo,'method/prompts/create.md'),'utf8')
   const expected=template.replace('{{review_url}}',link)
+  const integration=readFileSync(join(repo,'method/prompts/integrate.md'),'utf8').trim()
   const calls:Request[]=[]
   const next=await runTurns(dir,g,signal,noop,async req=>{
     calls.push(req)
@@ -95,8 +96,8 @@ test('first turn is isolated and integration is tied to the exact session',async
       assert.deepEqual(readdirSync(dirname(req.cwd)),['work'])
       assert.ok(!req.cwd.startsWith(repo+sep)&&!req.cwd.startsWith(root+sep))
       assert.equal(req.prompt,expected)
-      assert.match(req.prompt,/仅参考通用玩法/)
-      assert.match(req.prompt,/浏览器/)
+      assert.ok(req.prompt.includes(link))
+      assert.ok(!req.prompt.includes('{{review_url}}'))
       assert.deepEqual(req.actor,actor)
       assert.ok(!req.cwd.includes(g.gameId))
       assert.ok(!req.cwd.includes(g.run.runId))
@@ -104,8 +105,8 @@ test('first turn is isolated and integration is tied to the exact session',async
       writeFileSync(join(req.cwd,'index.html'),html)
     }else{
       assert.equal(req.thread,a)
+      assert.equal(req.prompt,integration)
       assert.match(req.prompt,/1214/)
-      assert.match(req.prompt,/竖屏下触控试玩一局/)
       assert.ok(existsSync(join(req.cwd,'loopit','INTEGRATION.md')))
     }
     return {id:a,tokens:{input_tokens:42,output_tokens:1},result:'ok'}
