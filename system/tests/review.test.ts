@@ -1,5 +1,5 @@
 // Review windows in a temporary Chrome profile. A local HTTPS page behaves like a
-// pushy video site: it autoplays with sound, pauses other tabs, and moves on to
+// pushy video site: it tries to autoplay, pauses other tabs, and moves on to
 // another work at the end. The real desktop Chrome and its login are never used.
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
@@ -36,7 +36,7 @@ addEventListener('storage', () => { heard++; v.pause() })
 v.addEventListener('play', () => { channel.postMessage('mine'); localStorage.setItem('player-volume', '0') })
 v.addEventListener('playing', () => setTimeout(() => v.pause(), 700), {once: true})
 v.addEventListener('ended', () => { location.href = '/other/' })
-v.muted = false
+v.muted = location.search === '?muted'
 v.play().catch(() => {})
 </script>`
 // The user's own tab on the same site, outside this system.
@@ -71,7 +71,8 @@ before(async () => {
   const port = (server.address() as {port:number}).port
   review = `https://${host}:${port}/review/`
   const profile = join(root, 'profile')
-  browser = spawn(binary, ['--headless=new', '--user-data-dir=' + profile, '--remote-debugging-port=0', '--no-first-run',
+  // Keep the fixture off the speakers without changing the player's media state.
+  browser = spawn(binary, ['--headless=new', '--mute-audio', '--user-data-dir=' + profile, '--remote-debugging-port=0', '--no-first-run',
     '--no-default-browser-check', '--use-mock-keychain', '--password-store=basic', '--ignore-certificate-errors',
     '--host-resolver-rules=MAP ' + host + ' 127.0.0.1', 'about:blank'], {stdio: 'ignore'})
   const file = join(profile, 'DevToolsActivePort')
@@ -138,6 +139,10 @@ async function inspect(targetId:string) {
       playbackRate: await read('document.querySelector("video").playbackRate', executionContextId),
       paused: await read('document.querySelector("video").paused', executionContextId),
       pageMuted: await read('document.querySelector("video").muted'),
+      nativeOutput: await read(`(() => {
+        const ctx = new AudioContext()
+        try { return ctx.destination instanceof AudioDestinationNode } finally { ctx.close() }
+      })()`),
       volumeEvents: await read('volumeEvents'),
       heard: await read('window.heard'),
       saved: await read('localStorage.getItem("player-volume")', executionContextId),
@@ -148,8 +153,8 @@ async function inspect(targetId:string) {
 }
 const jpeg = (data:string) => Buffer.from(data, 'base64').subarray(0, 2).toString('hex') === 'ffd8'
 
-test('parallel sessions watch the review in separate silent windows without disturbing each other', {skip}, async () => {
-  const a = viewer(), b = viewer()
+test('parallel review windows respect each player’s audio settings and keep playback independent', {skip}, async () => {
+  const a = viewer(), b = viewer({CONTENT_RSI_V4_REVIEW_URL: review + '?muted'})
   for (const v of [a, b]) {
     const init = await v.rpc('initialize', {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'test', version: '1'}})
     assert.equal(init.result.protocolVersion, '2025-06-18')
@@ -191,11 +196,15 @@ test('parallel sessions watch the review in separate silent windows without dist
   assert.equal(new Set(first.images).size, 3, '同一段内的画面应随播放变化')
   assert.match(first.text + second.text, /已按本会话的操作恢复/)
 
-  for (const w of await windows()) {
+  const watched = await windows()
+  assert.deepEqual(watched.map(w => w.url).sort(), [review, review + '?muted'])
+  for (const w of watched) {
     const state = await inspect(w.targetId)
-    assert.equal(state.nativeMuted, true, '窗口实际静音')
-    assert.equal(state.pageMuted, false, '页面仍看到自己的音量设置')
-    assert.equal(state.volumeEvents, 0, '页面不会因此保存静音偏好')
+    const muted = w.url === review + '?muted'
+    assert.equal(state.nativeMuted, muted, '保留播放器自己的静音选择')
+    assert.equal(state.pageMuted, state.nativeMuted, '页面看到真实的静音状态')
+    assert.equal(state.volumeEvents, Number(muted), '仅播放器主动静音时触发音量事件')
+    assert.equal(state.nativeOutput, true, 'Web Audio 直接使用原生输出节点')
     assert.equal(state.heard, 0, '测评窗口收不到其他标签页的消息')
     assert.equal(state.seen, '0', '页面内的存储照常可用')
     assert.equal(state.saved, null, '页面写入不进入用户资料')
