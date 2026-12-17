@@ -16,8 +16,11 @@ const dispatch = {
   integrate: shared+'继续本作。首轮原型已封存，当前目录是它的副本，底座在 loopit/。只修改 loopit/ 内的文件，不要查看其他作品、历史资料或当前目录以外的工程文件。',
 } as const
 export type Phase = keyof typeof dispatch
-export function codexArgs(cwd:string, actor:Actor, thread?:string, phase:Phase=thread?'integrate':'create'){
-  if((phase==='integrate')!==Boolean(thread))throw new Error('首轮必须新开会话，接入只能续接原会话')
+// Round one opens a new session. Only resume may hand an interrupted round one
+// back to the session it opened, still with the round-one note and nothing more.
+export function codexArgs(cwd:string, actor:Actor, thread?:string, phase:Phase=thread?'integrate':'create', resumed=false){
+  if(phase==='integrate' ? !thread : Boolean(thread)!==resumed)
+    throw new Error('首轮必须新开会话，只有续作中断的首轮可接回本作会话；接入只能续接原会话')
   return ['-C',cwd, '-c','mcp_servers.loopit.enabled=false','-c','project_doc_max_bytes=0',
     '--disable','memories','-c','model_reasoning_effort='+JSON.stringify(actor.effort),
     '-c','sandbox_workspace_write.network_access=true',
@@ -30,11 +33,13 @@ export type Request={
   cwd:string, actor:Actor, thread?:string, prompt:string, signal:AbortSignal, log:Report,
   onThread:(id:string)=>void
   phase?:Phase
+  // Set only when resume continues a turn that may already have reached the thread.
+  resumed?:boolean
 }
 export async function invoke(req:Request){
   let id='', result='', error='', completed=false
   let tokens:{input_tokens:number,output_tokens:number}|undefined
-  await run('codex',codexArgs(req.cwd,req.actor,req.thread,req.phase),req.cwd,req.signal,line=>{
+  await run('codex',codexArgs(req.cwd,req.actor,req.thread,req.phase,req.resumed),req.cwd,req.signal,line=>{
     let evt
     try{evt=JSON.parse(line)}catch{return}
     if(evt.type==='thread.started'){
@@ -103,7 +108,7 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
     const {work,prompt,phase,actor}=instructions(dir,g)
     if(label===resumed&&!g.threadId)throw new Error('缺少原会话，无法续作')
     const request=override??prompt
-    const response=await engine({cwd:work,actor,phase,thread:g.threadId,
+    const response=await engine({cwd:work,actor,phase,thread:g.threadId,resumed:label===resumed,
       prompt:label===resumed?continuation(request):request,
       signal,log:record,onThread:id=>{
         bind(g,id)

@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { bind, create, instructions, integrate, savePrototype } from '../workshop/game.ts'
 import { openDraft } from '../workshop/workspace.ts'
-import { runTurns, type Request } from '../workshop/codex.ts'
+import { codexArgs, runTurns, type Request } from '../workshop/codex.ts'
 import { resumeTurns } from '../workshop/resume.ts'
 import { copySource, digestSource, gamePath, repo, sha, writeJSON } from '../workshop/files.ts'
 import { logState, readGame, readMethod } from '../workshop/ledger.ts'
@@ -71,6 +71,11 @@ test('an interrupted first turn continues in the original thread and draft',asyn
     return {id:a,result:'ok',tokens:{input_tokens:5,output_tokens:1}}
   },accept,accept)
   assert.deepEqual(calls.map(c=>[c.phase,c.thread]),[['create',a],['integrate',a]])
+  assert.deepEqual(calls.map(c=>c.resumed),[true,false])
+  // The real argument builder must accept both: round one may only go back to its own session.
+  const notes=calls.map(c=>codexArgs(c.cwd,c.actor,c.thread,c.phase,c.resumed))
+  assert.deepEqual(notes[0].slice(-3),['resume',a,'-'])
+  assert.doesNotMatch(notes[0].find(s=>s.startsWith('developer_instructions='))!,/1214|loopit|底座|接入|INTEGRATION/i)
   assert.equal(calls[0].cwd,draft)
   assert.ok(continued(calls[0],opening))
   assert.doesNotMatch(calls[0].prompt,/1214|loopit|底座/i)

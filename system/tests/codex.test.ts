@@ -87,6 +87,12 @@ test('each round gets only its dispatch note and integration resumes the origina
   for (const text of [note(first), note(next)]) for (const s of sentences) assert.ok(!text.includes(s), s)
   assert.throws(() => codexArgs('/draft', actor, id, 'create'), /新开会话/)
   assert.throws(() => codexArgs('/work', actor, undefined, 'integrate'), /原会话/)
+  // resume hands an interrupted round one back to its own session, with the same closed note.
+  const resumed = codexArgs('/draft', actor, id, 'create', true)
+  assert.deepEqual(resumed.slice(-3), ['resume', id, '-'])
+  assert.equal(note(resumed), note(first))
+  assert.throws(() => codexArgs('/draft', actor, undefined, 'create', true), /新开会话/)
+  assert.deepEqual(codexArgs('/work', actor, id, 'integrate', true), next)
 })
 
 test('new turn delivers stdin, captures the thread, last agent message and JSON usage', posix, async t => {

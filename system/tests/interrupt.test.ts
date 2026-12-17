@@ -1,6 +1,9 @@
 // `resume <编号>` end to end through the CLI. A temporary game library, a fake
 // `codex` as the only executable on PATH and no browser or package manager.
 // Interruptions are real: Ctrl+C reaches the CLI and a crash kills it outright.
+// Every call goes through the real Codex argument builder, so resume must keep
+// the two-round disclosure: an interrupted round one returns to its own session
+// with the round-one note, round two never gets the review again.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -81,10 +84,9 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
     assert.ifError(result.error)
     return result
   }
-  // Expected exit code, or null where only the absence of side effects matters.
-  function cli(exit:number|null,...args:string[]) {
+  function cli(exit:number,...args:string[]) {
     const result=run(...args)
-    if(exit!==null)assert.equal(result.status,exit,result.stderr+' '+result.stdout)
+    assert.equal(result.status,exit,result.stderr+' '+result.stdout)
     return {...result,json:result.stdout.trim()?JSON.parse(result.stdout):undefined}
   }
   const calls=()=>existsSync(log)?readFileSync(log,'utf8').trim().split('\n').map(s=>JSON.parse(s) as Call):[]
@@ -105,7 +107,7 @@ const dead=()=>{
 // A sealed prototype with the foundation installed, as left by a make that
 // stopped during the integration turn. Built from the production functions.
 async function integrating(games:string) {
-  const g=create(games,review,actor,{id})
+  const g=create(games,review,actor,{id,localOnly:true})
   const dir=gamePath(games,id)
   openDraft(dir,g)
   bind(g,A)
@@ -122,23 +124,31 @@ for(const interrupt of ['sigint','kill'] as const){
     f.queue([{write:{'notes.md':'half'},interrupt}])
     const stopped=f.run('make',review,'--id',id,'--local-only')
     if(interrupt==='kill')assert.equal(stopped.signal,'SIGKILL',stopped.stderr)
-    else assert.equal(stopped.status,130,stopped.stderr+stopped.stdout)
+    else {
+      assert.equal(stopped.status,130,stopped.stderr+stopped.stdout)
+      assert.equal(JSON.parse(stopped.stdout).status,'interrupted')
+    }
     const before=readGame(f.dir)
     assert.equal(before.threadId,A)
+    assert.equal(before.localOnly,true)
+    assert.equal(before.status,interrupt==='kill'?'creating':'interrupted')
     assert.ok(before.draft && !before.prototype && !before.current)
     assert.equal(existsSync(join(f.dir,'.writer')),interrupt==='kill')
-    assert.equal(f.cli(0,'status',id).json.status,before.status)
+    const pending=f.cli(0,'status',id).json
+    assert.equal(pending.status,before.status)
+    assert.equal(pending.resume,'npm run -s v4 -- resume '+id)
     assert.equal(f.calls().length,1)
 
     // The resumed turn hands in no index.html, so the seal stops before any
     // browser is needed. Everything up to that point is the production path.
     f.queue([{read:['notes.md'],message:'继续'}])
-    const resumed=f.cli(1,'resume',id,'--local-only')
+    const resumed=f.cli(1,'resume',id)
     assert.equal(f.pending(),0)
     const [first,next]=f.calls()
     assert.equal(f.calls().length,2)
     assert.ok(!first.args.includes('resume'))
     assert.deepEqual(next.args.slice(-3),['resume',A,'-'])
+    assert.ok(next.prompt!==first.prompt && next.prompt.endsWith('\n\n'+first.prompt))
     assert.equal(next.cwd,first.cwd)
     assert.equal(next.cwd,before.draft)
     assert.equal(next.files['notes.md'],'half')
@@ -166,7 +176,7 @@ test('resume continues an interrupted integration in its work copy and keeps the
   const {g,dir}=await integrating(f.games)
   const sealed=g.prototype!.digest
   writeFileSync(join(dir,'work','loopit','NOTES.md'),'half')
-  fail(dir,g,new Error('任务已停止'),true)
+  fail(dir,g,new Error('任务已停止'),true,true)
 
   // The bare foundation fails its audit without pnpm or a browser, which is
   // enough to drive the single repair and the final failure.
@@ -174,7 +184,7 @@ test('resume continues an interrupted integration in its work copy and keeps the
     {read:['loopit/NOTES.md','index.html'],write:{'loopit/NOTES.md':'resumed'}},
     {read:['loopit/NOTES.md'],write:{'loopit/NOTES.md':'repaired'}},
   ])
-  const result=f.cli(1,'resume',id,'--local-only')
+  const result=f.cli(1,'resume',id)
   const [again,repair]=f.calls()
   assert.equal(f.calls().length,2)
   for(const call of [again,repair]){
@@ -184,6 +194,9 @@ test('resume continues an interrupted integration in its work copy and keeps the
     assert.match(developer(call),/loopit\//)
     assert.doesNotMatch(developer(call),/查看给定测评/)
   }
+  assert.ok(again.prompt.endsWith('\n\n'+readFileSync(join(repo,'method/prompts/integrate.md'),'utf8').trim()))
+  // Only the interrupted turn carries the continuation note. The repair is a first dispatch.
+  assert.ok(!repair.prompt.includes(again.prompt.slice(0,again.prompt.indexOf('\n\n'))))
   assert.equal(again.files['loopit/NOTES.md'],'half')
   assert.equal(again.files['index.html'],html)
   assert.equal(repair.files['loopit/NOTES.md'],'resumed')
@@ -202,7 +215,7 @@ test('resume continues an interrupted integration in its work copy and keeps the
   // The repair is spent. Another resume must not start a second one.
   const ledger=readFileSync(join(dir,'game.json'))
   f.queue([{write:{'loopit/NOTES.md':'second repair'}}])
-  f.cli(1,'resume',id,'--local-only')
+  f.cli(1,'resume',id)
   assert.equal(f.calls().length,2)
   assert.equal(readGame(dir).run.repairs,1)
   assert.equal(readGame(dir).status,'failed')
@@ -219,7 +232,7 @@ test('resume finishes an acceptance cut off by a crash without another turn, the
   writeJSON(join(dir,'.switch','intent.json'),{runId:g.run.runId,methodId:g.run.methodId,digest})
   writeJSON(join(dir,'.writer'),{pid:dead(),token:'crashed'})
 
-  const done=f.cli(0,'resume',id,'--local-only').json
+  const done=f.cli(0,'resume',id).json
   assert.equal(f.calls().length,0)
   assert.equal(done.status,'ready')
   assert.equal(done.publication,'local-only')
@@ -231,7 +244,7 @@ test('resume finishes an acceptance cut off by a crash without another turn, the
 
   const ledger=readFileSync(join(dir,'game.json'))
   f.queue([{write:{'loopit/NOTES.md':'redo'}}])
-  f.cli(null,'resume',id,'--local-only')
+  assert.equal(f.cli(0,'resume',id).json.publication,'local-only')
   assert.equal(f.calls().length,0)
   assert.deepEqual(readFileSync(join(dir,'game.json')),ledger)
   assert.ok(!existsSync(join(dir,'releases')))
@@ -241,15 +254,15 @@ test('resume finishes an acceptance cut off by a crash without another turn, the
 test('resume refuses unknown games and live writers without touching anything',posix,async t=>{
   const f=sandbox(t)
   f.queue([{write:{'index.html':html}}])
-  f.cli(1,'resume',id,'--local-only')
-  f.cli(1,'resume','../escape','--local-only')
+  assert.match(f.cli(1,'resume',id).stderr,/未找到游戏/)
+  f.cli(1,'resume','../escape')
   f.cli(1,'resume')
   assert.deepEqual(readdirSync(f.games),[])
 
   const {dir}=await integrating(f.games)
   writeJSON(join(dir,'.writer'),{pid:process.pid,token:'busy'})
   const ledger=readFileSync(join(dir,'game.json'))
-  f.cli(1,'resume',id,'--local-only')
+  assert.match(f.cli(1,'resume',id).stderr,/原操作仍在运行/)
   assert.equal(JSON.parse(readFileSync(join(dir,'.writer'),'utf8')).token,'busy')
   assert.deepEqual(readFileSync(join(dir,'game.json')),ledger)
   assert.equal(f.calls().length,0)
