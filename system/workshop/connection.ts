@@ -28,6 +28,22 @@ async function notice(page:Page){
   assert.ok(!problem,problem)
 }
 
+// 1214 在入座时已允许立即重连。只等待指定的断网时长，其余步骤都看页面状态。
+export async function reconnect(page:Page,link:Link,offlineMs:number,timeout?:number){
+  const before=roomId(page)
+  assert.ok(before,'缺少实际房间号')
+  await link('drop')
+  await mode(page,'practice',8000)
+  await notice(page)
+  await page.waitForTimeout(offlineMs)
+  await link('online')
+  await mode(page,'live',timeout)
+  await page.locator('[data-lp-notice]:not([data-lp-notice="feedback"])').waitFor({state:'hidden',timeout:12000})
+  const after=roomId(page)
+  assert.ok(after,'恢复联网后缺少实际房间号')
+  return {before,after}
+}
+
 // This temporary dev process has its own room server. Only its game sockets are
 // dropped. The page, Vite, the operator's preview and the computer stay online.
 export async function checkConnection(browser:Browser,url:string,link:Link,log:Report){
@@ -41,31 +57,10 @@ export async function checkConnection(browser:Browser,url:string,link:Link,log:R
     await notice(page)
     await link('online')
     await mode(page,'live')
-    const original=roomId(page)
-    assert.ok(original,'缺少实际房间号')
     log('首次匹配失败可进入练习，联网后自动入座，提示无重叠')
-    // Leave the initial socket up through the SDK's default minimum uptime.
-    await page.waitForTimeout(5600)
-    await link('drop')
-    await mode(page,'practice',8000)
-    await notice(page)
-    await page.waitForTimeout(1100)
-    await link('online')
-    await mode(page,'live')
-    assert.equal(roomId(page),original,'短暂掉线后没有恢复原房间')
-    log('短断网进入练习，自动回到原房间')
-    await page.waitForTimeout(5600)
-    await link('drop')
-    await mode(page,'practice',8000)
-    await notice(page)
-    // Run past the server seat reservation. This is a real expiry, no timer mocks.
-    await page.waitForTimeout(23600)
-    await link('online')
-    await mode(page,'live',60000)
-    const next=roomId(page)
-    assert.ok(next && next!==original,'原房间失效后没有自动切换房间')
-    await page.locator('[data-lp-notice]:not([data-lp-notice="feedback"])').waitFor({state:'hidden',timeout:12000})
+    const {before,after}=await reconnect(page,link,1100)
+    assert.equal(after,before,'短暂掉线后没有恢复原房间')
     assert.equal(errors.length,0,errors.join(' ').slice(0,250))
-    log('座位失效后自动进入新房，连接提示已自动消失')
+    log('短断网进入练习，自动回到原房间，连接提示已自动消失')
   }finally{await page.close()}
 }

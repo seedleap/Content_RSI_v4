@@ -168,13 +168,15 @@ try{
   assert.equal(readFileSync(rooms,'utf8').trim().split('\n').length,1)
   assert.deepEqual(game.acceptance.evidence,{core:'verified',action:'tap',steps:1,touch:'single'})
   assert.ok(game.acceptance.tool.includes('首个核心操作'))
+  assert.ok(game.acceptance.tool.includes('首次匹配失败后入座'))
+  assert.ok(game.acceptance.tool.includes('短断网练习与原房恢复'))
   console.log('首轮崩溃、接入断线和返修中断后，按编号续作仍在同一会话完成原型、接入和一次返修，本地验收通过，再次续作不重做也不发布')
 
   const project=join(home,'work','loopit')
   for(const cwd of [project,join(project,'server')]){
     execFileSync('pnpm',['install','--offline','--frozen-lockfile','--ignore-scripts'],{cwd,env:{...env,CI:'true'}})
   }
-  await checkSharedScene(project)
+  await checkSharedScene(project,env.HOME)
 
   const interrupted=cli(1,'publish',game.gameId)
   assert.equal(interrupted.publication,'incomplete')
