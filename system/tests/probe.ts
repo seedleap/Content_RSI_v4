@@ -48,6 +48,10 @@ export function mockCodex(review:string) {
   const work = process.cwd()
   const root = dirname(process.argv[1])
   assert.equal(args[args.indexOf('-C') + 1], '.')
+  assert.equal(args[args.indexOf('-m') + 1], 'gpt-6.3-astra')
+  assert.ok(args.includes('model_reasoning_effort="max"'))
+  assert.ok(args.includes('agents.default_subagent_model="gpt-6.3-astra"'))
+  assert.ok(args.includes('agents.default_subagent_reasoning_effort="max"'))
   assert.ok(!args.includes(work))
   const template = (phase:string) => readFileSync(join(repo, 'method/prompts', phase + '.md'), 'utf8')
   const thread = '11111111-1111-1111-1111-111111111111'

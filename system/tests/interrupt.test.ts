@@ -194,6 +194,10 @@ test('resume continues an interrupted integration in its work copy and keeps the
   assert.equal(f.calls().length,2)
   for(const call of [again,repair]){
     assert.deepEqual(call.args.slice(-3),['resume',A,'-'])
+    assert.equal(call.args[call.args.indexOf('-m')+1],actor.model)
+    assert.ok(call.args.includes('model_reasoning_effort='+JSON.stringify(actor.effort)))
+    assert.ok(call.args.includes('agents.default_subagent_model='+JSON.stringify(actor.model)))
+    assert.ok(call.args.includes('agents.default_subagent_reasoning_effort='+JSON.stringify(actor.effort)))
     assert.equal(call.cwd,join(dir,'work'))
     assert.doesNotMatch(call.prompt,/https?:\/\/example\.org\b/i)
     assert.match(developer(call),/loopit\//)
