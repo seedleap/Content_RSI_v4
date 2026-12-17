@@ -61,6 +61,7 @@ export function mockCodex(review:string) {
   const viewer = args.find(a => a.startsWith('mcp_servers.content_rsi_review.env='))
   if (args.some(a => a.startsWith('--image='))) {
     assert.equal(viewer, undefined, '封面会话不应持有测评工具')
+    assert.equal(process.env.PLAYWRIGHT_HEADLESS_SHELL, undefined, '封面会话不需要沙箱浏览器')
     const drawn = mockCover(args, prompt)
     appendFileSync(turns, 'cover\n')
     console.log(JSON.stringify({type:'thread.started',thread_id:drawn.thread}))
@@ -68,6 +69,10 @@ export function mockCodex(review:string) {
   }
   const instructions = args.find(a => a.startsWith('developer_instructions='))
   assert.ok(instructions, '缺少调度说明')
+  // Every writing round can play its build in the sandbox, with package caches in its workspace.
+  assert.equal(process.env.PLAYWRIGHT_HEADLESS_SHELL, join(root, 'headless-shell'))
+  assert.equal(process.env.npm_config_cache, join(work, '.npm'))
+  assert.equal(process.env.npm_config_store_dir, join(work, '.pnpm-store'))
   const firstRound = !existsSync(project)
   // A resumed first round also watches the original review. Later turns cannot.
   assert.equal(Boolean(viewer), firstRound)

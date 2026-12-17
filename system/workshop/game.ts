@@ -95,7 +95,7 @@ function checkPrototype(folder:string){
   throw new Error('原型没有可用的本地脚本入口')
 }
 
-type Probe = (source:string, digest:string, signal:AbortSignal)=>Promise<void>
+type Probe = (source:string, digest:string, signal:AbortSignal, draft:string)=>Promise<void>
 export async function savePrototype(dir:string,g:Game,signal:AbortSignal,probe?:Probe) {
   if(g.prototype || g.run.phase!=='create')throw new Error('每款游戏的原型只保留一次')
   bind(g,g.threadId)
@@ -106,7 +106,7 @@ export async function savePrototype(dir:string,g:Game,signal:AbortSignal,probe?:
     checkPrototype(tmp)
     const digest=digestSource(tmp)
     const launch=probe??(await import('./preview.ts')).probePrototype
-    await launch(tmp,digest,signal)
+    await launch(tmp,digest,signal,draft)
     signal.throwIfAborted()
     assertDigest(tmp,digest)
     assertDigest(workPath(dir,g),digest)

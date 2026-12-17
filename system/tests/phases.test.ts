@@ -38,7 +38,8 @@ function fixture(t:TestContext) {
   const root=realpathSync(mkdtempSync(join(tmpdir(),'Content_RSI_v4-phases-')))
   const bin=join(root,'bin'), home=join(root,'home'), games=join(root,'games'), temp=join(root,'tmp')
   for(const path of [bin,home,games,temp])mkdirSync(path)
-  const log=join(root,'calls.jsonl'), plan=join(root,'plan.json')
+  const log=join(root,'calls.jsonl'), plan=join(root,'plan.json'), shell=join(root,'headless-shell')
+  writeFileSync(shell,'#!/bin/sh\n',{mode:0o700})
   writeFileSync(join(bin,'codex'),`#!${process.execPath}
 const fs=require('node:fs'),path=require('node:path')
 const log=${JSON.stringify(log)},planFile=${JSON.stringify(plan)}
@@ -67,14 +68,14 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:3,output_t
 `,{mode:0o700})
   const original=process.env
   process.env={PATH:bin,HOME:home,CODEX_HOME:home,TMPDIR:temp,LANG:'zh_CN.UTF-8',
-    CONTENT_RSI_V4_GAMES_DIR:games,...secrets}
+    CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_HEADLESS_SHELL:shell,...secrets}
   t.after(()=>{
     process.env=original
     rmSync(root,{recursive:true,force:true})
   })
   const calls=()=>existsSync(log)?readFileSync(log,'utf8').trim().split('\n').map(s=>JSON.parse(s) as Call):[]
   const queue=(steps:Step[])=>writeFileSync(plan,JSON.stringify(steps))
-  return {root,home,games,temp,calls,queue}
+  return {root,home,games,temp,shell,calls,queue}
 }
 const option=(call:Call,key:string)=>{
   const value=call.args.find(a=>a.startsWith(key+'='))
@@ -113,14 +114,25 @@ test('round one sees only the review, round two only the prototype and foundatio
     {write:{'loopit/NOTES.md':'repaired'},read:['loopit/NOTES.md']},
   ])
   let checks=0
+  const probed:string[]=[]
   const ready=await runTurns(dir,g,signal,()=>{},invoke,async()=>{
     if(++checks===1)throw new Error('needs fix: 缺少游戏专属的双端同步测试')
     return verified
-  },async()=>{})
+  },async(_source,_digest,_signal,draft)=>{probed.push(draft)})
   const [first,second,repair]=f.calls()
   assert.equal(f.calls().length,3)
   const hidden=[g.gameId,g.run.runId,title,f.games,secrets.CONTENT_RSI_V4_STAGING_HOME,secrets.CONTENT_RSI_V4_PROD_HOME]
   for(const call of [first,second,repair])common(call,f.home,hidden)
+  // Every writer can play its own build inside the sandbox. Package caches stay
+  // in excluded folders of its workspace, so they are never sealed or digested.
+  for(const call of [first,second,repair]){
+    assert.equal(call.env.PLAYWRIGHT_HEADLESS_SHELL,f.shell)
+    assert.equal(call.env.npm_config_cache,join(call.cwd,'.npm'))
+    assert.equal(call.env.npm_config_store_dir,join(call.cwd,'.pnpm-store'))
+    assert.match(instructions(call),/PLAYWRIGHT_HEADLESS_SHELL.*--single-process/)
+  }
+  // The seal's offline install reads the caches the session filled in its draft.
+  assert.deepEqual(probed,[first.cwd])
 
   // Round one: a fresh session in an empty folder outside the repository and
   // the game library. It has the review link and nothing about the foundation.
