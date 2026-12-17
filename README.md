@@ -104,6 +104,8 @@ python3 system/feedback.py data "$GAME" --hours 24 --event cycle_complete --fiel
 
 数据缺失或异常按[查询与排障](.agents/skills/loopit-content-iteration/references/02-查询数据.md)查因、修复并重读原窗。编号查数和自动纳入核正式端与本地签收件，发布仍检查双端。`data --page 2` 可继续查看低频事件。新增定量字段由运营方在读端与采集端配置同一份私有 `LOOPIT_FIELD_POLICY` JSON，格式为 `{"正式项目 UUID":{"字段名":"int"}}`，可选 `int`、`number`、`bool`。作品清单还须声明事件与元素。私有采集、凭据和作品数据均不进仓。
 
+如果后台任务没有桌面目录读取权限，先将前台 `python3 system/feedback.py scope` 的结果保存到运营方私有目录的 `catalog.json`。在主目录的 `.scratch/collector.json` 写入 `{"catalog":"该文件的绝对路径"}`。标准首发、更新公开后，CLI 会刷新这份项目清单。未配置时不写，更新失败会保留原文件并提示。后台只读取导出的清单，无需读取游戏源码。
+
 按[唤醒与交接](.agents/skills/loopit-content-iteration/references/09-唤醒与交接.md)设置复核节点。`python3 system/wake.py --card "$CARD" --report "$REPORT"` 默认只预览。只有指定已授权的原会话并启动检查任务才会续接。严禁把提交到作品里的标识自动当作收件人。
 
 ### 首发随包实验

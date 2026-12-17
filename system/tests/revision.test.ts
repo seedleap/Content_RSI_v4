@@ -11,7 +11,7 @@ import { readGame, type Game, type Evidence } from '../workshop/ledger.ts'
 import { commands, project } from '../release/loopit.ts'
 import { latest, publishTarget } from '../release/index.ts'
 import { noRevision, revise } from '../revision.ts'
-import { launchCard, confirmLaunch, launchPaths, checkLaunch } from '../trial.ts'
+import { launchCard, confirmLaunch, launchPaths, checkLaunch, refreshCatalog } from '../trial.ts'
 import { create, bind, instructions, savePrototype, integrate } from '../workshop/game.ts'
 import { openDraft } from '../workshop/workspace.ts'
 import { createGameEvents, validTrack } from '../../method/foundation/1214/src/events.ts'
@@ -233,6 +233,51 @@ test('实验卡示例只读预检，拒绝错项目且不创建副本',t=>{
     {encoding:'utf8',env:{...process.env,CONTENT_RSI_V4_GAMES_DIR:dirname(dir)}})
   assert.equal(JSON.parse(scope.stdout).ready[0].project,latest(dir,'prod')!.projectId)
   assert.equal(plan(other).status,1)
+})
+
+test('前台只更新明确配置的采集清单。失败不覆盖上一版',t=>{
+  const {dir,cur,remove}=setup()
+  t.after(remove)
+  const catalog=join(dirname(dir),'catalog.json'), cfg=join(dirname(dir),'collector.json')
+  const warnings:string[]=[]
+  writeJSON(catalog,{mode:'discovery_only',ready:[]})
+  writeJSON(cfg,{catalog})
+  refreshCatalog(dirname(dir),m=>warnings.push(m),cfg)
+  const first=readFileSync(catalog,'utf8')
+  assert.equal(JSON.parse(first).ready[0].project,latest(dir,'prod')!.projectId)
+  assert.ok(!first.includes(cur))
+  assert.equal(warnings.length,0)
+  rmSync(join(dir,'releases/prod.json'))
+  refreshCatalog(dirname(dir),m=>warnings.push(m),cfg)
+  assert.equal(warnings.length,1)
+  assert.equal(readFileSync(catalog,'utf8'),first)
+})
+
+test('旧清单给出事件线索，但不会授权采集筛选字段或忽略新版清单',t=>{
+  const {dir,cur,remove}=setup()
+  t.after(remove)
+  mkdirSync(join(cur,'record'))
+  const outcome={event:'cycle_complete',element:'delivered',match:{coins:1}}
+  writeJSON(join(cur,'record/telemetry.json'),{schema:1,coreLoop:outcome,extra:[outcome,{event:'other',element:'hint'}]})
+  const info=()=>{
+    const p=spawnSync(process.platform==='win32'?'python':'python3',['-B','-X','utf8',join(repo,'system/feedback.py'),'identify',readGame(dir).gameId],
+      {encoding:'utf8',env:{...process.env,CONTENT_RSI_V4_GAMES_DIR:dirname(dir)}})
+    assert.equal(p.status,0,p.stdout||p.stderr)
+    return JSON.parse(p.stdout)
+  }
+  const legacy=info()
+  assert.equal(legacy.registry,'legacy')
+  assert.equal(legacy.eventCount,2)
+  assert.equal(legacy.primaryEvent,'cycle_complete:delivered')
+  assert.deepEqual(legacy.fields,[])
+  for(const invalid of [{schema:2},[]]){
+    writeJSON(join(cur,'record/telemetry.json'),invalid)
+    const bad=info()
+    assert.equal(bad.registry,'invalid')
+    assert.equal(bad.binding.project,latest(dir,'prod')!.projectId)
+  }
+  writeJSON(join(cur,'telemetry.json'),{events:[{eventType:'result',elementId:'balance',fields:['coins']}]})
+  assert.deepEqual(info().fields,[['result','balance','coins']])
 })
 
 test('旧作按原编号准备实验草稿，不编造新回执或开放发布',async t=>{
