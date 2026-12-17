@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { after, before, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { Chrome } from '../review/cdp.ts'
+import { Chrome, chromeEndpoint } from '../review/cdp.ts'
 import { endReview } from '../review/client.ts'
 
 const binary = process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
@@ -231,10 +231,26 @@ test('parallel sessions watch the review in separate silent windows without dist
   assert.ok(!existsSync(socket), '空闲后代理退出')
 })
 
-test('an unreachable Chrome explains how to allow the connection', {skip}, async () => {
-  const v = viewer({CONTENT_RSI_V4_CHROME: 'ws://127.0.0.1:9/devtools/browser/none', CONTENT_RSI_V4_REVIEW_SOCKET: join(root, 'u', 'broker.sock')})
+test('zero linger still accepts the first client and reports an unreachable Chrome', {skip}, async () => {
+  const v = viewer({CONTENT_RSI_V4_CHROME: 'ws://127.0.0.1:9/devtools/browser/none', CONTENT_RSI_V4_CHROME_LINGER_MS: '0',
+    CONTENT_RSI_V4_REVIEW_SOCKET: join(root, 'u', 'broker.sock')})
   const r = await v.tool('review_open')
   assert.ok(r.error)
   assert.match(r.text, /chrome:\/\/inspect\/#remote-debugging/)
   v.child.stdin!.end()
+})
+
+test('Chrome discovery only accepts a local debugging connection', async t => {
+  const env = process.env
+  process.env = {...env, CONTENT_RSI_V4_CHROME: 'http://localhost:9222'}
+  t.after(() => { process.env = env })
+  let webSocketDebuggerUrl = 'ws://example.org/devtools/browser/not-local'
+  t.mock.method(globalThis, 'fetch', async (url:URL, init:RequestInit) => {
+    assert.equal(url.href, 'http://localhost:9222/json/version')
+    assert.equal(init.redirect, 'error')
+    return Response.json({webSocketDebuggerUrl})
+  })
+  await assert.rejects(chromeEndpoint(), /只能指向本机/)
+  webSocketDebuggerUrl = 'ws://127.0.0.1:9222/devtools/browser/local'
+  assert.equal(await chromeEndpoint(), webSocketDebuggerUrl)
 })

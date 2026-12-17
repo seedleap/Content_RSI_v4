@@ -216,11 +216,11 @@ export class Broker {
     })
   }
 
-  private schedule() {
+  private schedule(delay = this.chrome ? LINGER : Math.min(LINGER, 60000)) {
     clearTimeout(this.exitTimer)
     const busy = this.clients.size || [...this.sessions.values()].some(s => s.view || s.opening)
     if (busy) return
-    this.exitTimer = setTimeout(() => this.shutdown(), this.chrome ? LINGER : Math.min(LINGER, 60000))
+    this.exitTimer = setTimeout(() => this.shutdown(), delay)
     this.exitTimer.unref?.()
   }
 
@@ -230,7 +230,9 @@ export class Broker {
     this.log('exit')
     this.onExit()
   }
-  start() { this.schedule() }
+  // The launcher polls for the new socket for up to ten seconds. Even with
+  // zero linger, keep the listener alive until that first client can connect.
+  start() { this.schedule(15000) }
 }
 
 async function main(socket:string) {

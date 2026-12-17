@@ -19,6 +19,14 @@ function activePort() {
 
 export const setupHint = '请在本机 Chrome 打开 chrome://inspect/#remote-debugging 启用远程调试，Chrome 询问时点“允许”'
 
+function localEndpoint(value:string) {
+  const url = URL.parse(value)
+  if (!url || url.username || url.password || !['ws:', 'http:'].includes(url.protocol) ||
+    !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))
+    throw new Error('CONTENT_RSI_V4_CHROME 只能指向本机的 ws:// 或 http:// 调试地址')
+  return url
+}
+
 // CONTENT_RSI_V4_CHROME accepts a browser WebSocket URL or a local http://host:port endpoint.
 export async function chromeEndpoint(signal?:AbortSignal) {
   const value = process.env.CONTENT_RSI_V4_CHROME?.trim()
@@ -27,14 +35,14 @@ export async function chromeEndpoint(signal?:AbortSignal) {
     if (!found) throw new Error('未找到已开启远程调试的桌面 Chrome。' + setupHint)
     return found
   }
-  const url = URL.parse(value)
-  if (!url || !['ws:', 'http:'].includes(url.protocol) || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))
-    throw new Error('CONTENT_RSI_V4_CHROME 只能指向本机的 ws:// 或 http:// 调试地址')
+  const url = localEndpoint(value)
   if (url.protocol === 'ws:') return url.href
-  const response = await fetch(new URL('/json/version', url), {signal: AbortSignal.any([AbortSignal.timeout(5000), ...(signal ? [signal] : [])])})
+  const response = await fetch(new URL('/json/version', url), {
+    redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(5000), ...(signal ? [signal] : [])]),
+  })
   const ws = String((await response.json() as {webSocketDebuggerUrl?:string}).webSocketDebuggerUrl ?? '')
   if (!ws.startsWith('ws://')) throw new Error('调试地址没有返回浏览器连接')
-  return ws
+  return localEndpoint(ws).href
 }
 
 type Handler = (params:any, sessionId?:string) => void

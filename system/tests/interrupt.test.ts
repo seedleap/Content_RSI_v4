@@ -155,6 +155,9 @@ for(const interrupt of ['sigint','kill'] as const){
     for(const root of [repo,f.games])assert.ok(!inside(next.cwd,root))
     // Resuming must not leak round two into round one.
     assert.equal(developer(next),developer(first))
+    const viewers=[first,next].map(call=>call.args.find(arg=>arg.startsWith('mcp_servers.content_rsi_review.env=')))
+    for(const config of viewers)assert.ok(config?.includes('CONTENT_RSI_V4_REVIEW_URL='+JSON.stringify(review)))
+    assert.notEqual(viewers[0],viewers[1], '首轮续作用新的观看窗口连接同一测评')
     assert.doesNotMatch(developer(next)+next.prompt,foundation)
     assert.ok(!Object.keys(next.env).some(key=>/^CONTENT_RSI|^LOOPIT/i.test(key)))
 
@@ -193,6 +196,7 @@ test('resume continues an interrupted integration in its work copy and keeps the
     assert.doesNotMatch(call.prompt,/https?:\/\/example\.org\b/i)
     assert.match(developer(call),/loopit\//)
     assert.doesNotMatch(developer(call),/查看给定测评/)
+    assert.ok(!call.args.some(arg=>arg.includes('mcp_servers.content_rsi_review.')||arg.includes(review)))
   }
   assert.ok(again.prompt.endsWith('\n\n'+readFileSync(join(repo,'method/prompts/integrate.md'),'utf8').trim()))
   // Only the interrupted turn carries the continuation note. The repair is a first dispatch.
