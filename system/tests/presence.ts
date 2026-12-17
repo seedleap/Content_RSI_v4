@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { chromium, type Page } from 'playwright'
 import { openGame } from '../workshop/check.ts'
+import { reconnect } from '../workshop/connection.ts'
 import { cleanEnv } from '../workshop/runtime.ts'
 
 type Actor = { id:string, name:string, x:number, y:number }
@@ -30,11 +31,13 @@ async function move(page:Page, actor:Actor) {
 }
 
 // Only for writeProbe's temporary game. Neither the host network nor any real account is used.
-export async function checkSharedScene(cwd:string) {
+export async function checkSharedScene(cwd:string, home:string) {
   const local = openGame(cwd, new AbortController().signal, console.log, true)
   try {
     const url = await local.ready
-    const browser = await chromium.launch({channel:process.env.CONTENT_RSI_V4_BROWSER || 'chrome', env:cleanEnv()})
+    const browser = await chromium.launch({
+      channel:process.env.CONTENT_RSI_V4_BROWSER || 'chrome', env:{...cleanEnv(),HOME:home,TMPDIR:home},
+    })
     try {
       const errors:string[] = []
       async function join(width:number, height:number) {
@@ -91,8 +94,14 @@ export async function checkSharedScene(cwd:string) {
       await both()
       await b.close()
       await scene(a,first,[one])
+      // 仅在底座样例上等待最后一位玩家的 20 秒保座期真实过期。
+      const {before,after} = await reconnect(a,local.link,23600,60000)
+      assert.notEqual(after,before,'原房间失效后没有自动切换房间')
+      await a.locator('[data-lp-head][data-own=true]').waitFor({state:'visible'})
+      await a.close()
       assert.deepEqual(errors,[])
       console.log('双端通过触控计分、昵称、双向移动、断网恢复、进度保留和离座检查')
+      console.log('底座长断网回归通过，座位失效后自动进入新房，连接提示已消失')
     } finally { await browser.close() }
   } finally { await local.close() }
 }

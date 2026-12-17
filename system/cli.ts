@@ -51,7 +51,7 @@ function acceptance(g:Game) {
   const e = evidenceOf(g)
   if (!e) return undefined
   const {digest:_, ...evidence} = e
-  const tool = ['构建与房间测试','底座文件未改','官方房间检查','双端进房与昵称','五语首屏无桌面引导','断线练习与回座']
+  const tool = ['构建与房间测试','底座文件未改','官方房间检查','双端进房与昵称','五语首屏无桌面引导','首次匹配失败后入座','短断网练习与原房恢复']
   const self = ['README 记录的新手引导、音效、三档竖屏与帧率实测']
   const unverified = ['云存档读写与重进','真机与线上弱网']
   if (e.touch==='combo') tool.push('双指组合操作')
