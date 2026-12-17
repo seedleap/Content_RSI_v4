@@ -7,6 +7,7 @@ import { readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
 import { safeLine } from './workshop/runtime.ts'
 import { autoRelease } from './release/automatic.ts'
 import { latest, type Receipt } from './release/index.ts'
+import { recommend } from './recommend/index.ts'
 
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
@@ -16,7 +17,10 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        --local-only 仅做本地成品。--id 指定未使用的新编号。
   status <编号>   查本机制作记录与两端最近回执
   play <编号>     启动本地试玩，按 Ctrl+C 停止
-  publish <编号>  公开发布已验收成品或核对上次未决任务`
+  publish <编号>  公开发布已验收成品或核对上次未决任务
+  recommend <编号> [--status | --apply [--vv 500]]
+       给已上线的正式版申请推荐。默认只做本机预检，--status 查询线上名单，
+       --apply 实际写入推荐名单（默认 500 VV）。`
 const log = (s:string) => console.error(safeLine(s))
 const message = (e:unknown) => e instanceof SyntaxError ? '本机记录解析失败，请核对档案' :
   safeLine(e instanceof Error ? e.message : String(e)).replace(/[\r\n]+/g,' ')
@@ -104,10 +108,28 @@ async function make(value:string, args:string[]) {
   }
 }
 
+// Independent of make/publish. Preflight only reads local records; querying may
+// settle a local receipt and applying writes the list, so both take the game lock.
+async function recommendation(value:string, args:string[]) {
+  const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
+    status:{type:'boolean'}, apply:{type:'boolean'}, vv:{type:'string'},
+  }})
+  if (positionals.length) throw new Error(help)
+  const dir = gamePath(root,value)
+  const run = () => recommend(dir,readGame(dir),values,signal)
+  if (values.status || values.apply) recoverLock(dir)
+  const r = values.status || values.apply ? await withLock(dir,run) : await run()
+  if (!process.stdout.isTTY) return console.log(JSON.stringify(r))
+  const mode = {preflight:'推荐预检通过',status:'推荐查询',apply:'推荐已处理'}[r.mode]
+  console.log([r.gameId,mode,'本机记录 '+(r.status ?? '无'),r.vv && r.vv+' VV',
+    'currentVv' in r && '名单当前 '+(r.currentVv ?? '无此项目')].filter(Boolean).join('  '))
+}
+
 async function main([command,value,...args]:string[]) {
   if (!command || ['help','--help','-h'].includes(command)) return console.log(help)
   if (!value || value.startsWith('-')) throw new Error(help)
   if (command==='make') return make(value,args)
+  if (command==='recommend') return recommendation(value,args)
   if (args.length || !['status','play','publish'].includes(command)) throw new Error(help)
   const dir = gamePath(root,value)
   if (command==='status') return print(summary(dir,readGame(dir)))

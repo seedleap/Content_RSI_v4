@@ -29,6 +29,31 @@ npm run -s v4 -- play game_1217_0001
 - `status` 只读取本机记录。`ready` 表示制作通过，`live` 表示已收到当前成品的双号公开回执。`incomplete` 时保留成品，用 `publish` 核对原任务。若无法确认提交结果，保留回执并人工核实，勿删除记录重发。
 - 重定向标准输出时，结果为一个 JSON 对象，进度写入标准错误。
 
+## 申请推荐
+
+正式号公开上线后，可单独给当前成品申请首批推荐。`make` 和 `publish` 不会自动申请。
+
+```sh
+npm run -s v4 -- recommend game_1217_0001            # 预检：只读本机记录，不联网
+npm run -s v4 -- recommend game_1217_0001 --status   # 查询：复核正式版并读取名单，不改名单
+npm run -s v4 -- recommend game_1217_0001 --apply    # 申请：默认 500 VV，可加 --vv <数量>
+```
+
+**`--apply` 会改真实推荐名单**，获准后再执行。项目号只取自本作 `releases/prod.json`。每次联网都会复核正式版仍公开、构建一致、审核通过，测试项目不会写入。新项目放到名单首位，其他项目的顺序和额度不变。名单中已有的项目不会被置顶、补量或改额。
+
+每个正式发布（`releaseId`）只留一份 `recommendations/<releaseId>.json`，同一发布至多提交一次：
+
+| 状态 | 含义 |
+| --- | --- |
+| `synced` | 已写入并回读核对整张名单。再次申请直接返回原结果 |
+| `already_present` | 名单中已有相同额度，本次没有新增投放 |
+| `not_submitted` | 写入前失败，或名单版本已被其他会话更新。未写入，可重新申请 |
+| `pending` / `unknown` | 结果未确认，禁止重发。先 `--status`：名单版本已变且整张名单与计划一致时补记 `synced`，否则保留记录，人工核实 |
+
+查询结果中的 `currentVv` 是名单当前的配置量，`null` 表示不在名单中。名单同步不代表实际曝光，曝光需从数据端另查。
+
+推荐沿用本机 `explore_pid_queue.py` 和它自己的登录配置，保留原工具的测试项目检查、写锁、写入前备份和版本核对。需要 Python 3。工具默认位于 `.Content_RSI_v4/tools/explore_pid_queue.py`（本机链接，不进 Git），也可用 `CONTENT_RSI_V4_EXPLORE_TOOL` 指定绝对路径。配置默认由工具决定，可用 `CONTENT_RSI_V4_EXPLORE_CONFIG` 指定绝对路径。正式账号与发布相同。HTTP 401、403（含 Cloudflare 1010）和 429 只报归类后的原因，不输出原始响应或凭据。
+
 ## 文件与账号
 
 `method/prompts/` 存两轮提示词，`method/foundation/1214/` 是完整底座。每款作品都在 `games/<编号>/`，原型在 `prototype/`，工作副本在 `work/`，签收源码在 `current/`，回执在 `releases/`。游戏库不进 Git，请单独备份。
@@ -45,4 +70,4 @@ npm test
 npm run test:workflow
 ```
 
-最后一项使用临时游戏库、真实底座、Chrome 和本机联机房间。模型与双号发布使用测试替身，不会公开游戏。
+最后一项使用临时游戏库、真实底座、Chrome 和本机联机房间。模型与双号发布使用测试替身，不会公开游戏。推荐测试使用假的 Loopit 和 `explore_pid_queue.py`，不会访问真实名单。

@@ -28,10 +28,10 @@ function sandbox(t:TestContext) {
   return {home,games,game,cli}
 }
 
-test('the CLI exposes four operations and rejects unsupported options before creation',t=>{
+test('the CLI exposes its operations and rejects unsupported options before creation',t=>{
   const {cli,game}=sandbox(t)
   const usage=cli(0,'--help').stdout
-  for (const verb of ['make','status','play','publish']) assert.match(usage,new RegExp('  '+verb+' '))
+  for (const verb of ['make','status','play','publish','recommend']) assert.match(usage,new RegExp('  '+verb+' '))
   cli(1,'make',url,'--id',id,'--notify')
   cli(1,'make',url,'--id','../escape')
   cli(1,'make',url,'--local-only','false')
