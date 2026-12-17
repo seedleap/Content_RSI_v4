@@ -19,7 +19,7 @@ function load<T>(path:string):T|undefined {
   catch {throw new Error('正式号配置或绑定无法解析')}
 }
 
-function selectOfficial(profiles:string, expected?:string, alias?:string) {
+function officialPool(profiles:string) {
   const cfg=load<Pool>(join(homedir(),'.loopit-publisher-private/official-accounts.json'))
   check(cfg?.allocationMode==='random' && Array.isArray(cfg.splitAccounts) && cfg.accounts,'缺少正式号随机分配配置')
   const pool=cfg.splitAccounts.map(key=>{
@@ -33,6 +33,11 @@ function selectOfficial(profiles:string, expected?:string, alias?:string) {
     return {accountId:row.id,home,profile:sha(home)}
   })
   check(pool.length>0 && new Set(pool.map(x=>x.profile)).size===pool.length,'正式号池为空或有重复账号')
+  return pool
+}
+
+function selectOfficial(profiles:string, expected?:string, alias?:string) {
+  const pool=officialPool(profiles)
   const picked=expected ? pool.find(x=>x.profile===expected && (!alias||x.accountId===alias))
     : pool[randomInt(pool.length)]
   check(picked,'原正式号已停用、移除或目录变化，停止发布，不更换账号')
@@ -48,10 +53,26 @@ function explicit(key:string){
   return {home,profile:sha(home)}
 }
 
-export function configureAccounts(dir:string) {
+function accountPaths() {
   const env=process.env
   const custom=env.CONTENT_RSI_V4_GAMES_DIR!==undefined ||
     env.CONTENT_RSI_V4_STAGING_HOME!==undefined || env.CONTENT_RSI_V4_PROD_HOME!==undefined
+  const profiles=join(homedir(),'.loopit-profiles')
+  const binary=env.CONTENT_RSI_V4_LOOPIT_BIN ?? (custom ? undefined : join(homedir(),'.loopit-ops/toolkits/current/runtime/bin/launch-loopit'))
+  return {profiles,custom,binary}
+}
+
+// 按 PID 查找已归属的正式项目，不随机分配账号，也不创建作品绑定。
+export function recommendationAccounts() {
+  const {profiles,custom,binary}=accountPaths()
+  const homes=custom ? [explicit('CONTENT_RSI_V4_PROD_HOME').home] : officialPool(profiles).map(p=>p.home)
+  const staging=process.env.CONTENT_RSI_V4_STAGING_HOME ?? join(profiles,'staging')
+  check(!existsSync(staging) || !homes.includes(realpathSync(staging)),'测试与正式账号目录必须分开')
+  return {homes,binary}
+}
+
+export function configureAccounts(dir:string) {
+  const {profiles,custom,binary}=accountPaths()
   const folder=join(dir,'releases'), file=join(folder,'official.json')
   const entry=lstatSync(folder,{throwIfNoEntry:false})
   check(!entry||entry.isDirectory(),'发布档案目录异常')
@@ -61,7 +82,6 @@ export function configureAccounts(dir:string) {
   check(!saved || (saved.gameId===gameId && saved.accountId && saved.profile),'正式号绑定不完整或作品不符')
   check(!prior || (prior.gameId===gameId && prior.profile && (!saved || saved.profile===prior.profile)),'正式号与既有发布回执不符')
   const expected=saved?.profile??prior?.profile
-  const profiles=join(homedir(),'.loopit-profiles')
   const staging=custom ? explicit('CONTENT_RSI_V4_STAGING_HOME') : {home:realpathSync(join(profiles,'staging')),profile:''}
   if(!custom){
     regular(join(staging.home,'credentials.json'),'测试号登录文件')
@@ -71,7 +91,6 @@ export function configureAccounts(dir:string) {
     : selectOfficial(profiles,expected,saved?.accountId)
   check(!expected || prod.profile===expected,'指定的正式号与首次分配的账号不符')
   check(prod.home!==staging.home,'测试与正式账号目录必须分开')
-  const binary=env.CONTENT_RSI_V4_LOOPIT_BIN ?? (custom ? undefined : join(homedir(),'.loopit-ops/toolkits/current/runtime/bin/launch-loopit'))
   if(binary!==undefined){
     check(isAbsolute(binary),'CONTENT_RSI_V4_LOOPIT_BIN 必须是可执行文件的绝对路径')
     accessSync(binary,constants.X_OK)
