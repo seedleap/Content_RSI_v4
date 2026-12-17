@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assertDigest, copySource, digestSource, nextGameId, validGame } from './files.ts'
-import { checkHash, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
+import { checkHash, knownChecks, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
 import { foundationDigest, installBase, restorePinned } from './foundation.ts'
 import { verify } from './check.ts'
 import { verifyPlay } from './touch.ts'
@@ -149,8 +149,9 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
   try {
     assertDigest(join(dir,'prototype'),g.prototype.digest)
     const method=readMethod(dir,g.run.methodId)
-    if(method.checksHash!==checkHash())throw new SetupError('验收方法已变化，请核对原任务')
+    if(!knownChecks(method.checksHash))throw new SetupError('验收方法已变化，请核对原任务')
     if(method.foundationHash!==foundationDigest())throw new SetupError('1214 底座已变化，请核对原任务')
+    if(method.checksHash!==checkHash())log('本作按精简前的验收方法建档，改按当前验收核对')
     const restored=restorePinned(input)
     const note=restored.length?'工坊已把 '+restored.join('、')+' 恢复为 1214 原版，本作改动请写在 Game.tsx、view.ts、rules.ts 等玩法文件中。':''
     if(note)log(note)

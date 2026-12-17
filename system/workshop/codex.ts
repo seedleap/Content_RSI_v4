@@ -137,12 +137,17 @@ export async function runTurns(dir:string,g:Game,signal:AbortSignal,log:Report,e
 const clock=(t:number)=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0')
 // Round one must have received frames of the review video itself. The verdict rests on
 // the viewer's record, written as frames went back to the session, not on the report's wording.
-function sawReview(file:string,report:Report){
+// A round one from before the record keeps the old verdict on its report, unless it watched since.
+function sawReview(file:string,report:string,log:Report){
   const seen=viewed(file)
-  if(!seen)return
+  if(!seen){
+    if(/无法观看|未能观看|无法访问测评|无法播放测评/i.test(readFileSync(report,'utf8')))
+      throw new Error('测评无法观看，请检查浏览器或链接')
+    return
+  }
   if(!seen.frames)throw new Error('测评无法观看：首轮没有拿到测评视频画面'+
     (seen.error?'，观看工具报告：'+seen.error:seen.calls?'':'，会话没有调用观看工具'))
-  report('首轮看到测评画面 '+seen.frames+' 张，连续播放 '+clock(seen.played)+(seen.duration?' / 全长 '+clock(seen.duration):''))
+  log('首轮看到测评画面 '+seen.frames+' 张，连续播放 '+clock(seen.played)+(seen.duration?' / 全长 '+clock(seen.duration):''))
 }
 
 // Runs every stage that is not finished yet. resumed names a turn that may have been
@@ -186,12 +191,13 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
       if(!g.prototype){
         if(!g.draft)openDraft(dir,g)
         if(!finished(dir,g,'create')){
-          // An existing record marks a round one that had the viewer. Older productions have none.
-          appendFileSync(viewing,'',{mode:0o600})
+          // An existing record marks a round one that had the viewer from its first dispatch.
+          // A session bound before records existed gets one only once it watches again.
+          if(!g.threadId || existsSync(viewing))appendFileSync(viewing,'',{mode:0o600})
           await turn('create')
         }
         // Judge the stored record, so a stop right after the turn cannot skip the verdict.
-        sawReview(viewing,record)
+        sawReview(viewing,join(reports,'create.md'),record)
         savePrototype(dir,g)
       }
       integrate(dir,g)

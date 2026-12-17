@@ -48,13 +48,18 @@ function receipt(r?:Receipt) {
 }
 
 // 区分工坊实测、制作会话自报和尚未验证的范围。旧作品没有证据记录时不列出。
+// 精简前签收的证据带 touch 字段，按当时的验收范围列出。
 function acceptance(g:Game) {
   const e = evidenceOf(g)
   if (!e) return undefined
   const {digest:_, ...evidence} = e
-  const tool = ['底座固定文件与原版一致','构建与房间测试','官方房间检查','双端独立进入同一房间']
-  const self = ['README 记录的玩法、联机、语言、竖屏、触控、引导、音效与性能实测']
-  const unverified = ['云存档读写与重进','本作断网恢复','真机与线上弱网']
+  const legacy = e.touch!==undefined
+  const tool = legacy ? ['构建与房间测试','底座文件未改','官方房间检查','双端进房与昵称','五语首屏无桌面引导','断线练习与回座']
+    : ['底座固定文件与原版一致','构建与房间测试','官方房间检查','双端独立进入同一房间']
+  const self = [legacy ? 'README 记录的新手引导、音效、三档竖屏与帧率实测' : 'README 记录的玩法、联机、语言、竖屏、触控、引导、音效与性能实测']
+  const unverified = legacy ? ['云存档读写与重进','真机与线上弱网'] : ['云存档读写与重进','本作断网恢复','真机与线上弱网']
+  if (e.touch==='combo') tool.push('双指组合操作')
+  else if (legacy) self.push('单指玩法声明')
   if (e.core==='verified') tool.push('首个核心操作')
   else unverified.unshift('首个核心操作')
   return {evidence,tool,self,unverified}

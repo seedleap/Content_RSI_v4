@@ -144,16 +144,25 @@ test('status is read-only and distinguishes local acceptance, partial and confir
   const g=create(games,url,actor,{id})
   const current={runId:g.run.runId,methodId:g.run.methodId,digest:'a'.repeat(64)}
   const file=join(game,'game.json')
-  // Older records also carry the retired touch result. It is shown as recorded.
+  const query=()=>JSON.parse(cli(0,'status',id).stdout)
+  // The current acceptance: build, room check, two clients in one room and the first core action.
+  writeJSON(file,{...g,status:'ready',current,run:{...g.run,phase:'done'},
+    evidence:{core:'verified',action:'tap',steps:1,digest:current.digest}})
+  const lean=query().acceptance
+  assert.deepEqual(lean.tool,['底座固定文件与原版一致','构建与房间测试','官方房间检查','双端独立进入同一房间','首个核心操作'])
+  assert.deepEqual(lean.unverified,['云存档读写与重进','本作断网恢复','真机与线上弱网'])
+  // Records signed before it carry the retired touch result and list what was checked then.
   const evidence={core:'unverified',problem:'首个核心操作回放未通过',touch:'single',digest:current.digest}
   writeJSON(file,{...g,status:'ready',current,evidence,run:{...g.run,phase:'done'}})
   const before=readFileSync(file)
-  const query=()=>JSON.parse(cli(0,'status',id).stdout)
   const local=query()
   assert.equal(local.publication,'local-only')
   assert.deepEqual(local.acceptance.evidence,{core:'unverified',problem:'首个核心操作回放未通过',touch:'single'})
   assert.ok(local.acceptance.tool.includes('官方房间检查'))
-  assert.ok(local.acceptance.tool.includes('双端独立进入同一房间'))
+  assert.ok(local.acceptance.tool.includes('五语首屏无桌面引导'))
+  assert.ok(local.acceptance.tool.includes('断线练习与回座'))
+  assert.ok(!local.acceptance.tool.includes('双端独立进入同一房间'))
+  assert.ok(local.acceptance.self.includes('单指玩法声明'))
   assert.ok(!local.acceptance.tool.includes('首个核心操作'))
   assert.equal(local.acceptance.unverified[0],'首个核心操作')
   assert.equal(JSON.parse(cli(0,'check',id).stdout).acceptance.evidence.core,'unverified')

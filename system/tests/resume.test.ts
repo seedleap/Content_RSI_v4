@@ -8,7 +8,7 @@ import { openDraft } from '../workshop/workspace.ts'
 import { codexArgs, resumeCheck, runTurns, type Request } from '../workshop/codex.ts'
 import { resumeTurns } from '../workshop/resume.ts'
 import { copySource, digestSource, gamePath, repo, sha, writeJSON } from '../workshop/files.ts'
-import { logState, readGame, readMethod } from '../workshop/ledger.ts'
+import { checkHash, evidenceOf, logState, readGame, readMethod, type Game } from '../workshop/ledger.ts'
 import { noteViewing } from '../review/record.ts'
 
 const a='ab000000-1234-1234-1234-123456789abc'
@@ -101,6 +101,109 @@ test('an interrupted first turn continues in the original thread and draft',asyn
   assert.equal(done.run.inputTokens,10)
   assert.equal(events().filter(e=>e.action==='resumed').length,1)
   assert.ok(!existsSync(draft))
+})
+
+// Before viewing records, round one opened its session and was stopped with no record on disk.
+function legacyRoundOne(t:TestContext){
+  const s=setup(t)
+  openDraft(s.dir,s.g)
+  removeDraft(t,s.g.draft)
+  bind(s.g,a)
+  s.g.status='interrupted'
+  logState(s.dir,s.g,'interrupted')
+  writeFileSync(join(instructions(s.dir,s.g).work,'index.html'),'<p>half</p>')
+  return {...s,record:join(s.dir,'runs',s.g.run.runId,'review.jsonl')}
+}
+test('a first round dispatched before viewing records resumes with the viewer and its old verdict',async t=>{
+  const finish=(seen:boolean,result:string)=>async(req:Request)=>{
+    req.onThread(a)
+    if(req.phase==='create'){
+      assert.equal(req.resumed,true)
+      if(seen)watch(req)
+      writeFileSync(join(req.cwd,'index.html'),html)
+    }
+    return {id:a,result,tokens:undefined}
+  }
+  // It did not look again: the report decides, as it did before the record.
+  {
+    const {dir,record}=legacyRoundOne(t)
+    const done=await resumeTurns(dir,readGame(dir),signal,noop,finish(false,'ok'),passed)
+    assert.equal(done.status,'ready')
+    assert.ok(!existsSync(record))
+  }
+  {
+    const {dir,record}=legacyRoundOne(t)
+    await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,finish(false,'无法观看测评'),passed),/测评无法观看/)
+    assert.equal(readGame(dir).status,'blocked')
+    assert.ok(!existsSync(join(dir,'prototype')) && !existsSync(record))
+  }
+  // It looked again: the record decides, whatever the report says.
+  {
+    const {dir,record}=legacyRoundOne(t)
+    const done=await resumeTurns(dir,readGame(dir),signal,noop,finish(true,'后半段无法观看测评'),passed)
+    assert.equal(done.status,'ready')
+    assert.match(readFileSync(record,'utf8'),/"frames":3/)
+  }
+})
+test('a first round that started with the viewer keeps the record rule after a stop',async t=>{
+  const {dir,g,stop}=setup(t)
+  const halt=stop()
+  await assert.rejects(runTurns(dir,g,halt.signal,noop,async req=>{
+    req.onThread(a)
+    writeFileSync(join(req.cwd,'index.html'),'<p>half</p>')
+    return halt.now()
+  },passed),/任务已停止/)
+  removeDraft(t,g.draft)
+  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,async req=>{
+    req.onThread(a)
+    writeFileSync(join(req.cwd,'index.html'),html)
+    return {id:a,result:'ok',tokens:undefined}
+  },passed),/首轮没有拿到测评视频画面/)
+  assert.equal(readGame(dir).status,'blocked')
+})
+
+// main between e1c63e5 and f9ec566: the same foundation with the stricter acceptance.
+function superseded(dir:string,g:Game){
+  const old={...readMethod(dir,g.run.methodId),checksHash:'e4e932f1a64465097176768b2efb7b94df19fbf7c0bf10e79d55caa18824e931'}
+  assert.notEqual(old.checksHash,checkHash())
+  writeJSON(join(dir,'method.json'),old)
+  g.run.methodId=sha(JSON.stringify(old))
+  logState(dir,g,'started')
+  return old
+}
+test('a production recorded under the superseded acceptance continues under the current one',async t=>{
+  const {dir,g,author}=setup(t)
+  const old=superseded(dir,g)
+  await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
+    if(req.thread)throw Error('integration dropped')
+    return author(req)
+  },passed),/integration dropped/)
+  removeDraft(t,g.draft)
+  const done=await resumeTurns(dir,readGame(dir),signal,noop,author,passed)
+  assert.equal(done.status,'ready')
+  assert.equal(done.current!.methodId,g.run.methodId)
+  assert.equal(readMethod(dir,done.run.methodId).checksHash,old.checksHash)
+  assert.match(readFileSync(join(dir,'runs',g.run.runId,'events.jsonl'),'utf8'),/本作按精简前的验收方法建档，改按当前验收核对/)
+})
+
+test('a build that failed the superseded acceptance after its repair can be rechecked under the current one',async t=>{
+  const {dir,g,author}=setup(t)
+  superseded(dir,g)
+  let checks=0
+  await assert.rejects(runTurns(dir,g,signal,noop,author,async()=>{
+    checks++
+    throw Error('zh-CN 仍有键盘或鼠标引导')
+  }),/键盘或鼠标引导/)
+  removeDraft(t,g.draft)
+  assert.equal(checks,2)
+  const failed=readGame(dir)
+  assert.equal(failed.status,'failed')
+  assert.equal(failed.run.repairs,1)
+  await assert.rejects(resumeTurns(dir,failed,signal,noop,never,passed),/返修次数已用完/)
+  const done=await resumeCheck(dir,readGame(dir),signal,noop,never,passed)
+  assert.equal(done.status,'ready')
+  assert.equal(done.run.repairs,1)
+  assert.deepEqual(evidenceOf(done),{core:'verified',action:'tap',steps:1,digest:done.current!.digest})
 })
 
 test('finished turns are skipped and an unfinished integration continues in work/',async t=>{

@@ -10,8 +10,9 @@ type Method = {
 }
 export type Snapshot = {runId:string, methodId:string, digest:string}
 // 工坊自己测到的玩法证据。core 为 verified 才表示真实触控后底座在正式局记录了首个核心操作。
-// 旧记录可能另带 touch 字段，原样保留。
 export type Evidence = {core:'verified', action:string, steps:number} | {core:'unverified', problem:string}
+// 精简前签收的证据另带双指结果，原样保留，status 按当时的范围列出。
+type Legacy = {touch?:'combo'|'single'}
 export type Game = {
   schemaVersion:1, gameId:string, title:string, url:string,
   createdAt:string, updatedAt:string, threadId?:string, draft?:string, localOnly?:boolean,
@@ -20,12 +21,17 @@ export type Game = {
     runId:string, methodId:string, phase:'create'|'integrate'|'done',
     repairs:number, inputTokens:number|null, outputTokens:number|null
   },
-  prototype?:Snapshot, current?:Snapshot, problem?:string, evidence?:Evidence & {digest:string}
+  prototype?:Snapshot, current?:Snapshot, problem?:string, evidence?:Evidence & Legacy & {digest:string}
 }
 export const now = ()=>new Date().toISOString()
 export function checkHash(){
   return sha(['check.ts','foundation.ts','runtime.ts','touch.ts','roomCheck.ts'].map(f=>sha(readFileSync(join(import.meta.dirname,f)))).join('/'))
 }
+// 已被当前验收取代的旧方法。按它们建档、尚未签收的作品改用当前验收续作和复验。
+// e4e932f1 是 main 在 e1c63e5 至 f9ec566 之间的验收方法，底座与当前相同。当前验收只保留
+// 其中影响上线的几项。更早的方法搭配旧底座，仍由底座摘要拒绝。
+const superseded=new Set(['e4e932f1a64465097176768b2efb7b94df19fbf7c0bf10e79d55caa18824e931'])
+export const knownChecks=(hash:string)=>hash===checkHash() || superseded.has(hash)
 export function evidenceOf(g:Game){
   return g.current && g.evidence?.digest===g.current.digest ? g.evidence : undefined
 }
