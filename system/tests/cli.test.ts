@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -40,7 +40,20 @@ test('the CLI exposes four operations and rejects unsupported options before cre
   assert.ok(!existsSync(game))
 })
 
-test('manifest validation, BV normalization, duplicate suppression and per-line failures', {skip:process.platform==='win32'},t=>{
+test('make requires exactly one public URL before starting a game',t=>{
+  const {home,games,cli}=sandbox(t)
+  const file=join(home,'review.txt')
+  writeFileSync(file,url)
+  cli(1,'make',file)
+  cli(1,'make',url,url)
+  cli(1,'make',url+'\n'+url)
+  cli(1,'make',url+','+url)
+  const invalid=cli(1,'make',url+'?token=do-not-print')
+  assert.doesNotMatch(invalid.stdout+invalid.stderr,/do-not-print/)
+  assert.deepEqual(readdirSync(games),[])
+})
+
+test('reusing a review starts a fresh game and preserves the previous one', {skip:process.platform==='win32'},t=>{
   const {home,games,cli}=sandbox(t)
   const calls=join(home,'calls')
   writeFileSync(join(home,'codex'),`#!${process.execPath}
@@ -54,24 +67,21 @@ console.log(JSON.stringify({type:'turn.completed'}))
   assert.equal(reviewLink(bv+'?p=1&share=example'),reviewLink(bv))
   assert.notEqual(reviewLink(bv+'?p=2'),reviewLink(bv))
   assert.throws(()=>reviewLink(bv+'?token=private'),/凭据/)
-  writeFileSync(join(home,'links.txt'),[
-    ' # 本地清单','',bv+'?share=one&p=2',url+'?token=do-not-print',bv+'?p=2',url,
-  ].join('\r\n'))
-  cli(1,'make','links.txt','--id',id)
-  assert.ok(!existsSync(calls))
-  const r=cli(1,'make','links.txt','--local-only')
-  const rows=r.stdout.trim().split('\n').map(s=>JSON.parse(s))
-  assert.deepEqual(rows.map(x=>x.status),['blocked','failed','skipped','blocked'])
-  assert.equal(rows[0].gameId,rows[2].gameId)
-  assert.notEqual(rows[0].gameId,rows[3].gameId)
-  assert.doesNotMatch(r.stdout+r.stderr,/do-not-print/)
+  const make=()=>JSON.parse(cli(1,'make',bv+'?share=one&p=2','--local-only').stdout)
+  const first=make()
+  const original=join(games,first.gameId,'game.json')
+  const before=readFileSync(original)
+  const second=make()
+  assert.equal(first.status,'blocked')
+  assert.equal(second.status,'blocked')
+  assert.notEqual(first.gameId,second.gameId)
+  assert.ok(!('line' in first))
+  assert.ok(!existsSync(join(games,first.gameId,'releases')))
+  assert.match(cli(1,'make',bv,'--id',first.gameId,'--local-only').stderr,/编号已存在/)
+  assert.deepEqual(readFileSync(original),before)
   const prompts=readFileSync(calls,'utf8').trim().split('\n')
   assert.equal(prompts.length,2)
-  assert.ok(prompts[0].includes(bv+'?p=2'))
-  assert.ok(prompts[1].includes(url))
-  assert.equal(JSON.parse(cli(0,'make',url,'--local-only').stdout).status,'skipped')
-  assert.equal(readFileSync(calls,'utf8').trim().split('\n').length,2)
-  assert.ok(!existsSync(join(games,rows[0].gameId,'releases')))
+  assert.ok(prompts.every(prompt=>prompt.includes(bv+'?p=2')))
 })
 
 test('status is read-only and distinguishes local acceptance, partial and confirmed publication',t=>{
@@ -118,14 +128,4 @@ test('publishing never takes the lock of a live writer or accepts an unfinished 
   assert.equal(JSON.parse(output.stdout).publication,'incomplete')
   assert.ok(!existsSync(join(game,'releases')))
   assert.ok(!existsSync(lock))
-})
-
-test('another active make command cannot start a duplicate production in the same library',t=>{
-  const {games,game,cli}=sandbox(t)
-  const lock=join(games,'.writer')
-  writeJSON(lock,{pid:process.pid,token:'first-list'})
-  const blocked=cli(1,'make',url,'--id',id,'--local-only')
-  assert.match(blocked.stderr,/运行/)
-  assert.equal(JSON.parse(readFileSync(lock,'utf8')).token,'first-list')
-  assert.ok(!existsSync(game))
 })

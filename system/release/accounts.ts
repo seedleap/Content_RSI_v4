@@ -48,7 +48,6 @@ function explicit(key:string){
   return {home,profile:sha(home)}
 }
 
-// 双号按作品选取。进程顺序处理多款时，绝不把上一款账号写回 process.env。
 export function configureAccounts(dir:string) {
   const env=process.env
   const custom=env.CONTENT_RSI_V4_GAMES_DIR!==undefined ||

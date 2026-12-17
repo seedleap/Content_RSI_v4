@@ -1,9 +1,8 @@
-import { mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { defaultActor, runTurns } from './workshop/codex.ts'
 import { gamePath, newGameId, recoverLock, repo, withLock } from './workshop/files.ts'
-import { create, reviewLink } from './workshop/game.ts'
+import { create } from './workshop/game.ts'
 import { readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
 import { safeLine } from './workshop/runtime.ts'
 import { autoRelease } from './release/automatic.ts'
@@ -12,9 +11,9 @@ import { latest, type Receipt } from './release/index.ts'
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
-  make <公开测评链接或清单文件> [--local-only] [--id game_MMDD_NNNN]
-       每行一条链接，依次制作。默认验收后公开发布到测试号和正式号。
-       --local-only 仅做本地成品。--id 仅限单款新编号。
+  make <公开测评链接> [--local-only] [--id game_MMDD_NNNN]
+       每次新建一款游戏，验收后默认公开发布到测试号和正式号。
+       --local-only 仅做本地成品。--id 指定未使用的新编号。
   status <编号>   查本机制作记录与两端最近回执
   play <编号>     启动本地试玩，按 Ctrl+C 停止
   publish <编号>  公开发布已验收成品或核对上次未决任务`
@@ -58,16 +57,15 @@ function summary(dir:string, g:Game) {
   }
 }
 
-// Pipes receive one JSON object per item. Interactive runs get a short result line.
-function print(row:{line?:number,gameId?:string,status?:string,url?:string,reason?:string,check?:string,
+function print(row:{gameId:string,status?:string,url?:string,
   problem?:string,play?:string,publication?:string,releases?:ReturnType<typeof summary>['releases'],repairs?:number}) {
   if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
   const {staging,prod} = row.releases ?? {}
-  const result = row.reason || row.url || (row.publication==='live' ? '双号已上线' :
+  const result = row.url || (row.publication==='live' ? '双号已上线' :
     row.publication==='local-only' ? '本地已验收' : row.publication==='incomplete' ? '发布未完成' : row.status)
-  console.log([row.line && '['+row.line+']',row.gameId,result,
+  console.log([row.gameId,result,
     staging && '测试号 '+staging.status,prod && '正式号 '+prod.status,prod?.url ?? staging?.url,
-    row.problem,row.check,row.play].filter(Boolean).join('  '))
+    row.problem,row.play].filter(Boolean).join('  '))
 }
 
 async function publish(dir:string, g:Game) {
@@ -82,65 +80,27 @@ async function publish(dir:string, g:Game) {
   }
 }
 
-function inputs(value:string) {
-  if (/^[a-z][\w+.-]*:\/\//i.test(value)) return [value]
-  const lines = readFileSync(value,'utf8').split(/\r?\n/).map(s=>s.trim()).filter(s=>s && !s.startsWith('#'))
-  if (!lines.length) throw new Error('清单里没有测评链接')
-  return lines
-}
-
 async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
     'local-only':{type:'boolean'}, id:{type:'string'},
   }})
-  if (positionals.length) throw new Error(help)
-  const links = inputs(value)
+  if (positionals.length) throw new Error('make 只接受一条公开测评链接')
   const id = values.id
-  if (id!==undefined && (links.length!==1 || !newGameId.test(id)))
-    throw new Error('--id 只用于单款，格式为 game_MMDD_0001 至 game_MMDD_9999')
-  mkdirSync(root,{recursive:true})
-  // A second terminal must not race this list's URL check and create another copy.
-  recoverLock(root)
-  return withLock(root,()=>makeList(links,!!values['local-only'],id))
-}
-
-async function makeList(links:string[], localOnly:boolean, id?:string) {
-  // No queue or batch database. Replaying a list must not start another public
-  // release. An explicit fresh ID can be used to remake an earlier topic.
-  const seen = new Map<string,string>()
-  if (!id) for (const entry of readdirSync(root,{withFileTypes:true})) {
-    if (!entry.isDirectory() || !newGameId.test(entry.name)) continue
-    try {
-      const g = readGame(join(root,entry.name))
-      seen.set(g.url,g.gameId)
-    } catch { log(entry.name+' 旧档案不可读，已跳过该档案的去重检查') }
-  }
-  for (const [i,raw] of links.entries()) {
-    if (signal.aborted) break
-    let game:Game|undefined
-    const line = i+1
-    try {
-      const url = reviewLink(raw)
-      const prior = seen.get(url)
-      if (prior) {
-        print({line,gameId:prior,status:'skipped',reason:'重复链接',check:'npm run -s v4 -- status '+prior})
-        continue
-      }
-      const g = create(root,url,defaultActor,{id})
-      game = g
-      const {gameId} = g
-      seen.set(url,gameId)
-      const dir = gamePath(root,gameId)
-      log('['+line+'/'+links.length+'] '+gameId)
-      const result = await withLock(dir,async () => {
-        const ready = await runTurns(dir,g,signal,log)
-        return localOnly ? summary(dir,ready) : publish(dir,ready)
-      })
-      print({line,...result})
-    } catch (e) {
-      if (!signal.aborted) process.exitCode = 1
-      print({line,gameId:game?.gameId,status:game?.status==='blocked'?'blocked':'failed',repairs:game?.run.repairs,problem:message(e)})
-    }
+  if (id!==undefined && !newGameId.test(id))
+    throw new Error('--id 格式为 game_MMDD_0001 至 game_MMDD_9999')
+  const g = create(root,value,defaultActor,{id})
+  const {gameId} = g
+  const dir = gamePath(root,gameId)
+  log(gameId)
+  try {
+    const result = await withLock(dir,async () => {
+      const ready = await runTurns(dir,g,signal,log)
+      return values['local-only'] ? summary(dir,ready) : publish(dir,ready)
+    })
+    print(result)
+  } catch (e) {
+    if (!signal.aborted) process.exitCode = 1
+    print({gameId,status:g.status==='blocked'?'blocked':'failed',repairs:g.run.repairs,problem:message(e)})
   }
 }
 

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { assertDigest, copySource, digestSource, nextGameId, validGame } from './files.ts'
@@ -10,11 +10,12 @@ import { safeLine, type Report } from './runtime.ts'
 import { discardDraft, workPath } from './workspace.ts'
 
 export function reviewLink(raw:string) {
-  const link = new URL(raw.trim())
-  if(link.protocol!=='https:' || link.port || link.username || link.password ||
+  const value = raw.trim()
+  const link = URL.parse(value)
+  if(!link || !/^https:\/\/(?!.*https?:\/\/)\S+$/i.test(value) || link.port || link.username || link.password ||
     !/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}$/i.test(link.hostname) ||
     /\.(local|internal|localhost)$/i.test(link.hostname) || link.href.length>2048)
-    throw new Error('需要无凭据的公开 HTTPS 测评链接')
+    throw new Error('需要一条无凭据的公开 HTTPS 测评链接')
   for(const key of link.searchParams.keys()){
     if(/(token|signature|cookie|password|api[-_]?key|credential|authorization)/i.test(key))
       throw new Error('测评链接不能包含凭据')
@@ -32,7 +33,9 @@ export function bind(g:Game, id?:string){
 }
 
 export function create(root:string,link:string,actor:Actor,opts:{id?:string,title?:string}={}){
-  const url=reviewLink(link), at=now(), gameId=opts.id??nextGameId(root,new Date(at))
+  const url=reviewLink(link)
+  mkdirSync(root,{recursive:true})
+  const at=now(), gameId=opts.id??nextGameId(root,new Date(at))
   if(!validGame.test(gameId))throw new Error('无效的游戏编号')
   const title=opts.title?.trim()??gameId
   if(!title || title.startsWith('--') || /[\p{Cc}]/u.test(title))throw new Error('游戏标题无效')
