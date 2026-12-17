@@ -171,7 +171,7 @@ export function Game({ game }: { game: Session }) {
     if (score === 1) game.firstAction('tap')
     if (score === 2) game.milestone('pair')
   }, [score, game])
-  return <><SharedScene game={game} /><button data-probe-tap data-lp-single="点地移动和点按计数均为单次操作"
+  return <><SharedScene game={game} /><button data-probe-tap data-lp-core="tap" data-lp-single="点地移动和点按计数均为单次操作"
     style={{position:"relative", minWidth:44, minHeight:44}}
     disabled={!game.canAct} onClick={() => {
       game.setName(game.room.me?.seat === 0 ? '松果🍃' : 'Orbit')

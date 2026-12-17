@@ -6,9 +6,11 @@ import { tmpdir } from 'node:os'
 import { bind, create, check, instructions, integrate, savePrototype, reviewLink } from '../workshop/game.ts'
 import { preview } from '../workshop/preview.ts'
 import { openDraft } from '../workshop/workspace.ts'
-import { codexArgs, runTurns, type Request } from '../workshop/codex.ts'
+import { codexArgs, resumeCheck, runTurns, type Request } from '../workshop/codex.ts'
 import { copySource, digestSource, gamePath, newGameId, nextGameId, repo, validGame, withLock, writeJSON } from '../workshop/files.ts'
-import { checkHash, readGame, readMethod, recoverSwitch } from '../workshop/ledger.ts'
+import { assertPinned } from '../workshop/foundation.ts'
+import { checkHash, evidenceOf, heldReason, readGame, readMethod, recoverSwitch, type Evidence } from '../workshop/ledger.ts'
+import { SetupError } from '../workshop/runtime.ts'
 
 const a='ab000000-1234-1234-1234-123456789abc'
 const b='ab000000-1234-1234-1234-123456789def'
@@ -24,6 +26,8 @@ function note(req:Request){
   const arg=codexArgs(req.cwd,req.actor,req.thread,req.phase,req.images,req.resumed).find(s=>s.startsWith('developer_instructions='))!
   return JSON.parse(arg.slice(arg.indexOf('=')+1)) as string
 }
+const verified:Evidence={core:'verified',action:'tap',steps:1,touch:'combo'}
+async function passed(){return verified}
 function setup(t:TestContext){
   const root=mkdtempSync(join(tmpdir(),'Content_RSI_v4-unit-'))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
@@ -134,7 +138,7 @@ test('round one sees only the creative prompt and review, the sealed prototype t
       }finally{rmSync(copy,{recursive:true,force:true})}
     }
     return {id:a,tokens:{input_tokens:42,output_tokens:1},result:'ok'}
-  },accept,accept)
+  },passed,accept)
   assert.equal(calls.length,2)
   assert.notEqual(calls[0].cwd,calls[1].cwd)
   assert.ok(!existsSync(calls[0].cwd))
@@ -153,7 +157,7 @@ test('the foundation and integration prompt stay closed until the prototype is s
   await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
     calls.push(req)
     return author(req)
-  },accept,async()=>{throw Error('probe failed')}),/probe failed/)
+  },passed,async()=>{throw Error('probe failed')}),/probe failed/)
   assert.deepEqual(calls.map(c=>[c.phase,c.thread]),[['create',undefined]])
   assert.ok(!existsSync(work)&&!existsSync(join(dir,'prototype')))
   const blocked=readGame(dir)
@@ -207,7 +211,7 @@ test('blocked reviews never produce a game, even with an index.html',async t=>{
   const {dir,g,author}=setup(t)
   await assert.rejects(runTurns(dir,g,signal,noop,async req=>({
     ...await author(req),result:'无法观看测评'
-  }),accept,accept),/测评无法观看/)
+  }),passed,accept),/测评无法观看/)
   assert.equal(readGame(dir).status,'blocked')
   assert.equal(readGame(dir).run.repairs,0)
   assert.ok(!existsSync(join(dir,'prototype')))
@@ -218,7 +222,7 @@ test('a different thread can neither integrate nor repair the prototype',async t
     if(!req.thread)return author(req)
     req.onThread(b)
     return {id:b,result:'',tokens:undefined}
-  },accept,accept),/不一致/)
+  },passed,accept),/不一致/)
   assert.equal(readGame(dir).threadId,a)
   assert.ok(!readGame(dir).current)
 })
@@ -237,7 +241,7 @@ test('one automatic repair at most, with both failures recorded',async t=>{
   assert.equal(events().filter(e=>e.action==='failed').length,2)
   assert.equal(readGame(dir).run.repairs,1)
   assert.ok(!existsSync(join(dir,'current')))
-  await assert.rejects(runTurns(dir,readGame(dir),signal,noop,author,accept,accept),/重复执行/)
+  await assert.rejects(runTurns(dir,readGame(dir),signal,noop,author,passed,accept),/重复执行/)
 })
 test('a repaired build is checked from scratch and archived once',async t=>{
   const {dir,g,author,events}=setup(t)
@@ -252,13 +256,14 @@ test('a repaired build is checked from scratch and archived once',async t=>{
     locations.push(cwd)
     if(locations.length===1)throw Error('fix this')
     assert.equal(readFileSync(join(cwd,'README.md'),'utf8'),'fixed')
+    return verified
   },accept)
   assert.notEqual(locations[0],locations[1])
   assert.ok(locations.every(path=>!existsSync(path)))
   assert.equal(events().filter(e=>e.action==='accepted').length,1)
   assert.equal(done.current?.digest,digestSource(join(dir,'current')))
   assert.equal(done.run.repairs,1)
-  await assert.rejects(runTurns(dir,done,signal,noop,author,accept,accept),/重复执行/)
+  await assert.rejects(runTurns(dir,done,signal,noop,author,passed,accept),/重复执行/)
   assert.throws(()=>integrate(dir,done),/新作/)
 })
 test('repair invocation failure cannot start an extra repair on restart',async t=>{
@@ -284,7 +289,7 @@ test('an altered archive never boots, even when work/ is valid',async t=>{
   const {dir,first,g}=setup(t)
   await first()
   integrate(dir,g)
-  await check(dir,g,signal,noop,accept)
+  await check(dir,g,signal,noop,passed)
   writeFileSync(join(dir,'current','README.md'),'tampered')
   await assert.rejects(preview(dir,'current',signal),/存档与验收记录不符/)
 })
@@ -294,9 +299,10 @@ test('a changed original or source edits during checks block acceptance',async t
   integrate(dir,g)
   await assert.rejects(check(dir,g,signal,noop,async()=>{
     writeFileSync(join(work,'loopit','bad'),'edit')
+    return verified
   }),/存档/)
   writeFileSync(join(dir,'prototype','index.html'),'tampered')
-  await assert.rejects(check(dir,g,signal,noop,accept),/存档/)
+  await assert.rejects(check(dir,g,signal,noop,passed),/存档/)
   assert.ok(!readGame(dir).current)
 })
 test('recover the accepted snapshot exactly once on either side of the rename',async t=>{
@@ -332,6 +338,89 @@ test('a changed method or template cannot skip checks on an in-flight work copy'
   const method=readMethod(dir,g.run.methodId)
   assert.equal(method.foundationHash,digestSource(join(work,'loopit')))
   writeJSON(join(dir,'method.json'),{...method,checksHash:'stale'})
-  await assert.rejects(check(dir,g,signal,noop,accept),/方法记录已变更/)
+  await assert.rejects(check(dir,g,signal,noop,passed),/方法记录已变更/)
   assert.ok(!readGame(dir).current)
+})
+test('an unverified first core action uses the one repair, then signs off without automatic publication',async t=>{
+  const {dir,g,author}=setup(t)
+  const prompts:string[]=[]
+  let checks=0
+  const done=await runTurns(dir,g,signal,noop,async req=>{
+    prompts.push(req.prompt)
+    return author(req)
+  },async()=>{
+    checks++
+    return {core:'unverified',problem:'首个核心操作回放未通过：找不到标记',touch:'single'}
+  },accept)
+  assert.equal(checks,2)
+  assert.equal(done.status,'ready')
+  assert.equal(done.run.repairs,1)
+  assert.match(prompts[2],/首个核心操作回放未通过/)
+  assert.deepEqual(evidenceOf(done),{core:'unverified',problem:'首个核心操作回放未通过：找不到标记',touch:'single',digest:done.current!.digest})
+  assert.match(heldReason(done)!,/未自动公开.*找不到标记/)
+})
+test('verified evidence is bound to the archived digest and permits automatic publication',async t=>{
+  const {dir,g,author}=setup(t)
+  const done=await runTurns(dir,g,signal,noop,author,passed,accept)
+  assert.deepEqual(evidenceOf(done),{...verified,digest:done.current!.digest})
+  assert.equal(heldReason(done),undefined)
+  assert.match(heldReason({...done,evidence:{...verified,digest:'0'.repeat(64)}})!,/缺少验收证据/)
+  assert.match(heldReason({...done,evidence:undefined})!,/未自动公开/)
+})
+test('environment failures keep the repair, and the original work copy can be rechecked once fixed',async t=>{
+  const {dir,g,author}=setup(t)
+  const calls:Request[]=[]
+  const engine=async(req:Request)=>{
+    calls.push(req)
+    return author(req)
+  }
+  await assert.rejects(runTurns(dir,g,signal,noop,engine,async()=>{throw new SetupError('找不到 Loopit 官方房间检查')},accept),SetupError)
+  let saved=readGame(dir)
+  assert.equal(saved.status,'failed')
+  assert.equal(saved.run.repairs,0)
+  assert.match(saved.problem!,/未占用返修.*check 复验/)
+  assert.equal(calls.length,2)
+  const missing=Object.assign(new Error('spawn pnpm ENOENT'),{code:'ENOENT',syscall:'spawn pnpm'})
+  await assert.rejects(resumeCheck(dir,saved,signal,noop,engine,async()=>{throw missing}),/ENOENT/)
+  saved=readGame(dir)
+  assert.equal(saved.run.repairs,0)
+  assert.equal(calls.length,2)
+  let n=0
+  const done=await resumeCheck(dir,saved,signal,noop,engine,async()=>{
+    if(n++===0)throw Error('build failed')
+    return verified
+  })
+  assert.equal(done.status,'ready')
+  assert.equal(done.run.repairs,1)
+  assert.equal(calls.length,3)
+  assert.equal(calls[2].thread,a)
+  assert.match(calls[2].prompt,/build failed/)
+  await assert.rejects(resumeCheck(dir,done,signal,noop,engine,passed),/只有接入回合已完成/)
+})
+test('a recheck needs a finished integration turn',async t=>{
+  const {dir,g,author}=setup(t)
+  await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
+    if(req.thread)throw Error('integration interrupted')
+    return author(req)
+  },passed,accept),/integration interrupted/)
+  assert.equal(readGame(dir).status,'blocked')
+  await assert.rejects(resumeCheck(dir,readGame(dir),signal,noop,author,passed),/只有接入回合已完成/)
+})
+test('a changed foundation file is restored before the single repair turn',async t=>{
+  const {dir,g,author}=setup(t)
+  const original=readFileSync(join(repo,'method/foundation/1214/src/events.ts'),'utf8')
+  const prompts:string[]=[]
+  const done=await runTurns(dir,g,signal,noop,async req=>{
+    prompts.push(req.prompt)
+    const events=join(req.cwd,'loopit','src/events.ts')
+    if(req.thread&&prompts.length===2)writeFileSync(events,original.replace("'room_joined'","'room_seen'"))
+    if(prompts.length===3)assert.equal(readFileSync(events,'utf8'),original)
+    return author(req)
+  },async cwd=>{
+    assertPinned(cwd)
+    return verified
+  },accept)
+  assert.equal(done.status,'ready')
+  assert.equal(done.run.repairs,1)
+  assert.match(prompts[2],/工坊已把 src\/events\.ts 恢复为 1214 原版/)
 })

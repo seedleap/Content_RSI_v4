@@ -1,8 +1,9 @@
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { bind, check, fail, instructions, integrate, savePrototype } from './game.ts'
+import { bind, check, fail, instructions, integrate, savePrototype, type Verifier } from './game.ts'
+import { PinnedFileError, restorePinned } from './foundation.ts'
 import { type Actor, type Game, logState } from './ledger.ts'
-import { type Report, cleanEnv, run, safeLine } from './runtime.ts'
+import { type Report, cleanEnv, environmentFailure, run, safeLine } from './runtime.ts'
 import { openDraft } from './workspace.ts'
 
 export const defaultActor = { model: 'gpt-6.3-astra', effort: 'ultra' }
@@ -66,7 +67,6 @@ export async function invoke(req:Request){
 }
 
 export type Turn='create'|'integrate'|'repair'
-type Verifier=Parameters<typeof check>[4]
 type Probe=Parameters<typeof savePrototype>[3]
 // A turn counts as finished only once its report is on disk. It is written after the ledger.
 export const finished=(dir:string,g:Game,label:Turn)=>
@@ -148,9 +148,20 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
   }
   if(!g.run.repairs){
     try{
-      return await check(dir,g,signal,record,verifier)
+      return await check(dir,g,signal,record,verifier,false)
     }catch(e){
-      if(signal.aborted || existsSync(join(dir,'.switch')))throw e
+      if(signal.aborted || existsSync(join(dir,'.switch')) || environmentFailure(e))throw e
+      if(e instanceof PinnedFileError){
+        try{
+          const restored=restorePinned(join(dir,'work','loopit'),e.files).join('、')
+          record('已恢复底座原文件 '+restored)
+          // 续作也要看到工坊恢复过哪些文件，随首次验收原因一起落盘。
+          g.problem='工坊已把 '+restored+' 恢复为 1214 原版，请把本作需要的改动移到玩法文件，不要再改这些文件。'+g.problem
+        }catch(failure){
+          fail(dir,g,failure,false,signal.aborted)
+          throw failure
+        }
+      }
       g.run.repairs=1
       logState(dir,g,'repair-started')
     }
@@ -164,4 +175,13 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
     }
   }
   return check(dir,g,signal,record,verifier)
+}
+
+// 只复验接入或返修已完成的副本。未完成的回合只能由 resume 接回原会话。
+export async function resumeCheck(dir:string,g:Game,signal:AbortSignal,log:Report,engine=invoke,verifier?:Verifier){
+  if(g.current || g.status==='ready' || g.run.phase!=='integrate' || !g.prototype || !g.threadId ||
+    !finished(dir,g,'integrate') || !lstatSync(join(dir,'work','loopit'),{throwIfNoEntry:false})?.isDirectory())
+    throw new Error('只有接入回合已完成、尚未签收的作品可以复验')
+  if(g.run.repairs && !finished(dir,g,'repair'))throw new Error('返修尚未完成，请用 resume 续作')
+  return produce(dir,g,signal,log,engine,verifier)
 }

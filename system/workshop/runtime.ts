@@ -10,6 +10,16 @@ export function safeLine(value: string) {
     .replace(/sk-[\w-]{12,}/g,'[已隐藏]').trim().slice(0,850)
 }
 export type Report = (text: string) => void
+
+// 本机工具、资源或验收方法的问题，不是作品错误，不能占用返修。
+export class SetupError extends Error {}
+const systemCodes = new Set(['ENOSPC','ENOMEM','EMFILE','ENFILE','EROFS','EACCES','EPERM'])
+export function environmentFailure(e: unknown) {
+  if (e instanceof SetupError) return true
+  const failure = e as NodeJS.ErrnoException | null
+  if (systemCodes.has(failure?.code ?? '') || (failure?.code === 'ENOENT' && failure.syscall?.startsWith('spawn'))) return true
+  return e instanceof Error && /^browserType\.launch:/.test(e.message)
+}
 export function stopGroup(pid?:number, sig: NodeJS.Signals='SIGTERM') {
   if (!pid || pid <= 1) return
   if (windows) {
