@@ -4,37 +4,50 @@
 
 ## 底座已负责的部分
 
-- 保留 App、useSession、RoomNotice、continuity、RoomKit、启动脚本与 server/dev.mjs。匹配时长超过两秒才提示，掉线可继续练习。RoomKit 先恢复原座位，明确失败再自动换房。首次打开失效邀请时另给“匹配其他房间”按钮。切后台或主动离开就停止发起匹配。不要自行启动第二套连接、倒计时或人数提醒。
-- 场景持续挂载，game.paused 时暂停。用 game.canMove 判断能否移动或操作，用 game.canAct 判断能否向房间提交。等自己的存档就绪再开始正式动作。无存档时只读默认装备。用 game.onInputReset 清掉后台时的手势。使用 game.createMotion 时，live 的第三个参数是恢复前的本地姿态，可平滑接管。不要把练习位置、分数或物品当作结算依据。
-- 顶部胶囊与安全区由底座提供。背景铺满，两个安全区同级，不再整体减一行。只给短指引标 data-lp-guide，联网提示会临时隐藏它。游戏反馈用 game.playState.notify(文案, 毫秒, 去重键)，联网结束后排队显示。需要联网的操作可用 explain(文案) 在同一处短暂解释。可用 --lp-notice-y 和 --lp-notice-width 让出操作区。所有重要信息都有对应的本地化文字。
+- 保留 App、useSession、RoomNotice、continuity、prejoinPractice、RoomKit、启动脚本与 server/dev.mjs。关键资源加载后即可试玩。玩家在前台、房间已开局且本人进度可用时，App 立即把试玩的 Game 换成正式的 Game。房间、资源和埋点保留。不必等试玩演完、弹确认框或再点开始。
+- 正式局中途断线可继续练习，回座不重建 Game。RoomKit 先恢复原座位，明确失败后自动换房。失效邀请有“匹配其他房间”按钮。切后台或主动离开就停止匹配。连接、读档、重试和恢复的五语提示由底座统一处理。
+- 顶部胶囊与安全区由底座提供。背景铺满，两个安全区同级，不再整体减一行。只给短指引标 data-lp-guide，联网提示会临时隐藏它。正式局用 game.playState.notify(文案, 毫秒, 去重键) 排队显示反馈，explain(文案) 可短暂解释操作要求。可用 --lp-notice-y 和 --lp-notice-width 让出操作区。所有重要信息都有对应的本地化文字。
+
+## 可选的本机试玩
+
+作品已有按用户分组的实验时，可在 Game 里调用 `const variant = playArm('intro', game.identity.userId, pickIntro)`。从 `./playtest` 导入 `playArm`，`pickIntro` 沿用本作的真实分组函数。用 `variant.arm` 选择界面，把 `{...variant.marker}` 放在该组开局可见的唯一元素上。测试身份和强制分组只在本机开发环境生效，`variant.internal` 为真时不报实验曝光，不改正式分组。
+
+需要老玩家场景时，按作品存档格式提供一份合成数据 `{"score":27,"data":{"coins":4321}}`，在工坊 `play` 命令用 `--save` 指定，或放在工程 `qa/returning.json`。沿用标准云档读写与进度就绪判断，不在玩法里写死试玩值。禁止放入真实用户存档。
 
 ## 创作者接入
 
 1. 实现 server/shared/protocol.ts、server/rules.ts、src/view.ts 和 src/Game.tsx。客户端只发当次操作，服务端校验并结算。纯计算可以放在 server/shared 下供练习复用。挂好画面、触控与玩法数据后调用 useGameReady，不等匹配完成。持续渲染时读取最新 session。
-2. 单次短操作用 game.send(input, localFeedback)。跨帧动作从起手锁定资格，到结果演完才结束。整个游戏共用一个 game.playState。典型写法如下。
+2. 在 src/view.ts 的 toView(state, sessionId) 返回本人 progress 和玩法数据。无持久进度的游戏保留默认 ready。有云档时，读取中、重试中、失败分别返回 loading、retrying、failed。只在本人旧档已应用或确认空档并完成初始化的同一快照中返回 ready。需要只读登记才触发读档时，入座后用 game.register 登记，不等 game.canAct。登记须幂等，禁止用来发送玩法动作。
+3. 只写一套玩法。game.canMove 允许本地操作，game.canAct 允许正式操作，game.paused 时暂停。game.preview 期间的动作可随时中断。把本局状态放在 Game 内，卸载时清理动画、手势、计时器和音效。自定义输入用 game.onInputReset 清理。正式挂载时从本人快照初始化进度，角色和镜头回到正式起点。不要把试玩位置、按键或结果带过去。
+4. 单次操作用 game.send(input, localFeedback)。首次试玩时 game.playState 为 undefined，只做本地反馈，随时可以中断。正式开局后才跟踪跨帧动作。中途断线时，未提交的动作转为练习，恢复后从下一次新动作开始计分。试玩和练习都不能扣道具、记分、领奖、购买、升级、写档或补发。
 
 ```ts
-// 起手时只执行一次
 const play = game.playState
-play.begin(mySaveReady)
+play?.begin()                        // 动作起手
+if (!play || play.practice) showLocalEffect()
+else if (play.submit()) game.send(input) // 实际提交点只发一次
 
-// 在实际提交点执行一次
-if (play.practice) {
-  showPracticeResult(calculateLocally())
-} else if (play.submit()) {
-  game.send(input)
-}
-
-// 收到服务端的最终结果或核实未收到时
-play.confirm()
-
-// 玩家关闭结果或取消未提交的动作时
-play.finish()
+play?.confirm() // 收到服务端最终回执时
+play?.finish()  // 动作结束或取消时
 ```
 
-3. 练习期间照常演出，明确写练习所得不入库。不能扣道具、记分、领奖、购买、升级、写库、保存输入或在恢复后补发。动作中途恢复，保持角色位置和镜头，等下一次新动作再正式计分。连续动作只提交恢复后从头完成的单次。若需要发送只读入座登记，可用 game.register，禁止用它发送玩法动作。
-4. 正式动作提交后断线，底座显示“结果待确认”。只读已有服务端快照的进行中记录和最终结果。完成则保留一次，确认未收到则明确告知未计入。服务器明确拒绝且允许当场重试时用 play.reject()。等待时允许玩家结束演出并继续练习，play.finish() 会保留待确认标记。晚到结果用 play.confirm() 和 notify，不打断正在进行的练习。无需新增离线账本、缓存队列或存档字段。
-5. 保留 enter_game、room_joined。仅在正式操作生效和真实里程碑时调用 game.firstAction、game.milestone。保留底座测试并在 server/ 增加 *.test.ts，用两个真实房间客户端分别操作，检查双向可见的玩法变化及练习不写进度。
+5. 正式动作提交后断线，底座显示“结果待确认”。只读已有服务端快照的进行中记录和最终结果。完成则保留一次，确认未收到则明确告知未计入。服务器明确拒绝且允许当场重试时用 play.reject()。等待时允许玩家结束演出并继续练习，play.finish() 会保留待确认标记。晚到结果用 play.confirm() 和 notify，不打断正在进行的练习。无需新增离线账本、缓存队列或存档字段。
+6. 保留 enter_game、room_joined。仅在正式操作生效和真实里程碑时调用 game.firstAction、game.milestone。保留底座测试并在 server/ 增加 *.test.ts，用两个真实房间客户端分别操作，检查双向可见的玩法变化及练习不写进度。
+
+## 移动与多人同步
+
+- 人物和镜头使用同一个本地展示位置。摇杆、寻路、出手和跳跃按下就给可撤销的画面反馈，结算等正式回执。不要用「上次操作已发出」锁住渲染或后续移动。松手、取消、切后台、换座都要清掉旧手势。
+- 点地移动参考 `SharedScene` 与 `server/shared/movement.ts`。每个角色单独创建 `createRoute<T>()`，接受目标后 `start(goal, nowMs)`，每帧 `advance(nowMs, walk)`，碰撞步长用秒，抵达时返回 true。延迟只限制本次推进量，不能用收包间隔取消已确认的目标。手动接管、目标失效、重置或换房时调用 `cancel()`。服务端需要持续寻路时，在自己的模拟时钟里用经过校验的目标推进，断线停止正式操作，恢复后重新核对目标。展示时钟不能积累奖励。
+- 有持续方向输入时，可每帧调用 `game.presence.steering.sample(nowMs,x,z,sendDirection)`。零到移动和松开立刻发送，持续移动最多每 100 毫秒采样一次。仅在正式可操作时采样，`sendDirection` 只发送当前方向，单独校验，不能覆盖结算回执或触发奖励。配合 `game.onInputReset(game.presence.steering.reset)` 并在卸载时解绑。服务端要为失联的持续输入设置失效条件。没有连续方向输入的作品不必发送空更新。
+- 位置只作展示，用 `game.publishPose` 逐帧提交最新值，底座限频并抑制静止和细小抖动。远端角色才做插值。公开状态只放同伴实际需要的位置、动作和有变化的外观、等级等摘要。避免广播每位玩家的副本、完整存档和高频战斗明细。
+- 保留 `server/game.ts`、`PresenceState`、`withPresence` 和两端 RoomKit。座位专属字段用 `state.personal(id)`，id 取房间核实的操作者。仅本人可见的帧、存档与回执分别写入 `frame`、`save`、`receipt` 三个字符串。只在内容变化时写需要的增量或小快照，进度和回执不要混入逐帧数据。`toView(state,sessionId)` 从 `state.details?.get(sessionId)` 取本人记录。字段初值为空字符串，须检查就绪再解析，不能凭存在记录就判定读档成功。此通道用于同步，不替代服务端校验、结算和持久化。
+- 旧游戏按需迁移。把个人详情从公开 Schema 移除，同时修改自己的读取和同伴展示。只在前端过滤或者把同一份大数据再抄到个人通道，仍会浪费带宽。双端测试要验证本人收到了应有的变化、旁观者只收到公开摘要，以及断线回座后仍然成立。
+
+## 云存档
+
+- 保留 `backend/src/handler.ts` 和 `backend/dock.indexes.json`。需要保存进度时，房间用 `server/cloudSave.ts` 的 `createDockSaveAdapter` 连接配套的读写接口，沿用 RoomKit 的 `createSaver` 和退出写完机制。只使用宿主核实的玩家身份。底座限制单次请求最长 8 秒，由同一存档对象按原操作号有限重试。
+- 入座即可互见。读档超时、失败或缺少有效写入资格时只允许试玩，按服务端实际情况更新 progress。只有明确读到空档才启用新档，不能把异常当成空档。拒绝过期写入，旧请求晚到不得覆盖新进度。读档超时不应触发换房。
+- 在本地模拟登录玩家，测试首次空档、正式操作、退出重进、跨用户隔离、无响应和迟到回执。游客进房与模拟读写不能替代线上登录复测。发布由工坊统一部署并核对绑定。
 
 ## 双指验收
 
@@ -53,6 +66,38 @@ play.finish()
 - 昵称以服务器的玩家名单为准。资料未到时先显示房间分配的名字，资料到达后自动更新两端。不要把昵称送进翻译、替换为“我”或写成 HTML。
 - 用两个独立浏览器确认房间号相同。先让一人移动，再让另一人加入，核对双方模型和昵称跟随。入座后 5 秒内短断网，恢复后核对双方 sessionId 不变、无重复角色、仍能互见移动。退出后对方屏幕上的角色和昵称一起消失。仅有房间人数、榜单、作品或固定替身不通过。
 
+## 实局埋点
+
+- 底座在首次前台发一次 `enter_game`，真实入座后每个房间发一次 `room_joined`，同房重连不补发。连接变化见 `game_connection_change`，`room` 区分 first、restored、changed、none。会话操作条件变化见 `game_operability_change`，含 loading、practice、live、pending、blocked、paused、ended。两者的 `at_ms` 均取自当前页面导航起点的单调时钟。操作条件反映会话、资源和本人进度状态，实际可玩仍由场景调用 useGameReady。曝光、离场、时长与回访沿用宿主口径。
+- 首次有效操作调用 `game.firstAction('drop')`，整次挂载只记一次。经规则确认后调用 `game.milestone('tower')`，同标识只记一次。同类事件确实发生多轮时可传稳定的本局轮次键，如 `game.milestone('tower', 'round_2')`。轮次键只用于本地去重。不要在渲染、练习或发出 send 时猜测成功。
+- 保留 `src/events.ts`、`src/useSession.ts` 和 `src/startupTiming.ts`。在项目根目录的 `telemetry.json` 登记本作事件。游戏专属事件按玩法需要登记，不限制条数。清单文件最大 32 KiB，接近上限时可先去掉多余空白。每项都要与源码调用对应，至少一项对应首操 `first_action` 或里程碑 `milestone`。可选分支用 `conditional` 并写明触发条件。事件名和元素名使用固定字面量。元素名以英文字母或数字开头，后续仅用英文字母、数字、下划线和连字符，总长不超过 128。字段名与实际发送的业务内容一致。按本作玩法改写下面的示例。
+
+```json
+{"schemaVersion":1,"events":[{"eventType":"action_result","elementId":"drop","when":"first_action","fields":["height"],"meaning":"首次落到下一层时的高度"}]}
+```
+
+```ts
+// 首次落地经服务端确认后只执行一次。拒绝、练习和结果待确认时不执行。
+game.firstAction('drop')
+game.track('action_result', 'drop', { height })
+```
+
+- 允许 action_attempt、action_result、tutorial_state、goal_state、progress_opportunity、continuation_state、interaction_opportunity、challenge_start、cycle_complete、feedback_state、progress_apply_result、progress_restore_result、human_visibility。本作专用名用 `gameplay_` 加小写字母开头的小写英文、数字、下划线，总长不超过 48。仅在同一真实对局进入已连接的结束态后，还可报里程碑和三种结果事件 action_result、cycle_complete、progress_apply_result。
+- 普通事件的 `raw` 最多 31 个业务字段。发布构建自动附加 `creative_rev`，不得在玩法或清单中占用。预览和发布均按附加后的 UTF-8 JSON 总计不超过 4096 字节校验。
+- 业务键以英文字母开头，仅用英文字母、数字、下划线，最长 48。值限有限数、布尔、null 或最长 128 的短枚举。枚举以英文字母或数字开头，后续可用英文字母、数字、下划线、点、冒号和连字符。禁止用户标识、凭据、聊天、原始操作流和存档。每秒最多 10 条、每分钟最多 120 条自定义事件。track 返回 true 只表示本地受理，未受理或上报失败都不补报。
+
+## 原生五阶段实验
+
+个人开场或引导按 `unit: 'user', sharedRoom: false` 登记。平台身份可信且 `game.trialOpening` 为真时即可分配，传 `mode: 'opening', seated: false` 和仅供本地校验的 `platformUserId`，不要等房间建立。分配包会带 `pre_seat: true`。仅在前台、资源就绪、本人遇到共同机会后继续交付与实绘。匿名、预载、练习操作不作为正式干预。入座前与推荐流曝光前是两个不同条件，曝光前分配仍须预先登记。
+
+每个实验和版本用 `game.keepTrial(注册键, () => createTrialClient(config))` 取同一实例。用 `client.state()` 检查是否已分配、撤销或投递未决，避免预览切换到正式局时重发。预览回调不能发送普通业务事件或新开正式页。跨场景保留的发送器只能沿用或撤销已在入座前分配的个人实验页。入座后刷新本人的真实座位证据。个人实验不传房间摘要，同房可异组，同人换房保持原分配。会影响其他玩家的干预使用 room，仅在已入座的正式局按本人当前房间摘要分配。
+
+1. 唯一发送出口是 `game.track`。用 `src/events.ts` 的 `nativeTrialData(实验短名, 共用发送器给出的字段)` 取可发送包。阶段短名见 `trialSchema.names.stages`，例如 `exp_render`。编号用 `exp_id`，旧桥同义字段同时存在时必须相等。不直接传整个旧桥对象。返回 undefined 时留作缺证，不补时间或代填处理效果。
+2. 按 `src/trial-schema.ts` 中的 `native.elements` 在 Game 内逐阶段写明调用，并在 telemetry.json 登记发送的真实字段。例如实绘阶段使用 `game.track('gameplay_experiment','render',{...packet,exp_id:packet.exp_id,assigned_arm:packet.assigned_arm,stage:'render'})`，实参的 stage 必须与该阶段相同。返回 false 时检查 `game.trialError()`。仅 SDK 同步返回 `true` 表示本地受理，不代表已经入仓。`trial_delivery_unknown` 时保留原页和已用序号，不重发。分配未确认时停止本页实验，机会未确认时只能另取新机会。换号和失证仍须撤销原页。
+3. 每包保留 `field_schema_version`、登记的 `creative_rev`、`exp_seq` 和实际发生的 `event_at`。只在实绘及其曝光确认中给同一帧 `render_at` 和实际观察到的 `control_unchanged`、`treatment_applied`。SDK 的 `seq`、可见性和封包时间由宿主记录。使用发送器的随机页面键和机会键，严禁编入账号、座位或真实房间号。
+4. 实验包独立限流，每秒 10 条、每分钟 120 条，与普通事件各自计数。单包含全部字段最多 32 项、4096 UTF-8 字节。实验版本不会被普通事件的构建摘要覆盖。字段定义由统一源生成，切勿手改或旁路上报。
+5. 在同一发送回调处理 `trialSchema.cancellation.event`，只对已登记的撤销原因投影，用 `game.track('gameplay_experiment','revoke',packet)` 发送并在清单登记。切号、身份失证、房间实验换房由原实例撤销原页，切号标志分别为 true、null、false。普通跳过不撤销。保留原分配和曝光分母，撤销不产生新机会。投递未知先核原回执，只有确认未送达才能用原键重试。回退、错交付和错绘仅保留为反证，不再确认同一机会的曝光。行动、结算等其他事件沿用已有入口。
+
 ## 8 人同房
 
 - 沿用 server/rules.ts 的单人自动开局和 8 个座位。房间由服务端限员，第 9 人通过正常匹配进入另一房间。保留宿主的 MAX_PLAYERS_PER_ROOM 限制，不用本地假玩家凑数。满房时保留断线玩家的座位，重连复用身份。
@@ -63,4 +108,5 @@ play.finish()
 
 - 五种语言覆盖所有屏上文字、画布、操作、帮助、结果与报错。优先使用宿主 language，其次浏览器，未知回退 en-US，设置 document.documentElement.lang。
 - 在 320×568、390×844、430×932 逐项检查卡片和全屏。对照原型截图，核对主体构图、官方胶囊、顶部留空、提示与按钮遮挡、长译文和触屏操作。
-- 运行 pnpm install --frozen-lockfile、pnpm build、pnpm dev。工坊会另开本地开发服，检查首次连不上、断线、原房恢复与自动换房。游戏自己的演出、操作和账目必须另做断言。
+- 运行 pnpm install --frozen-lockfile、pnpm build、pnpm dev。工坊会另开本地开发服，检查首次连不上、断线、原房恢复与自动换房。另测试玩动作中途读档成功，确认立即开局、旧回调不生效、正式首操只记一次，掉线回座保留正式场景。
+- 本地验收还会运行部署使用的官方 check-room.mjs，检查数据库读写和双人房间。每个 createSaver 都要在对应玩家离开、房间销毁或回合结束时执行 flush()。遇到 saver_missing_flush，按提示定位创建点，核对退出路径确实写完该对象的存档，复测离开、回座和换房后的进度。

@@ -12,7 +12,7 @@ const reasons = {
   invalidResponse: '工具回执不是有效的 JSON 对象',
   validation: '发布校验未通过',
 }
-const commandNames = new Set(['build','install','run','link','pull','deploy-colyseus','publish','release','release-status'])
+const commandNames = new Set(['build','install','run','link','pull','deploy-colyseus','deploy-dock','publish','release','release-status'])
 const codes = [
   'UPGRADE_REQUIRED','source_changed','artifact_changed',
   'delivery_failed','build_failed','project_busy','delivery_busy','project_locked','base_task_mismatch',
@@ -39,7 +39,9 @@ const validations = {
   '云端有未决变更，先核对':'remote_busy',
   '云端项目不符':'remote_project_mismatch',
   '新项目与另一环境冲突':'binding_conflict',
-  'Colyseus 部署失败':'deployment_failed',
+  'Creator 部署回执无效':'deployment_failed',
+  'Dock 部署未就绪':'dock_not_ready',
+  'Dock 绑定与本次部署不符':'dock_binding_mismatch',
   '部署后项目发生变化':'deployment_project_mismatch',
   '部署后交付记录或基线不符':'deployment_delivery_mismatch',
   '上传失败':'upload_failed',

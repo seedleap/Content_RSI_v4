@@ -1,3 +1,4 @@
+import { eventRaw } from './events'
 import { useLayoutEffect, useState } from 'react'
 import { events, getMergedConfigSnapshot, reportCustomProjectEvent, type useAssetLoader } from '@seedleap/loopit-runtime'
 import type { Session } from './useSession'
@@ -91,7 +92,7 @@ function createTimer() {
     try {
       const native = getMergedConfigSnapshot?.()?.native as { perf_timing_enabled?: boolean } | undefined
       if (native?.perf_timing_enabled === false) return
-      reportCustomProjectEvent({ eventType: 'game_startup_timing', elementId: 'startup', elementType: 'game', raw })
+      reportCustomProjectEvent({ eventType: 'game_startup_timing', elementId: 'startup', elementType: 'game', raw: eventRaw(raw) })
     } catch { /* 埋点不可用时，启动和重试照常进行。 */ }
   }
 

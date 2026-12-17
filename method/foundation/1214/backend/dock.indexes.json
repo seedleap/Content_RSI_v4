@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "indexes": [
+    {
+      "name": "base_score_v1",
+      "sourceTable": "user_objects",
+      "collection": "base_saves",
+      "memberKind": "player",
+      "public": true,
+      "fields": [
+        { "path": ["score"], "direction": "desc" }
+      ]
+    }
+  ]
+}

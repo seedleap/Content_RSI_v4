@@ -9,7 +9,7 @@ import { captureDelivery, inspectInterruption, interrupted } from './recovery.ts
 import type { Snapshot } from '../workshop/ledger.ts'
 import type { Report } from '../workshop/runtime.ts'
 import { assertDigest, copySource, readJSON, writeJSON } from '../workshop/files.ts'
-import { check, commands, id, parse, project, verifyReceipt, type BuildSource, type Target } from './loopit.ts'
+import { check, commands, dockBound, id, parse, project, verifyReceipt, type BuildSource, type Target } from './loopit.ts'
 
 export type Product = Snapshot & {
   gameId:string; dir:string; listing:Listing; listingDigest:string; cover:Buffer; coverDigest:string
@@ -19,6 +19,7 @@ export type Receipt = Snapshot & {
   releaseId:string; target:Target; profile:string; projectId?:string; taskId?:string; build?:string; buildSource?:BuildSource
   coverDigest:string; status:'pending'|'failed'|'unknown'|'live'|'in_review'; step:string; checkedAt:string; liveAt?:string
   baseTaskId?:string|null; deliveryTaskId?:string; listingDigest?:string; diagnostic?:Diagnostic; resumeBlocked?:boolean
+  dock?:'ready'|'bound'
 }
 export function latest(gameDir:string, target:Target) {
   const file=join(gameDir,'releases',target+'.json')
@@ -51,11 +52,14 @@ export async function publishTarget(product:Product, target:Target, account:{hom
   const prev=latest(gameDir,target)
   const other=latest(gameDir,target==='staging'?'prod':'staging')
   const requested=prev?.projectId
+  const needsDock=existsSync(join(gameDir,'current','backend/src/handler.ts'))
   if(target==='prod')check(other?.status==='live' && other.digest===digest && other.coverDigest===coverDigest &&
     other.listingDigest===listingDigest && other.gameId===gameId && other.profile!==profile,'测试号未确认公开，禁止正式发布')
   if(prev){
     check(prev.profile===profile && prev.gameId===gameId,'账号或作品与回执不符')
     check(requested && requested!==other?.projectId,'测试与正式项目不能相同')
+    if(needsDock && prev.digest===digest && (prev.taskId || prev.step==='publish'))
+      check(prev.dock==='bound','原任务未确认 Dock 绑定，请核对原始回执')
     if(prev.status==='live' && prev.digest===digest && !refresh)return prev
   }
   const temp=mkdtempSync(join(tmpdir(),'Content_RSI_v4-release-'))
@@ -151,23 +155,40 @@ export async function publishTarget(product:Product, target:Target, account:{hom
         state.projectId=project(source).projectId
         check(state.projectId!==other?.projectId,'新项目与另一环境冲突')
       }
-      state.step='deploy-colyseus'
-      save(state)
-      const deployed=parse(await call(source,'deploy-colyseus'))
-      check(deployed&&!deployed.error&&!deployed.isError && deployed.status!=='failed','Colyseus 部署失败')
-      check(project(source).projectId===state.projectId,'部署后项目发生变化')
-      captureDelivery(source,state)
-      check(!state.resumeBlocked,'部署后交付记录或基线不符')
+      // Creator 0.2.19 shares one delivery across both backends and the client upload.
+      let dockUrl:string|undefined
+      for(const step of needsDock ? ['deploy-colyseus','deploy-dock'] : ['deploy-colyseus']){
+        state.step=step
+        save(state)
+        const result=parse(await call(source,step))
+        const details=result.deployment
+        const dock=step==='deploy-dock'
+        check(result.kind===(dock?'game.dock':'game.colyseus') && result.status===(dock?'ready':'registered') &&
+          details?.deployed===true,'Creator 部署回执无效')
+        check(result.projectId===state.projectId && details.projectId===state.projectId,'部署后项目发生变化')
+        captureDelivery(source,state)
+        check(!state.resumeBlocked && state.deliveryTaskId && details.taskId===state.deliveryTaskId &&
+          existsSync(join(source,'.loopit/local/delivery.json')),'部署后交付记录或基线不符')
+        if(dock){
+          check(details.healthFingerprint && typeof details.functionUrl==='string' && details.functionUrl,'Dock 部署未就绪')
+          dockUrl=details.functionUrl
+          state.dock='ready'
+        }
+      }
       state.step='publish'
       save(state)
-      const uploaded=parse(await call(source,'publish'))
-      check(uploaded&&!uploaded.error&&!uploaded.isError&&uploaded.status!=='failed','上传失败')
+      const uploaded=parse(await call(source,'publish').finally(()=>{
+        // The upload response can be lost after Creator writes the binding.
+        if(dockUrl && dockBound(source,state.projectId!,dockUrl))state.dock='bound'
+      }))
+      check(uploaded.kind==='game.publication' && uploaded.status==='published' && uploaded.projectId===state.projectId,'上传失败')
+      check(!needsDock || state.dock==='bound','Dock 绑定与本次部署不符')
       check(uploaded.descriptionDoc?.status!=='missing','平台未识别玩法说明')
       check(!uploaded.runtimeBootstrap||['ok','present'].includes(uploaded.runtimeBootstrap.status),'缺少 Loopit Runtime')
       check(!existsSync(join(source,'.loopit/local/delivery.json')),'上传尚未提交')
       const committed=project(source)
       check(committed.projectId===state.projectId && committed.taskId && committed.taskId!==base,'上传后提交版本未更新或项目不符')
-      check(!state.deliveryTaskId || committed.taskId===state.deliveryTaskId,'交付任务与提交不符')
+      check(committed.taskId===state.deliveryTaskId,'交付任务与提交不符')
       const reported=uploaded.task_id??uploaded.taskId
       if(reported!=null) check(reported===committed.taskId,'上传任务不符')
       const buildId=uploaded.build_id??uploaded.buildId

@@ -37,6 +37,16 @@ export function project(source:string) {
     taskId:data.base_task_id == null ? undefined : id(data.base_task_id,'提交任务编号')
   }
 }
+// Creator writes the public binding before uploading. Never archive the private Dock receipt.
+export function dockBound(source:string, projectId:string, functionUrl:string) {
+  try {
+    const file=join(source,'dist/dock-binding.json')
+    regular(file,'Dock',65536)
+    const binding=parse(readFileSync(file,'utf8'))
+    return binding.schemaVersion==='1' && binding.projectId===projectId && !binding.disabled &&
+      binding.formal?.functionUrl===functionUrl
+  } catch { return false }
+}
 export function inspectSource(source:string) {
   check(!existsSync(join(source,'.loopit/local')), '隔离工作区不应带有原项目绑定')
   for (const path of ['package.json','pnpm-lock.yaml','server/package.json','server/pnpm-lock.yaml','public/colyseus.json']) {
@@ -55,13 +65,13 @@ export function commands(home:string, temp:string, signal?:AbortSignal, binary=p
   const env={PATH:process.env.PATH, LANG:process.env.LANG, HOME:temp, CI:'true', TMPDIR:process.env.TMPDIR}
   async function run(cwd:string, tool:'pnpm'|'loopit', args:string[]) {
     const start=performance.now()
-    const deadline=AbortSignal.timeout(args[0]==='deploy-colyseus'?1_500_000:1_200_000)
+    const deadline=AbortSignal.timeout(args[0].startsWith('deploy-')?1_500_000:1_200_000)
     const stop=signal?AbortSignal.any([signal,deadline]):deadline
     let result
     try {
       stop.throwIfAborted()
       result=await exec(tool==='loopit' && binary ? binary : tool,args,{
-        cwd, signal:stop, env:tool==='loopit' ? {...env,LOOPIT_HOME:home,LOOPIT_NO_BROWSER:'1',LOOPIT_SKIP_DENO_CHECK:'1'} : env,
+        cwd, signal:stop, env:tool==='loopit' ? {...env,LOOPIT_HOME:home,LOOPIT_NO_BROWSER:'1'} : env,
         encoding:'utf8', maxBuffer:8*1024*1024, killSignal:'SIGKILL'
       })
     } catch (e) {
@@ -69,7 +79,7 @@ export function commands(home:string, temp:string, signal?:AbortSignal, binary=p
       throw new CommandFailure(tool,args[0],performance.now()-start,e,stopped)
     }
     // 部分版本的工具将错误放在 JSON 中，进程仍正常退出。
-    if(tool==='loopit' && (args[0]==='publish'||args[0]==='deploy-colyseus')){
+    if(tool==='loopit' && (args[0]==='publish'||args[0].startsWith('deploy-'))){
       let response
       try { response=parse(result.stdout) } catch { response=null }
       if(!response||typeof response!=='object'||Array.isArray(response))

@@ -1,19 +1,25 @@
-// One foreground action at a time. Practice is sticky until its presentation finishes.
-// This object never holds an input, a balance or a copy of a player save.
+// 仅正式局跟踪跨帧动作及待确认回执，不保存输入和存档。
 export type Attempt = 'idle' | 'live' | 'practice' | 'sent' | 'settled'
+export type Progress = 'loading' | 'retrying' | 'failed' | 'ready'
 export type Link = 'joining' | 'reconnecting' | 'matching' | 'offline' | 'invite' | undefined
 export const retryDelay = (failures: number) => Math.min(15000, 1200 * 2 ** Math.min(4, failures))
 export type Message = { text: string; ms: number; key: string }
 
 export function createPlay() {
   let online = false, attempt: Attempt = 'idle', pending = false
-  let current: Message | undefined, hint: Message | undefined
+  let hint: Message | undefined
   const queue: Message[] = []
   const listeners = new Set<() => void>()
   let version = 0
   function change() {
     version++
     for (const listener of listeners) listener()
+  }
+  // 晚到的回执只解除等待，不改变此时正在进行的练习。
+  function resolve(next: Attempt) {
+    pending = false
+    if (attempt === 'sent') attempt = next
+    change()
   }
   return {
     subscribe(listener: () => void) {
@@ -24,7 +30,7 @@ export function createPlay() {
     get attempt() { return attempt },
     get practice() { return attempt === 'practice' },
     get pending() { return pending },
-    get message() { return current },
+    get message() { return queue[0] },
     get hint() { return hint },
     explain(text: string) {
       hint = { text, key: text, ms: 1800 }
@@ -40,9 +46,9 @@ export function createPlay() {
       }
       change()
     },
-    begin(eligible = true) {
+    begin() {
       if (attempt !== 'idle') return
-      attempt = online && eligible && !pending ? 'live' : 'practice'
+      attempt = online && !pending ? 'live' : 'practice'
       change()
     },
     submit() {
@@ -51,33 +57,22 @@ export function createPlay() {
       change()
       return true
     },
-    reject() {
-      pending = false
-      if (attempt === 'sent') attempt = online ? 'live' : 'practice'
-      change()
-    },
-    // Only called on a server receipt or an authoritative rejection.
-    confirm() {
-      pending = false
-      if (attempt === 'sent') attempt = 'settled'
-      change()
-    },
+    reject: () => resolve(online ? 'live' : 'practice'),
+    confirm: () => resolve('settled'),
     finish() {
       if (attempt === 'sent') pending = true
       attempt = 'idle'
       change()
     },
     notify(text: string, ms = 2100, key = text) {
-      if (!text || current?.key === key || queue.some(m => m.key === key)) return
-      const message = { text, ms, key }
-      if (!current) current = message
-      else if (queue.length < 6) queue.push(message)
+      if (!text || queue.length >= 7 || queue.some(m => m.key === key)) return
+      queue.push({ text, ms, key })
       change()
     },
     dismiss(message: Message) {
-      if (message === hint) { hint = undefined; change(); return }
-      if (message !== current) return
-      current = queue.shift()
+      if (message === hint) hint = undefined
+      else if (message === queue[0]) queue.shift()
+      else return
       change()
     },
   }

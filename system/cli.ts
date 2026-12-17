@@ -27,10 +27,10 @@ for (const event of ['SIGINT','SIGTERM'] as const)
 
 function receipt(r?:Receipt) {
   if (!r) return null
-  const {status,step,projectId,taskId,digest,coverDigest,checkedAt,diagnostic} = r
+  const {status,step,projectId,taskId,digest,coverDigest,checkedAt,diagnostic,dock} = r
   const url = status==='live' && step==='release-status' && projectId
     ? 'https://share.loopit.me/game/'+encodeURIComponent(projectId) : undefined
-  return {status,step,projectId,taskId,digest,coverDigest,checkedAt,url,diagnostic}
+  return {status,step,projectId,taskId,digest,coverDigest,checkedAt,url,diagnostic,dock}
 }
 
 // Read receipts separately from the local build. A partial release must never
