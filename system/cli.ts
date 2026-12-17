@@ -10,7 +10,7 @@ import { safeLine } from './workshop/runtime.ts'
 import { autoRelease } from './release/automatic.ts'
 import { latest, type Receipt } from './release/index.ts'
 import { coverFile, readPin, replaceCover } from './release/pin.ts'
-import { launchPaths } from './trial.ts'
+import { launchPaths, refreshCatalog } from './trial.ts'
 import { noRevision, revise } from './revision.ts'
 import { recommend } from './recommend/index.ts'
 import { chromeEndpoint } from './review/cdp.ts'
@@ -127,6 +127,7 @@ async function publish(dir:string, g:Game,expiredControl=false) {
     await autoRelease(dir,g,signal,log,undefined,expiredControl)
     const result = summary(dir,g)
     if (result.publication!=='live') throw new Error(result.problem || '双号回执未对应当前成品，请核对原始回执')
+    if(root===join(repo,'games'))refreshCatalog(root,log)
     return result
   } catch (e) {
     if (!signal.aborted) process.exitCode = 1
@@ -258,6 +259,7 @@ async function main([command,value,...args]:string[]) {
       recoverSwitch(dir)
       return revise(dir,args,signal,log)
     })
+    if(args[0]==='--publish' && result.phase==='done' && root===join(repo,'games'))refreshCatalog(root,log)
     return console.log(JSON.stringify(result))
   }
   if (command==='cover') return cover(gamePath(root,value),args)

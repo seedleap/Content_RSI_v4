@@ -117,7 +117,26 @@ def approved(project):
 
 def registration_info(d,project):
     f=d/'current/telemetry.json'
-    if not f.exists():return dict(registry='missing',fields=[])
+    if not f.exists():
+        # 旧清单描述业务事实，match 是筛选条件，不能把其中的键直接当成获准采集的参数。
+        folder=d/'current/record'
+        require(not folder.is_symlink() and not folder.parent.is_symlink(),'埋点清单路径异常')
+        legacy=folder/'telemetry.json'
+        if not legacy.is_file():return dict(registry='missing',fields=[])
+        data=read(legacy,'埋点清单')
+        def label(row):
+            if not isinstance(row,dict):return None
+            pair=row.get('event'),row.get('element')
+            if all(isinstance(k,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}',k) for k in pair):
+                return ':'.join(pair)
+        primary=label(data.get('coreLoop'))
+        facts=[data.get('load'),data.get('firstInput'),data.get('coreLoop')]
+        for key in ('milestones','extra'):
+            if isinstance(data.get(key),list):facts.extend(data[key])
+        events=list(dict.fromkeys(label(row) for row in facts if label(row)))
+        require(data.get('schema')==1 and events,'无法识别旧埋点清单')
+        return dict(registry='legacy',registrySource='record/telemetry.json',fields=[],
+                    primaryEvent=primary,eventCount=len(events),eventExamples=events[:8])
     data=read(f,'埋点清单')
     require(isinstance(data.get('events'),list),'清单格式有误')
     extra=approved(project)
