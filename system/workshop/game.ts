@@ -1,11 +1,11 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { join } from 'node:path'
 import { assertDigest, copySource, digestSource, nextGameId, validGame } from './files.ts'
-import { checkHash, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
-import { foundationDigest, installBase } from './foundation.ts'
+import { checkHash, knownChecks, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
+import { foundationDigest, installBase, restorePinned } from './foundation.ts'
 import { verify } from './check.ts'
-import { verifyTouch } from './touch.ts'
+import { verifyPlay } from './touch.ts'
 import { SetupError, environmentFailure, safeLine, type Report } from './runtime.ts'
 import { discardDraft, workPath } from './workspace.ts'
 
@@ -78,25 +78,15 @@ export function fail(dir:string,g:Game,e:unknown,blocked=false,stopped=false){
   g.problem=!stopped&&!blocked&&environmentFailure(e)?safeLine('本机验收环境异常，未占用返修，修复后运行 check 复验：'+problem):problem
   logState(dir,g,g.status)
 }
+// Round one is free to build and play its game however it likes. The seal only
+// keeps what it left: at least one source file and no loopit/, the folder the
+// foundation is installed into. Starting the game is round two's job.
 function checkPrototype(folder:string){
+  if(!readdirSync(folder).length)throw new Error('首轮工作区没有可封存的源文件')
   if(existsSync(join(folder,'loopit')))throw new Error('原型包含预留的 loopit/，请移开该目录')
-  if(!lstatSync(join(folder,'index.html'),{throwIfNoEntry:false})?.isFile())
-    throw new Error('原型根目录缺少 index.html')
-  const page=readFileSync(join(folder,'index.html'),'utf8')
-  const scripts=page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)
-  for(const [,attrs,body] of scripts) {
-    if(/\btype\s*=\s*['"](?:application\/json|importmap)/i.test(attrs))continue
-    const src=attrs.match(/\bsrc\s*=\s*["']([^"']+)/i)?.[1]
-    if(!src && body.trim().length>12)return
-    if(!src || src.startsWith('//'))continue
-    const path=resolve(folder,src.split(/[?#]/)[0].replace(/^\//,''))
-    if(path.startsWith(folder+sep) && lstatSync(path,{throwIfNoEntry:false})?.isFile())return
-  }
-  throw new Error('原型没有可用的本地脚本入口')
 }
 
-type Probe = (source:string, digest:string, signal:AbortSignal, draft:string)=>Promise<void>
-export async function savePrototype(dir:string,g:Game,signal:AbortSignal,probe?:Probe) {
+export function savePrototype(dir:string,g:Game) {
   if(g.prototype || g.run.phase!=='create')throw new Error('每款游戏的原型只保留一次')
   bind(g,g.threadId)
   const tmp=mkdtempSync(join(dir,'.prototype-'))
@@ -105,11 +95,8 @@ export async function savePrototype(dir:string,g:Game,signal:AbortSignal,probe?:
     copySource(draft,tmp)
     checkPrototype(tmp)
     const digest=digestSource(tmp)
-    const launch=probe??(await import('./preview.ts')).probePrototype
-    await launch(tmp,digest,signal,draft)
-    signal.throwIfAborted()
-    assertDigest(tmp,digest)
-    assertDigest(workPath(dir,g),digest)
+    // A process the session left running may still be writing. Seal a settled draft only.
+    assertDigest(draft,digest)
     const dest=join(dir,'prototype')
     // A crash can land between the rename and the ledger. Adopt only the identical seal.
     const sealed=lstatSync(dest,{throwIfNoEntry:false})
@@ -148,7 +135,8 @@ export function integrate(dir:string,g:Game) {
 }
 
 // final 为假时还有返修机会，首个核心操作未证实也交给原会话修。返修后仍未证实则签收，
-// 记录证据并停在本机，由人工决定是否公开。
+// 记录证据并停在本机，由人工决定是否公开。底座固定文件有改动时先放回原版再验收，
+// 不单独占用返修。验收仍失败时，返修说明附上恢复过的文件。
 export type Verifier=(cwd:string,signal:AbortSignal,log:Report)=>Promise<Evidence>
 export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,verifier?:Verifier,final=true) {
   if(!g.prototype || !g.threadId || g.run.phase!=='integrate' || g.current)throw new Error('当前没有待验收的接入版本')
@@ -161,22 +149,31 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
   try {
     assertDigest(join(dir,'prototype'),g.prototype.digest)
     const method=readMethod(dir,g.run.methodId)
-    if(method.checksHash!==checkHash())throw new SetupError('验收方法已变化，请核对原任务')
+    if(!knownChecks(method.checksHash))throw new SetupError('验收方法已变化，请核对原任务')
     if(method.foundationHash!==foundationDigest())throw new SetupError('1214 底座已变化，请核对原任务')
+    if(method.checksHash!==checkHash())log('本作按精简前的验收方法建档，改按当前验收核对')
+    const restored=restorePinned(input)
+    const note=restored.length?'工坊已把 '+restored.join('、')+' 恢复为 1214 原版，本作改动请写在 Game.tsx、view.ts、rules.ts 等玩法文件中。':''
+    if(note)log(note)
     copySource(input,temp)
     const digest=digestSource(temp)
     let evidence:Evidence
-    if(verifier)evidence=await verifier(temp,signal,log)
-    else {
-      await verify(temp,signal,log)
-      evidence=await verifyTouch(temp,signal,log)
+    try{
+      if(verifier)evidence=await verifier(temp,signal,log)
+      else {
+        await verify(temp,signal,log)
+        evidence=await verifyPlay(temp,signal,log)
+      }
+    }catch(e){
+      if(note && e instanceof Error && !signal.aborted && !environmentFailure(e))e.message=note+e.message
+      throw e
     }
     signal.throwIfAborted()
     assertDigest(input,digest)
     assertDigest(temp,digest)
     assertDigest(join(dir,'prototype'),g.prototype.digest)
     if(evidence.core!=='verified'){
-      if(!final)throw new Error(evidence.problem)
+      if(!final)throw new Error(note+evidence.problem)
       log('首个核心操作未证实，签收后不自动公开')
     }
     g.evidence={...evidence,digest}

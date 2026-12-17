@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { codexArgs, invoke, type Request } from '../workshop/codex.ts'
+import { codexArgs, invoke, type Request, type Viewer } from '../workshop/codex.ts'
 import { repo } from '../workshop/files.ts'
-import { SetupError } from '../workshop/runtime.ts'
-import { sandboxNote } from '../workshop/sandbox.ts'
 
 const id = '01020304-0102-0304-0506-070809101112'
 const other = '01020304-0102-0304-0506-070809101113'
@@ -15,6 +13,11 @@ const usage = { input_tokens:143, output_tokens:57 }
 const finished = { type:'turn.completed', usage }
 const message = (text:string) => ({ type:'item.completed', item:{type:'agent_message',text} })
 const posix = { skip:process.platform === 'win32' && 'The fake CLI requires a POSIX shebang' }
+const boundary = '请不要查看当前工作目录以外的文件。'
+const note = (args:string[]) => {
+  const arg = args.find(s => s.startsWith('developer_instructions='))!
+  return JSON.parse(arg.slice(arg.indexOf('=') + 1)) as string
+}
 
 // Node runs this file in an isolated test process. Give it only a temporary
 // PATH with two entries: the test stub and this exact Node executable.
@@ -23,11 +26,9 @@ function fixture(t:TestContext) {
   const bin = join(root, 'bin')
   const cwd = join(root, '空 工作区')
   const home = join(root, 'home')
-  const shell = join(root, 'headless-shell')
   for (const path of [bin, cwd, home]) mkdirSync(path)
-  writeFileSync(shell, '#!/bin/sh\n', { mode:0o700 })
   const original = process.env
-  process.env = { PATH:bin, HOME:home, CODEX_HOME:home, TMPDIR:root, CONTENT_RSI_V4_HEADLESS_SHELL:shell }
+  process.env = { PATH:bin, HOME:home, CODEX_HOME:home, TMPDIR:root }
   t.after(() => {
     process.env = original
     rmSync(root, { recursive:true, force:true })
@@ -38,8 +39,7 @@ const fs = require('node:fs')
 const mock = JSON.parse(fs.readFileSync('mock.json','utf8'))
 fs.writeFileSync('call.json', JSON.stringify({
   args:process.argv.slice(2), cwd:process.cwd(), prompt:fs.readFileSync(0,'utf8'),
-  home:process.env.HOME, path:process.env.PATH, cache:process.env.npm_config_cache,
-  store:process.env.npm_config_store_dir, shell:process.env.PLAYWRIGHT_HEADLESS_SHELL
+  home:process.env.HOME, path:process.env.PATH, keys:Object.keys(process.env)
 }))
 for (const line of mock.lines) console.log(typeof line === 'string' ? line : JSON.stringify(line))
 if (mock.stderr) console.error(mock.stderr)
@@ -52,9 +52,9 @@ process.exitCode = mock.code
     prompt:'第一行\n「空格」 $TEST & --help\n', signal:new AbortController().signal,
     log:s => logs.push(s), onThread:value => ids.push(value),
   }
-  function run(lines:unknown[], thread?:string, code=0, stderr='', review?:string) {
+  function run(lines:unknown[], thread?:string, code=0, stderr='', review?:Viewer, phase?:Request['phase']) {
     writeFileSync(join(cwd, 'mock.json'), JSON.stringify({lines,code,stderr}))
-    return invoke({ ...request, thread, review })
+    return invoke({ ...request, thread, review, phase })
   }
   function call() {
     const recorded = JSON.parse(readFileSync(join(cwd, 'call.json'),'utf8'))
@@ -62,10 +62,9 @@ process.exitCode = mock.code
     assert.equal(recorded.path, bin)
     assert.equal(recorded.cwd, cwd)
     assert.equal(recorded.prompt, request.prompt)
-    // Package caches live in excluded folders of the workspace, beside the sandbox browser.
-    assert.equal(recorded.cache, join(cwd, '.npm'))
-    assert.equal(recorded.store, join(cwd, '.pnpm-store'))
-    assert.equal(recorded.shell, shell)
+    // No sandbox browser or workspace package caches: the session chooses its own tools.
+    for (const key of ['PLAYWRIGHT_HEADLESS_SHELL', 'npm_config_cache', 'npm_config_store_dir'])
+      assert.ok(!recorded.keys.includes(key), key)
     const args:string[] = recorded.args
     assert.equal(args[args.indexOf('-C') + 1], '.')
     assert.ok(!args.includes(cwd))
@@ -80,17 +79,22 @@ process.exitCode = mock.code
 
 test('each round gets only its dispatch note and integration resumes the original session', () => {
   const actor = { model:'fixture-only', effort:'high' }
-  const note = (args:string[]) => {
-    const arg = args.find(s => s.startsWith('developer_instructions='))!
-    return JSON.parse(arg.slice(arg.indexOf('=') + 1)) as string
-  }
   const first = codexArgs('/draft', actor), next = codexArgs('/work', actor, id, 'integrate')
   assert.ok(!first.includes('resume'))
   assert.deepEqual(next.slice(-3), ['resume', id, '-'])
   assert.doesNotMatch(note(first), /1214|loopit|底座|接入|INTEGRATION/i)
   assert.match(note(next), /封存.*loopit\//)
-  // Both writing rounds learn how to play their build inside the sandbox.
-  for (const text of [note(first), note(next)]) assert.ok(text.includes(sandboxNote))
+  // Writers run without a sandbox or play instructions. The original sentence is their reading boundary.
+  for (const args of [first, next]) {
+    assert.equal(args[args.indexOf('--sandbox') + 1], 'danger-full-access')
+    assert.ok(!args.some(arg => arg.startsWith('sandbox_workspace_write.')))
+    assert.ok(note(args).endsWith(boundary))
+    assert.doesNotMatch(note(args), /沙箱|Headless|PLAYWRIGHT|\.npm|pnpm-store|单进程/)
+  }
+  // Round one must see the video and stop when it cannot. Later turns may look again.
+  assert.match(note(first), /review_watch 和 review_frame 观看测评原视频.*看不到视频画面时停止并说明原因/)
+  assert.match(note(next), /需要时可用 review_watch 和 review_frame 回看测评原视频/)
+  for (const text of [note(first), note(next)]) assert.doesNotMatch(text, /review_open|review_close/)
   // The outer layer only dispatches. Neither note repeats a sentence of the prompts.
   const sentences = ['create', 'integrate'].flatMap(name =>
     readFileSync(join(repo, 'method/prompts', name + '.md'), 'utf8').split(/[。\n]/))
@@ -106,7 +110,8 @@ test('each round gets only its dispatch note and integration resumes the origina
   const redraw = codexArgs('/studio', actor, id, 'cover')
   assert.deepEqual(redraw.slice(-3), ['resume', id, '-'])
   assert.match(note(redraw), /绘制封面/)
-  assert.ok(!note(redraw).includes(sandboxNote))
+  assert.ok(!note(redraw).includes(boundary))
+  assert.equal(redraw[redraw.indexOf('--sandbox') + 1], 'workspace-write')
   assert.ok(redraw.includes('sandbox_workspace_write.network_access=false'))
   assert.ok(!redraw.some(arg=>arg.startsWith('--image=')))
   assert.throws(() => codexArgs('/draft', actor, undefined, 'create', undefined, true), /新开会话/)
@@ -121,14 +126,6 @@ test('new turn delivers stdin, captures the thread, last agent message and JSON 
   assert.deepEqual(stub.ids, [id])
   assert.deepEqual(stub.logs, ['准备中','已完成'])
   assert.ok(!stub.call().includes('resume'))
-})
-
-test('a writer turn stops before Codex starts when the sandbox browser is missing', posix, async t => {
-  const stub = fixture(t)
-  process.env.CONTENT_RSI_V4_HEADLESS_SHELL = join(stub.cwd, 'missing-shell')
-  await assert.rejects(stub.run([started, finished]), (e:Error) => e instanceof SetupError && /Headless Shell/.test(e.message))
-  assert.ok(!existsSync(join(stub.cwd, 'call.json')))
-  assert.deepEqual(stub.ids, [])
 })
 
 test('resume uses the exact thread and keeps unavailable usage unknown', posix, async t => {
@@ -163,23 +160,34 @@ test('reported turn failure and nonzero process exit both reject with redacted d
   assert.deepEqual(stub.logs, ['error: failed token [已隐藏]'])
 })
 
-test('only the first turn gets a review viewer, bound to its own link and session', posix, async t => {
+test('every writing turn gets a review viewer bound to its own link, record and session', posix, async t => {
   const stub = fixture(t)
-  const review = 'https://www.bilibili.com/video/BV1234567890/?p=2'
+  const review = {url:'https://www.bilibili.com/video/BV1234567890/?p=2', record:join(stub.cwd, '..', '观看 记录.jsonl')}
   const config = (args:string[]) => args.filter((a, i) => args[i - 1] === '-c' && a.startsWith('mcp_servers.content_rsi_review.'))
+  const envOf = (args:string[]) => config(args).find(a => a.includes('.env='))!
   await stub.run([started, finished], undefined, 0, '', review)
   const first = config(stub.call())
-  const env = first.find(a => a.includes('.env='))!
-  assert.ok(env.includes('CONTENT_RSI_V4_REVIEW_URL=' + JSON.stringify(review)))
+  const env = envOf(stub.call())
+  assert.ok(env.includes('CONTENT_RSI_V4_REVIEW_URL=' + JSON.stringify(review.url)))
+  assert.ok(env.includes('CONTENT_RSI_V4_REVIEW_RECORD=' + JSON.stringify(review.record)))
   const session = env.match(/CONTENT_RSI_V4_REVIEW_SESSION="([0-9a-f-]{36})"/)?.[1]
   assert.ok(session)
-  assert.match(env, /CONTENT_RSI_V4_REVIEW_SOCKET="[^"]+broker\.sock"/)
+  assert.match(env, /CONTENT_RSI_V4_REVIEW_SOCKET="[^"]+review-v4\/broker\.sock"/)
   assert.ok(first.some(a => /\.args=\[.*review\/mcp\.ts"\]$/.test(a)))
   assert.ok(first.includes('mcp_servers.content_rsi_review.tool_timeout_sec=1440'))
   await stub.run([started, finished], undefined, 0, '', review)
-  assert.notEqual(config(stub.call()).find(a => a.includes('.env=')), env, '每次制作会话使用新的观看会话')
+  assert.notEqual(envOf(stub.call()), env, '每个回合使用新的观看会话')
+  // Integration and repair resume the thread and may look at the same review again.
   await stub.run([started, finished], id, 0, '', review)
-  assert.deepEqual(config(stub.call()), [], '接入和返修回合不打开测评')
+  const again = envOf(stub.call())
+  assert.ok(again.includes('CONTENT_RSI_V4_REVIEW_URL=' + JSON.stringify(review.url)))
+  assert.ok(again.includes('CONTENT_RSI_V4_REVIEW_RECORD=' + JSON.stringify(review.record)))
+  assert.notEqual(again, env)
+  // The cover session never gets the review, even if one is passed in.
+  await stub.run([started, finished], id, 0, '', review, 'cover')
+  const cover = JSON.parse(readFileSync(join(stub.cwd, 'call.json'), 'utf8'))
+  assert.match(note(cover.args), /绘制封面/)
+  assert.deepEqual(config(cover.args), [])
   await stub.run([started, finished])
   assert.deepEqual(config(stub.call()), [])
 })

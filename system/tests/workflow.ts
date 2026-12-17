@@ -17,7 +17,9 @@ const env={
   LANG:process.env.LANG, CONTENT_RSI_V4_BROWSER:process.env.CONTENT_RSI_V4_BROWSER,
   CONTENT_RSI_V4_GAMES_DIR:games, CONTENT_RSI_V4_LOOPIT_BIN:join(root,'loopit'),
   CONTENT_RSI_V4_STAGING_HOME:testHome, CONTENT_RSI_V4_PROD_HOME:officialHome, CONTENT_RSI_V4_REVIEW_WAIT_MS:'0',
-  CONTENT_RSI_V4_ROOM_CHECK:join(root,'check-room.cjs'), CONTENT_RSI_V4_HEADLESS_SHELL:join(root,'headless-shell'),
+  CONTENT_RSI_V4_ROOM_CHECK:join(root,'check-room.cjs'),
+  // Never dialled: the mock sessions stand in for the viewer and only check its binding.
+  CONTENT_RSI_V4_CHROME:'ws://127.0.0.1:9/devtools/browser/fixture',
 }
 function installMocks(){
   for(const dir of [testHome,officialHome,env.HOME,env.TMPDIR])mkdirSync(dir)
@@ -29,8 +31,6 @@ function installMocks(){
   symlinkSync(dirname(store),join(root,'store'))
   symlinkSync(realpathSync(pnpm),join(root,'real-pnpm'))
   symlinkSync(process.execPath,join(root,'node'))
-  // Stands in for Playwright's Headless Shell. The mock sessions only check that they receive its path.
-  writeFileSync(env.CONTENT_RSI_V4_HEADLESS_SHELL,'#!/bin/sh\n',{mode:0o700})
   writeFileSync(join(root,'pnpm'),`#!/bin/sh
 export npm_config_store_dir="$(dirname "$0")/store"
 exec "$(dirname "$0")/real-pnpm" "$@"
@@ -166,13 +166,19 @@ try{
   assert.ok(!existsSync(calls))
   assert.ok(!existsSync(join(home,'releases','cover.json')))
   assert.equal(ledger(gameId).current.digest,game.current.digest)
-  // The repaired build passes the room check once. A real touch on the marked button scores on the server.
-  assert.equal(readFileSync(rooms,'utf8').trim().split('\n').length,1)
-  assert.deepEqual(game.acceptance.evidence,{core:'verified',action:'tap',steps:1,touch:'single'})
+  // Both full checks pass the room check and seat two clients in one room. Only the repaired
+  // build records the first core action after a real touch on the marked button.
+  assert.equal(readFileSync(rooms,'utf8').trim().split('\n').length,2)
+  assert.deepEqual(game.acceptance.evidence,{core:'verified',action:'tap',steps:1})
   assert.ok(game.acceptance.tool.includes('首个核心操作'))
-  assert.ok(game.acceptance.tool.includes('首次匹配失败后入座'))
-  assert.ok(game.acceptance.tool.includes('短断网练习与原房恢复'))
-  console.log('首轮崩溃、接入断线和返修中断后，按编号续作仍在同一会话完成原型、接入和一次返修，本地验收通过，再次续作不重做也不发布')
+  assert.ok(game.acceptance.tool.includes('双端独立进入同一房间'))
+  const events=readFileSync(join(home,'runs',ledger(gameId).run.runId,'events.jsonl'),'utf8')
+  // Frames seen before the crash count toward round one's viewing record.
+  assert.match(events,/首轮看到测评画面 24 张，连续播放 1:00 \/ 全长 1:15/)
+  assert.match(events,/两个独立客户端同在房间/)
+  assert.match(events,/首个核心操作回放通过/)
+  assert.equal(readFileSync(join(home,'current','src/events.ts'),'utf8'),readFileSync(join(repo,'method/foundation/1214/src/events.ts'),'utf8'))
+  console.log('首轮崩溃、接入断线和返修中断后，按编号续作仍在同一会话完成原型、接入和一次返修。首次验收恢复底座文件、双端同房，首个核心操作未证实后返修，复验回放通过。再次续作不重做也不发布')
 
   const project=join(home,'work','loopit')
   for(const cwd of [project,join(project,'server')]){

@@ -2,7 +2,7 @@ import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { finished, invoke, produce, type Turn } from './codex.ts'
 import { foundationDigest } from './foundation.ts'
-import { checkHash, logState, readMethod, type Game } from './ledger.ts'
+import { knownChecks, logState, readMethod, type Game } from './ledger.ts'
 import type { Report } from './runtime.ts'
 import { workPath } from './workspace.ts'
 
@@ -26,7 +26,7 @@ export function resumePoint(dir:string, g:Game) {
     if (step==='seal') throw new Error('首轮结果未能封存为原型，不再续作'+reason)
   }
   const method = readMethod(dir,g.run.methodId)
-  if (method.checksHash!==checkHash()) throw new Error('验收方法已变化，无法按原方法续作，请核对原任务')
+  if (!knownChecks(method.checksHash)) throw new Error('验收方法已变化，无法按原方法续作，请核对原任务')
   if (g.run.phase==='create') {
     if (method.foundationHash!==foundationDigest()) throw new Error('1214 底座已变化，无法按原方法续作')
     // workPath refuses a missing or relocated draft. Never open a replacement.
@@ -50,7 +50,7 @@ export function canResume(dir:string, g:Game) {
 
 // Call under the game's writer lock, after recovering an interrupted switch.
 export async function resumeTurns(dir:string, g:Game, signal:AbortSignal, log:Report, engine=invoke,
-  verifier?:Parameters<typeof produce>[5], probe?:Parameters<typeof produce>[6]) {
+  verifier?:Parameters<typeof produce>[5]) {
   signal.throwIfAborted()
   const {step,resumed} = resumePoint(dir,g)
   log('从'+names[step]+'继续'+(resumed ? '，沿用原会话' : '')+'，已用返修 '+g.run.repairs+' 次')
@@ -58,5 +58,5 @@ export async function resumeTurns(dir:string, g:Game, signal:AbortSignal, log:Re
     : step==='integrate' && g.run.phase==='create' ? 'prototype' : 'integrating'
   delete g.problem
   logState(dir,g,'resumed')
-  return produce(dir,g,signal,log,engine,verifier,probe,resumed)
+  return produce(dir,g,signal,log,engine,verifier,resumed)
 }

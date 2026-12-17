@@ -11,6 +11,7 @@ import { copySource, digestSource, gamePath, newGameId, nextGameId, repo, validG
 import { assertPinned } from '../workshop/foundation.ts'
 import { checkHash, evidenceOf, heldReason, readGame, readMethod, recoverSwitch, type Evidence } from '../workshop/ledger.ts'
 import { SetupError } from '../workshop/runtime.ts'
+import { noteViewing } from '../review/record.ts'
 
 const a='ab000000-1234-1234-1234-123456789abc'
 const b='ab000000-1234-1234-1234-123456789def'
@@ -19,14 +20,15 @@ const link='https://example.org/review'
 const html='<button>Tap</button><script>document.querySelector("button").onclick=e=>e.target.innerText="ok"</script>'
 const signal=new AbortController().signal
 const noop=()=>{}
-async function accept(){}
 // Words that belong to the integration round. Round one must not see any of them.
 const closed=/1214|loopit|底座|接入|INTEGRATION/i
 function note(req:Request){
   const arg=codexArgs(req.cwd,req.actor,req.thread,req.phase,req.images,req.resumed).find(s=>s.startsWith('developer_instructions='))!
   return JSON.parse(arg.slice(arg.indexOf('=')+1)) as string
 }
-const verified:Evidence={core:'verified',action:'tap',steps:1,touch:'combo'}
+const verified:Evidence={core:'verified',action:'tap',steps:1}
+// What the viewer writes when frames of the review went back to the session.
+const watch=(req:Request)=>noteViewing(req.review!.record,{tool:'review_watch',frames:4,from:0,to:40,duration:95})
 async function passed(){return verified}
 function setup(t:TestContext){
   const root=mkdtempSync(join(tmpdir(),'Content_RSI_v4-unit-'))
@@ -45,16 +47,20 @@ function setup(t:TestContext){
   t.after(()=>{
     if(g.draft)rmSync(dirname(g.draft),{recursive:true,force:true})
   })
-  async function first(){
+  function first(){
     open()
-    await savePrototype(dir,g,signal,accept)
+    savePrototype(dir,g)
   }
   async function author(req:Request){
     req.onThread(a)
-    if(!req.thread)writeFileSync(join(req.cwd,'index.html'),html)
+    if(!req.thread){
+      watch(req)
+      writeFileSync(join(req.cwd,'index.html'),html)
+    }
     return {id:a,result:'ok',tokens:undefined}
   }
-  return {root,g,dir,work,events,open,first,author}
+  const ledger=()=>readFileSync(join(dir,'runs',g.run.runId,'events.jsonl'),'utf8')
+  return {root,g,dir,work,events,open,first,author,ledger}
 }
 test('dated game directories use local month and day, four digits and no zero ID',t=>{
   const {root}=setup(t)
@@ -106,7 +112,8 @@ test('round one sees only the creative prompt and review, the sealed prototype t
       assert.deepEqual(readdirSync(req.cwd),[])
       assert.deepEqual(readdirSync(dirname(req.cwd)),['work'])
       assert.ok(!req.cwd.startsWith(repo+sep)&&!req.cwd.startsWith(root+sep))
-      assert.equal(req.review,link)
+      assert.deepEqual(req.review,{url:link,record:join(dir,'runs',g.run.runId,'review.jsonl')})
+      assert.equal(readFileSync(req.review!.record,'utf8'),'')
       assert.equal(req.prompt,expected)
       assert.ok(req.prompt.includes(link))
       assert.ok(!req.prompt.includes('{{review_url}}'))
@@ -116,11 +123,13 @@ test('round one sees only the creative prompt and review, the sealed prototype t
       assert.doesNotMatch(req.prompt,closed)
       assert.doesNotMatch(note(req),closed)
       assert.ok(!existsSync(join(dir,'prototype'))&&!existsSync(join(dir,'work')))
+      watch(req)
       writeFileSync(join(req.cwd,'index.html'),html)
     }else{
       assert.equal(req.phase,'integrate')
       assert.equal(req.thread,a)
-      assert.equal(req.review,undefined)
+      // Integration may look at the same review again. The record keeps growing in one place.
+      assert.deepEqual(req.review,calls[0].review)
       assert.equal(req.prompt,integration)
       assert.match(req.prompt,/1214/)
       assert.match(note(req),/封存/)
@@ -140,7 +149,7 @@ test('round one sees only the creative prompt and review, the sealed prototype t
       }finally{rmSync(copy,{recursive:true,force:true})}
     }
     return {id:a,tokens:{input_tokens:42,output_tokens:1},result:'ok'}
-  },passed,accept)
+  },passed)
   assert.equal(calls.length,2)
   assert.notEqual(calls[0].cwd,calls[1].cwd)
   assert.ok(!existsSync(calls[0].cwd))
@@ -154,12 +163,14 @@ test('round one sees only the creative prompt and review, the sealed prototype t
   assert.deepEqual(codexArgs(dir,actor,a).slice(-3),['resume',a,'-'])
 })
 test('the foundation and integration prompt stay closed until the prototype is sealed',async t=>{
-  const {dir,g,author,work}=setup(t)
+  const {dir,g,work}=setup(t)
   const calls:Request[]=[]
   await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
     calls.push(req)
-    return author(req)
-  },passed,async()=>{throw Error('probe failed')}),/probe failed/)
+    req.onThread(a)
+    watch(req)
+    return {id:a,result:'ok',tokens:undefined}
+  },passed),/没有可封存的源文件/)
   assert.deepEqual(calls.map(c=>[c.phase,c.thread]),[['create',undefined]])
   assert.ok(!existsSync(work)&&!existsSync(join(dir,'prototype')))
   const blocked=readGame(dir)
@@ -168,7 +179,7 @@ test('the foundation and integration prompt stay closed until the prototype is s
 })
 test('integration opens only to the original session over an intact seal',async t=>{
   const {dir,g,first}=setup(t)
-  await first()
+  first()
   assert.throws(()=>instructions(dir,g),/首轮不能重开/)
   integrate(dir,g)
   const opened=instructions(dir,g)
@@ -187,36 +198,62 @@ test('a repair never starts over a changed prototype',async t=>{
   },async()=>{
     writeFileSync(join(dir,'prototype','index.html'),'tampered')
     throw Error('bad build')
-  },accept),/存档/)
+  }),/存档/)
   assert.deepEqual(calls.map(c=>c.phase),['create','integrate'])
   assert.equal(readGame(dir).status,'blocked')
   assert.equal(readGame(dir).run.repairs,1)
 })
-test('draft stays isolated after failed probe, cannot be rebound or replaced with local files',async t=>{
+test('draft stays isolated after a refused seal, cannot be rebound or replaced with local files',t=>{
   const {dir,g,work,open}=setup(t)
   const draft=open()
   assert.throws(()=>instructions(dir,{...g,draft:work}),/首轮工作区/)
   assert.throws(()=>instructions(dir,{...g,run:{...g.run,runId:b}}),/首轮工作区/)
-  await assert.rejects(savePrototype(dir,g,signal,async()=>{throw Error('probe failed')}),/probe failed/)
+  mkdirSync(join(draft,'loopit'))
+  writeFileSync(join(draft,'loopit','early.md'),'early')
+  assert.throws(()=>savePrototype(dir,g),/预留的 loopit/)
   assert.equal(instructions(dir,readGame(dir)).work,draft)
   assert.equal(readFileSync(join(draft,'index.html'),'utf8'),html)
-  await assert.rejects(savePrototype(dir,g,signal,async()=>{
-    writeFileSync(join(draft,'index.html'),html+'<!--new-->')
-  }),/存档/)
+  assert.ok(!readdirSync(dir).some(name=>name.startsWith('.prototype-')))
   rmSync(draft,{recursive:true})
   mkdirSync(work)
   writeFileSync(join(work,'index.html'),html)
-  await assert.rejects(savePrototype(dir,g,signal,accept),/首轮工作区缺失/)
+  assert.throws(()=>savePrototype(dir,g),/首轮工作区缺失/)
   assert.ok(!existsSync(join(dir,'prototype')))
 })
-test('blocked reviews never produce a game, even with an index.html',async t=>{
-  const {dir,g,author}=setup(t)
-  await assert.rejects(runTurns(dir,g,signal,noop,async req=>({
-    ...await author(req),result:'无法观看测评'
-  }),passed,accept),/测评无法观看/)
-  assert.equal(readGame(dir).status,'blocked')
-  assert.equal(readGame(dir).run.repairs,0)
-  assert.ok(!existsSync(join(dir,'prototype')))
+// The verdict comes from the viewer's record, never from how the report is worded.
+const blind=(seen?:Parameters<typeof noteViewing>[1])=>async(req:Request)=>{
+  req.onThread(a)
+  if(seen)noteViewing(req.review!.record,seen)
+  writeFileSync(join(req.cwd,'index.html'),html)
+  return {id:a,result:'原型已完成',tokens:undefined}
+}
+test('a first round without review frames never produces a game, even with an index.html',async t=>{
+  for(const [seen,reason] of [
+    [undefined,/测评无法观看：首轮没有拿到测评视频画面，会话没有调用观看工具/],
+    [{tool:'review_watch',error:'未找到已开启远程调试的桌面 Chrome。请在本机 Chrome 打开 chrome://inspect/#remote-debugging'},
+      /测评无法观看：首轮没有拿到测评视频画面，观看工具报告：未找到已开启远程调试的桌面 Chrome.*remote-debugging/],
+    [{tool:'review_watch',frames:0,from:0,to:60,duration:95},/测评无法观看：首轮没有拿到测评视频画面$/],
+  ] as const){
+    const {dir,g}=setup(t)
+    await assert.rejects(runTurns(dir,g,signal,noop,blind(seen),passed),reason)
+    const after=readGame(dir)
+    assert.equal(after.status,'blocked')
+    assert.match(after.problem!,reason)
+    assert.equal(after.run.repairs,0)
+    assert.ok(!existsSync(join(dir,'prototype')))
+    assert.ok(!existsSync(join(dir,'work')))
+    rmSync(dir,{recursive:true})
+  }
+})
+test('frames that reached round one let the prototype through, whatever the report says',async t=>{
+  const {dir,g,ledger}=setup(t)
+  const engine=blind({tool:'review_frame',frames:2,from:31,to:31.1,duration:95})
+  const done=await runTurns(dir,g,signal,noop,async req=>{
+    const reply=await engine(req)
+    return req.thread?reply:{...reply,result:'后半段无法观看测评，已按前半段完成原型'}
+  },passed)
+  assert.equal(done.status,'ready')
+  assert.match(ledger(),/首轮看到测评画面 2 张，连续播放 0:00 \/ 全长 1:35/)
 })
 test('a different thread can neither integrate nor repair the prototype',async t=>{
   const {dir,g,author}=setup(t)
@@ -224,7 +261,7 @@ test('a different thread can neither integrate nor repair the prototype',async t
     if(!req.thread)return author(req)
     req.onThread(b)
     return {id:b,result:'',tokens:undefined}
-  },passed,accept),/不一致/)
+  },passed),/不一致/)
   assert.equal(readGame(dir).threadId,a)
   assert.ok(!readGame(dir).current)
 })
@@ -235,7 +272,7 @@ test('one automatic repair at most, with both failures recorded',async t=>{
   await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
     calls.push(req)
     return author(req)
-  },async()=>{attempts++;throw Error('build failed')},accept),/build failed/)
+  },async()=>{attempts++;throw Error('build failed')}),/build failed/)
   assert.equal(attempts,2)
   assert.deepEqual(calls.map(c=>c.thread),[undefined,a,a])
   assert.equal(calls[1].cwd,calls[2].cwd)
@@ -243,7 +280,7 @@ test('one automatic repair at most, with both failures recorded',async t=>{
   assert.equal(events().filter(e=>e.action==='failed').length,2)
   assert.equal(readGame(dir).run.repairs,1)
   assert.ok(!existsSync(join(dir,'current')))
-  await assert.rejects(runTurns(dir,readGame(dir),signal,noop,author,passed,accept),/重复执行/)
+  await assert.rejects(runTurns(dir,readGame(dir),signal,noop,author,passed),/重复执行/)
 })
 test('a repaired build is checked from scratch and archived once',async t=>{
   const {dir,g,author,events}=setup(t)
@@ -259,13 +296,13 @@ test('a repaired build is checked from scratch and archived once',async t=>{
     if(locations.length===1)throw Error('fix this')
     assert.equal(readFileSync(join(cwd,'README.md'),'utf8'),'fixed')
     return verified
-  },accept)
+  })
   assert.notEqual(locations[0],locations[1])
   assert.ok(locations.every(path=>!existsSync(path)))
   assert.equal(events().filter(e=>e.action==='accepted').length,1)
   assert.equal(done.current?.digest,digestSource(join(dir,'current')))
   assert.equal(done.run.repairs,1)
-  await assert.rejects(runTurns(dir,done,signal,noop,author,passed,accept),/重复执行/)
+  await assert.rejects(runTurns(dir,done,signal,noop,author,passed),/重复执行/)
   assert.throws(()=>integrate(dir,done),/新作/)
 })
 test('repair invocation failure cannot start an extra repair on restart',async t=>{
@@ -273,14 +310,14 @@ test('repair invocation failure cannot start an extra repair on restart',async t
   await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
     if(req.prompt.includes('bad build'))throw Error('writer failed')
     return author(req)
-  },async()=>{throw Error('bad build')},accept),/writer failed/)
+  },async()=>{throw Error('bad build')}),/writer failed/)
   assert.equal(readGame(dir).run.repairs,1)
   assert.equal(readGame(dir).status,'blocked')
   assert.ok(!readGame(dir).current)
 })
 test('never overwrite local edits while integrating a sealed prototype',async t=>{
   const {dir,g,first,work}=setup(t)
-  await first()
+  first()
   mkdirSync(work)
   writeFileSync(join(work,'draft.md'),'my draft')
   assert.throws(()=>integrate(dir,g),/拒绝覆盖/)
@@ -289,7 +326,7 @@ test('never overwrite local edits while integrating a sealed prototype',async t=
 })
 test('an altered archive never boots, even when work/ is valid',async t=>{
   const {dir,first,g}=setup(t)
-  await first()
+  first()
   integrate(dir,g)
   await check(dir,g,signal,noop,passed)
   writeFileSync(join(dir,'current','README.md'),'tampered')
@@ -297,7 +334,7 @@ test('an altered archive never boots, even when work/ is valid',async t=>{
 })
 test('a changed original or source edits during checks block acceptance',async t=>{
   const {dir,first,work,g}=setup(t)
-  await first()
+  first()
   integrate(dir,g)
   await assert.rejects(check(dir,g,signal,noop,async()=>{
     writeFileSync(join(work,'loopit','bad'),'edit')
@@ -310,7 +347,7 @@ test('a changed original or source edits during checks block acceptance',async t
 test('recover the accepted snapshot exactly once on either side of the rename',async t=>{
   for(const renamed of [false,true]){
     const {dir,first,g,work,events}=setup(t)
-    await first()
+    first()
     integrate(dir,g)
     const tx=join(dir,'.switch')
     mkdirSync(tx)
@@ -331,11 +368,11 @@ test('concurrent mutations refuse a second writer and snapshots reject symlinks'
   await withLock(dir,async()=>assert.rejects(withLock(dir,async()=>{}),/操作在进行/))
   const draft=open()
   symlinkSync(join(draft,'index.html'),join(draft,'leak'))
-  await assert.rejects(savePrototype(dir,g,signal,accept),/软链接/)
+  assert.throws(()=>savePrototype(dir,g),/软链接/)
 })
 test('a changed method or template cannot skip checks on an in-flight work copy',async t=>{
   const {dir,g,first,work}=setup(t)
-  await first()
+  first()
   integrate(dir,g)
   const method=readMethod(dir,g.run.methodId)
   assert.equal(method.foundationHash,digestSource(join(work,'loopit')))
@@ -352,18 +389,18 @@ test('an unverified first core action uses the one repair, then signs off withou
     return author(req)
   },async()=>{
     checks++
-    return {core:'unverified',problem:'首个核心操作回放未通过：找不到标记',touch:'single'}
-  },accept)
+    return {core:'unverified',problem:'首个核心操作回放未通过：找不到标记'}
+  })
   assert.equal(checks,2)
   assert.equal(done.status,'ready')
   assert.equal(done.run.repairs,1)
   assert.match(prompts[2],/首个核心操作回放未通过/)
-  assert.deepEqual(evidenceOf(done),{core:'unverified',problem:'首个核心操作回放未通过：找不到标记',touch:'single',digest:done.current!.digest})
+  assert.deepEqual(evidenceOf(done),{core:'unverified',problem:'首个核心操作回放未通过：找不到标记',digest:done.current!.digest})
   assert.match(heldReason(done)!,/未自动公开.*找不到标记/)
 })
 test('verified evidence is bound to the archived digest and permits automatic publication',async t=>{
   const {dir,g,author}=setup(t)
-  const done=await runTurns(dir,g,signal,noop,author,passed,accept)
+  const done=await runTurns(dir,g,signal,noop,author,passed)
   assert.deepEqual(evidenceOf(done),{...verified,digest:done.current!.digest})
   assert.equal(heldReason(done),undefined)
   assert.match(heldReason({...done,evidence:{...verified,digest:'0'.repeat(64)}})!,/缺少验收证据/)
@@ -376,7 +413,7 @@ test('environment failures keep the repair, and the original work copy can be re
     calls.push(req)
     return author(req)
   }
-  await assert.rejects(runTurns(dir,g,signal,noop,engine,async()=>{throw new SetupError('找不到 Loopit 官方房间检查')},accept),SetupError)
+  await assert.rejects(runTurns(dir,g,signal,noop,engine,async()=>{throw new SetupError('找不到 Loopit 官方房间检查')}),SetupError)
   let saved=readGame(dir)
   assert.equal(saved.status,'failed')
   assert.equal(saved.run.repairs,0)
@@ -404,25 +441,41 @@ test('a recheck needs a finished integration turn',async t=>{
   await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
     if(req.thread)throw Error('integration interrupted')
     return author(req)
-  },passed,accept),/integration interrupted/)
+  },passed),/integration interrupted/)
   assert.equal(readGame(dir).status,'blocked')
   await assert.rejects(resumeCheck(dir,readGame(dir),signal,noop,author,passed),/只有接入回合已完成/)
 })
-test('a changed foundation file is restored before the single repair turn',async t=>{
-  const {dir,g,author}=setup(t)
+test('a changed foundation file is restored before the checks and costs no repair on its own',async t=>{
   const original=readFileSync(join(repo,'method/foundation/1214/src/events.ts'),'utf8')
+  const edit=(req:Request)=>writeFileSync(join(req.cwd,'loopit','src/events.ts'),original.replace("'room_joined'","'room_seen'"))
+  {
+    const {dir,g,author}=setup(t)
+    const done=await runTurns(dir,g,signal,noop,async req=>{
+      if(req.thread)edit(req)
+      return author(req)
+    },async cwd=>{
+      assertPinned(cwd)
+      return verified
+    })
+    assert.equal(done.status,'ready')
+    assert.equal(done.run.repairs,0)
+    assert.equal(readFileSync(join(dir,'current','src/events.ts'),'utf8'),original)
+  }
+  // Another failure still takes the one repair, and the repair learns what was put back.
+  const {dir,g,author}=setup(t)
   const prompts:string[]=[]
+  let n=0
   const done=await runTurns(dir,g,signal,noop,async req=>{
     prompts.push(req.prompt)
-    const events=join(req.cwd,'loopit','src/events.ts')
-    if(req.thread&&prompts.length===2)writeFileSync(events,original.replace("'room_joined'","'room_seen'"))
-    if(prompts.length===3)assert.equal(readFileSync(events,'utf8'),original)
+    if(req.thread)edit(req)
     return author(req)
   },async cwd=>{
     assertPinned(cwd)
+    if(n++===0)throw Error('build failed')
     return verified
-  },accept)
+  })
   assert.equal(done.status,'ready')
   assert.equal(done.run.repairs,1)
-  assert.match(prompts[2],/工坊已把 src\/events\.ts 恢复为 1214 原版/)
+  assert.match(prompts[2],/工坊已把 src\/events\.ts 恢复为 1214 原版.*build failed/)
+  assert.equal(readFileSync(join(dir,'current','src/events.ts'),'utf8'),original)
 })

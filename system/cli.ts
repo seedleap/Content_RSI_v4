@@ -1,17 +1,17 @@
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { defaultActor, resumeCheck, runTurns } from './workshop/codex.ts'
+import { defaultActor, finished, resumeCheck, runTurns } from './workshop/codex.ts'
 import { gamePath, newGameId, recoverLock, repo, withLock } from './workshop/files.ts'
 import { create, reviewLink } from './workshop/game.ts'
 import { evidenceOf, heldReason, readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
 import { canResume, resumeTurns } from './workshop/resume.ts'
 import { installedRoomCheck } from './workshop/roomCheck.ts'
-import { headlessShell } from './workshop/sandbox.ts'
 import { safeLine } from './workshop/runtime.ts'
 import { autoRelease } from './release/automatic.ts'
 import { latest, type Receipt } from './release/index.ts'
 import { coverFile, readPin, replaceCover } from './release/pin.ts'
 import { recommend } from './recommend/index.ts'
+import { chromeEndpoint } from './review/cdp.ts'
 
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
@@ -48,15 +48,18 @@ function receipt(r?:Receipt) {
 }
 
 // 区分工坊实测、制作会话自报和尚未验证的范围。旧作品没有证据记录时不列出。
+// 精简前签收的证据带 touch 字段，按当时的验收范围列出。
 function acceptance(g:Game) {
   const e = evidenceOf(g)
   if (!e) return undefined
   const {digest:_, ...evidence} = e
-  const tool = ['构建与房间测试','底座文件未改','官方房间检查','双端进房与昵称','五语首屏无桌面引导','首次匹配失败后入座','短断网练习与原房恢复']
-  const self = ['README 记录的新手引导、音效、三档竖屏与帧率实测']
-  const unverified = ['云存档读写与重进','真机与线上弱网']
+  const legacy = e.touch!==undefined
+  const tool = legacy ? ['构建与房间测试','底座文件未改','官方房间检查','双端进房与昵称','五语首屏无桌面引导','断线练习与回座']
+    : ['底座固定文件与原版一致','构建与房间测试','官方房间检查','双端独立进入同一房间']
+  const self = [legacy ? 'README 记录的新手引导、音效、三档竖屏与帧率实测' : 'README 记录的玩法、联机、语言、竖屏、触控、引导、音效与性能实测']
+  const unverified = legacy ? ['云存档读写与重进','真机与线上弱网'] : ['云存档读写与重进','本作断网恢复','真机与线上弱网']
   if (e.touch==='combo') tool.push('双指组合操作')
-  else self.push('单指玩法声明')
+  else if (legacy) self.push('单指玩法声明')
   if (e.core==='verified') tool.push('首个核心操作')
   else unverified.unshift('首个核心操作')
   return {evidence,tool,self,unverified}
@@ -144,10 +147,10 @@ async function make(value:string, args:string[]) {
   const id = values.id
   if (id!==undefined && !newGameId.test(id))
     throw new Error('--id 格式为 game_MMDD_0001 至 game_MMDD_9999')
-  // 验收工具或沙箱内试玩用的浏览器缺失时，在调用模型之前停止，不新建作品。
+  // 验收工具或观看测评的桌面 Chrome 缺失时，在调用模型之前停止，不新建作品。
   reviewLink(value)
   installedRoomCheck()
-  headlessShell()
+  await chromeEndpoint()
   const g = create(root,value,defaultActor,{id,localOnly:values['local-only']===true})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
@@ -169,7 +172,8 @@ async function resume(dir:string) {
     try {
       if (!g.current) {
         installedRoomCheck()
-        headlessShell()
+        // 首轮必须看到测评。之后的回看可选，Chrome 不可用时不拦。
+        if (g.run.phase==='create' && !g.prototype && !finished(dir,g,'create')) await chromeEndpoint()
       }
       print(await finish(dir,g.current ? g : await resumeTurns(dir,g,signal,log)))
     } catch (e) {
@@ -186,7 +190,6 @@ async function recheck(dir:string) {
     const g = readGame(dir)
     if (g.current) return print(summary(dir,g))
     installedRoomCheck()
-    headlessShell()
     const before = g.updatedAt
     try {
       print(summary(dir,await resumeCheck(dir,g,signal,log)))

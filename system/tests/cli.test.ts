@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { repo, writeJSON } from '../workshop/files.ts'
-import { create, reviewLink } from '../workshop/game.ts'
+import { bind, create, reviewLink } from '../workshop/game.ts'
+import { logState } from '../workshop/ledger.ts'
+import { openDraft } from '../workshop/workspace.ts'
 
 const id='game_1217_0001'
 const url='https://example.org/review'
@@ -14,12 +16,12 @@ const actor={model:'stub',effort:'high'}
 function sandbox(t:TestContext) {
   const home=realpathSync(mkdtempSync(join(tmpdir(),'v4-cli-')))
   t.after(()=>rmSync(home,{recursive:true,force:true}))
-  const games=join(home,'games'), game=join(games,id), room=join(home,'check-room.mjs'), shell=join(home,'headless-shell')
+  const games=join(home,'games'), game=join(games,id), room=join(home,'check-room.mjs')
   mkdirSync(games)
   writeFileSync(room,"console.log('TWO-PLAYER CHECK PASSED')")
-  writeFileSync(shell,'#!/bin/sh\n',{mode:0o700})
+  // A debugging address that is never dialled: the fake sessions only pass it on to the viewer.
   const env:Record<string,string>={HOME:home,PATH:home,TMPDIR:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
-    CONTENT_RSI_V4_HEADLESS_SHELL:shell}
+    CONTENT_RSI_V4_CHROME:'ws://127.0.0.1:9/devtools/browser/fixture'}
   // Only the fixture executable is on PATH. No external model or platform can run.
   function cli(exit:number, ...args:string[]) {
     const result=spawnSync(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),...args],{
@@ -75,17 +77,32 @@ require('node:fs').writeFileSync(__dirname+'/called','yes')
   assert.ok(!existsSync(join(home,'called')))
 })
 
-// Both rounds play their builds in the sandbox with Playwright's Headless Shell.
-test('make stops before any model call or new game when the sandbox browser is missing', {skip:process.platform==='win32'},t=>{
-  const {home,games,cli,env}=sandbox(t)
+// Round one watches the review in the logged-in desktop Chrome. Without a debugging
+// connection to find, nothing is created and no model is called.
+test('make and a first-round resume stop before any model call when no desktop Chrome can be found', {skip:process.platform==='win32'},t=>{
+  const {home,games,game,cli,env}=sandbox(t)
   writeFileSync(join(home,'codex'),`#!${process.execPath}
 require('node:fs').writeFileSync(__dirname+'/called','yes')
 `,{mode:0o700})
-  for (const value of [join(home,'missing-shell'),'relative/headless-shell',join(home,'check-room.mjs')]) {
-    env.CONTENT_RSI_V4_HEADLESS_SHELL=value
-    assert.match(cli(1,'make',url,'--local-only').stderr,/Headless Shell.*CONTENT_RSI_V4_HEADLESS_SHELL/)
-  }
+  delete env.CONTENT_RSI_V4_CHROME
+  assert.match(cli(1,'make',url,'--local-only').stderr,/未找到已开启远程调试的桌面 Chrome.*chrome:\/\/inspect\/#remote-debugging/)
+  env.CONTENT_RSI_V4_CHROME='ws://example.org/devtools/browser/remote'
+  assert.match(cli(1,'make',url,'--local-only').stderr,/只能指向本机/)
   assert.deepEqual(readdirSync(games),[])
+  // An unfinished round one needs the review again. Its record is left as it was.
+  const g=create(games,url,actor,{id,localOnly:true})
+  // The draft lives under the CLI's temporary directory, as make would have left it.
+  const temp=process.env.TMPDIR
+  process.env.TMPDIR=home
+  try { openDraft(game,g) } finally { if (temp===undefined) delete process.env.TMPDIR; else process.env.TMPDIR=temp }
+  bind(g,'11111111-2222-3333-4444-555555555555')
+  g.status='interrupted'
+  logState(game,g,'interrupted')
+  const before=readFileSync(join(game,'game.json'))
+  const stopped=JSON.parse(cli(1,'resume',id).stdout)
+  assert.match(stopped.problem,/只能指向本机/)
+  assert.equal(stopped.resume,'npm run -s v4 -- resume '+id)
+  assert.deepEqual(readFileSync(join(game,'game.json')),before)
   assert.ok(!existsSync(join(home,'called')))
 })
 
@@ -110,6 +127,8 @@ console.log(JSON.stringify({type:'turn.completed'}))
   const second=make()
   assert.equal(first.status,'blocked')
   assert.equal(second.status,'blocked')
+  // The fake session never received a frame, so the review counts as unwatchable.
+  assert.match(first.problem,/测评无法观看：首轮没有拿到测评视频画面/)
   assert.notEqual(first.gameId,second.gameId)
   assert.ok(!('line' in first))
   assert.ok(!existsSync(join(games,first.gameId,'releases')))
@@ -125,15 +144,26 @@ test('status is read-only and distinguishes local acceptance, partial and confir
   const g=create(games,url,actor,{id})
   const current={runId:g.run.runId,methodId:g.run.methodId,digest:'a'.repeat(64)}
   const file=join(game,'game.json')
+  const query=()=>JSON.parse(cli(0,'status',id).stdout)
+  // The current acceptance: build, room check, two clients in one room and the first core action.
+  writeJSON(file,{...g,status:'ready',current,run:{...g.run,phase:'done'},
+    evidence:{core:'verified',action:'tap',steps:1,digest:current.digest}})
+  const lean=query().acceptance
+  assert.deepEqual(lean.tool,['底座固定文件与原版一致','构建与房间测试','官方房间检查','双端独立进入同一房间','首个核心操作'])
+  assert.deepEqual(lean.unverified,['云存档读写与重进','本作断网恢复','真机与线上弱网'])
+  // Records signed before it carry the retired touch result and list what was checked then.
   const evidence={core:'unverified',problem:'首个核心操作回放未通过',touch:'single',digest:current.digest}
   writeJSON(file,{...g,status:'ready',current,evidence,run:{...g.run,phase:'done'}})
   const before=readFileSync(file)
-  const query=()=>JSON.parse(cli(0,'status',id).stdout)
   const local=query()
   assert.equal(local.publication,'local-only')
   assert.deepEqual(local.acceptance.evidence,{core:'unverified',problem:'首个核心操作回放未通过',touch:'single'})
   assert.ok(local.acceptance.tool.includes('官方房间检查'))
+  assert.ok(local.acceptance.tool.includes('五语首屏无桌面引导'))
+  assert.ok(local.acceptance.tool.includes('断线练习与回座'))
+  assert.ok(!local.acceptance.tool.includes('双端独立进入同一房间'))
   assert.ok(local.acceptance.self.includes('单指玩法声明'))
+  assert.ok(!local.acceptance.tool.includes('首个核心操作'))
   assert.equal(local.acceptance.unverified[0],'首个核心操作')
   assert.equal(JSON.parse(cli(0,'check',id).stdout).acceptance.evidence.core,'unverified')
   const receipts=join(game,'releases')
@@ -186,6 +216,9 @@ test('resume continues a dropped turn in the original session and never repeats 
 const fs = require('node:fs')
 fs.appendFileSync(__dirname+'/calls',JSON.stringify({args:process.argv.slice(2),cwd:process.cwd(),prompt:fs.readFileSync(0,'utf8')})+'\\n')
 console.log(JSON.stringify({type:'thread.started',thread_id:'${thread}'}))
+// Stands in for the viewer: frames of the review went back to this turn.
+const viewer=(process.argv.find(a=>a.startsWith('mcp_servers.content_rsi_review.env='))||'').match(/CONTENT_RSI_V4_REVIEW_RECORD=("[^"]*")/)
+if (viewer) fs.appendFileSync(JSON.parse(viewer[1]),JSON.stringify({tool:'review_watch',frames:6,from:0,to:60,duration:60})+'\\n')
 if (fs.readFileSync(__dirname+'/mode','utf8')==='drop') process.exitCode = 3
 else {
   console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'done'}}))
@@ -207,9 +240,9 @@ else {
   assert.equal(second.cwd,first.cwd)
   assert.ok(second.prompt!==first.prompt && second.prompt.endsWith('\n\n'+first.prompt))
   assert.equal(first.prompt,readFileSync(join(repo,'method/prompts/create.md'),'utf8').replace('{{review_url}}',url))
-  // The fixture leaves no prototype, so the seal reaches a verdict and stops here.
+  // The fixture leaves no source file, so the seal reaches a verdict and stops here.
   assert.equal(resumed.status,'blocked')
-  assert.match(resumed.problem,/index\.html/)
+  assert.match(resumed.problem,/没有可封存的源文件/)
   assert.equal(resumed.resume,undefined)
   const file=join(game,'game.json'), before=readFileSync(file)
   assert.match(JSON.parse(cli(1,'resume',id).stdout).problem,/不再续作/)
@@ -239,7 +272,7 @@ test('resuming a finished build follows the recorded mode and never rebuilds it'
     assert.equal(local.localOnly,true)
   }
   assert.ok(!existsSync(join(game,'releases')))
-  for (const evidence of [undefined,{core:'unverified',problem:'找不到标记',touch:'single',digest:current.digest}]) {
+  for (const evidence of [undefined,{core:'unverified',problem:'找不到标记',digest:current.digest}]) {
     writeJSON(file,{...ready,localOnly:false,evidence})
     const before=readFileSync(file)
     const held=JSON.parse(cli(1,'resume',id).stdout)
@@ -248,7 +281,7 @@ test('resuming a finished build follows the recorded mode and never rebuilds it'
     assert.ok(!existsSync(join(game,'releases')))
     assert.deepEqual(readFileSync(file),before)
   }
-  const evidence={core:'verified',action:'tap',steps:1,touch:'single',digest:current.digest}
+  const evidence={core:'verified',action:'tap',steps:1,digest:current.digest}
   writeJSON(file,{...ready,localOnly:false,evidence})
   const before=readFileSync(file)
   // The release path checks the sealed build before any account or platform is touched.

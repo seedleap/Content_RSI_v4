@@ -37,10 +37,15 @@ export async function chromeEndpoint(signal?:AbortSignal) {
   }
   const url = localEndpoint(value)
   if (url.protocol === 'ws:') return url.href
-  const response = await fetch(new URL('/json/version', url), {
-    redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(5000), ...(signal ? [signal] : [])]),
-  })
-  const ws = String((await response.json() as {webSocketDebuggerUrl?:string}).webSocketDebuggerUrl ?? '')
+  let ws = ''
+  try {
+    const response = await fetch(new URL('/json/version', url), {
+      redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(5000), ...(signal ? [signal] : [])]),
+    })
+    ws = String((await response.json() as {webSocketDebuggerUrl?:string}).webSocketDebuggerUrl ?? '')
+  } catch (e) {
+    throw new Error('无法从 ' + url.origin + ' 读取 Chrome 调试连接。' + setupHint, {cause: e})
+  }
   if (!ws.startsWith('ws://')) throw new Error('调试地址没有返回浏览器连接')
   return localEndpoint(ws).href
 }
