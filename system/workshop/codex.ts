@@ -8,7 +8,7 @@ import { type Report, cleanEnv, environmentFailure, run, safeLine } from './runt
 import { openDraft } from './workspace.ts'
 import { endReview, reviewSocket } from '../review/client.ts'
 
-export const defaultActor = { model: 'gpt-6.3-astra', effort: 'ultra' }
+export const defaultActor = { model: 'gpt-6.3-astra', effort: 'max' }
 // Progressive disclosure. The outer layer only dispatches: these notes set the
 // workspace and its limits, never creative or integration requirements. Round
 // one gets the creative prompt and the review. The foundation and integration
@@ -42,6 +42,8 @@ export function codexArgs(cwd:string, actor:Actor, thread?:string, phase:Phase=t
     throw new Error('首轮必须新开会话，只有续作中断的首轮可接回本作会话；接入只能续接原会话')
   return ['-C',cwd, '-c','mcp_servers.loopit.enabled=false','-c','project_doc_max_bytes=0',
     '--disable','memories','-c','model_reasoning_effort='+JSON.stringify(actor.effort),
+    '-c','agents.default_subagent_model='+JSON.stringify(actor.model),
+    '-c','agents.default_subagent_reasoning_effort='+JSON.stringify(actor.effort),
     '-c','sandbox_workspace_write.network_access='+(phase!=='cover'),
     '-c','developer_instructions='+JSON.stringify(dispatch[phase]),
     ...(phase==='create' && review ? reviewServer(review) : []),
