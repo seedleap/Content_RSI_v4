@@ -23,7 +23,7 @@ test('1214 template digest matches the installed tree in distinct workspaces', t
     assert.deepEqual(readdirSync(work), ['loopit'])
     const base = join(work, 'loopit')
     assert.match(readFileSync(join(base, 'src/App.tsx'), 'utf8'), /data-lp-version="1214"/)
-    assert.match(readFileSync(join(base, 'server/dev.mjs'), 'utf8'), /CONTENT_RSI_V4_PROBE/)
+    assert.match(readFileSync(join(base, 'server/dev.mjs'), 'utf8'), /CONTENT_RSI_V3_PROBE/)
     assert.equal(digestSource(base), digest)
     writeFileSync(join(base, 'src/Game.tsx'), '// edit')
     assert.notEqual(digestSource(base), digest)
@@ -83,7 +83,7 @@ test('an unresolved submission stays pending without replay, including through a
   p.connect(false)
   assert.ok(!p.pending)
 })
-test('offline registration is independent of real actions, with no queued release on mode change',t=>{
+test('preview cannot submit and only a fresh live scene can score',t=>{
   const prior=Object.getOwnPropertyDescriptor(globalThis,'document')
   Object.defineProperty(globalThis,'document',{value:{hidden:false},configurable:true})
   t.after(()=>{
@@ -92,7 +92,17 @@ test('offline registration is independent of real actions, with no queued releas
   })
   const sent:string[]=[]
   let feedback=0
-  const gate=createPrejoinPractice<string>(v=>sent.push(v),()=>()=>{})
+  const send=(v:string)=>{sent.push(v)}
+  const preview=createPrejoinPractice(send,()=>()=>{})
+  preview.setMode('practice')
+  preview.submit('upgrade',()=>feedback++)
+  preview.setMode('live')
+  preview.submit('stale')
+  assert.equal(feedback,1)
+  assert.deepEqual(sent,[])
+
+  const play=createPlay()
+  const gate=createPrejoinPractice(send,()=>()=>{},play)
   const motion=gate.createMotion<{x:number},number>({
     spawn:()=>({x:10}),
     advance:(p,h,dt)=>{p.x+=(h??0)*dt},
@@ -102,16 +112,17 @@ test('offline registration is independent of real actions, with no queued releas
   motion.hold(2)
   motion.frame(50)
   const spot=motion.frame(100)!.x
-  gate.submit('upgrade',()=>feedback++)
+  gate.submit('practice',()=>feedback++)
+  play.connect(true)
   gate.setMode('live')
   assert.equal(motion.frame(120)!.x,spot+2)
-  assert.equal(feedback,1)
+  assert.equal(feedback,2)
   assert.deepEqual(sent,[])
   gate.submit('next')
   assert.deepEqual(sent,['next'])
   gate.setMode('blocked')
   gate.submit('hidden',()=>feedback++)
-  assert.equal(feedback,1)
+  assert.equal(feedback,2)
   assert.deepEqual(sent,['next'])
 })
 test('a single notice queue ignores duplicates, expired timers and old hints',()=>{

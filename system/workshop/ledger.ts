@@ -21,7 +21,7 @@ export type Game = {
 }
 export const now = ()=>new Date().toISOString()
 export function checkHash(){
-  return sha(['check.ts','connection.ts','runtime.ts','touch.ts'].map(f=>sha(readFileSync(join(import.meta.dirname,f)))).join('/'))
+  return sha(['check.ts','foundation.ts','connection.ts','runtime.ts','touch.ts'].map(f=>sha(readFileSync(join(import.meta.dirname,f)))).join('/'))
 }
 export function beginRun(dir:string, actor:Actor):Game['run'] {
   const prompt=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8')

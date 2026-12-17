@@ -4,7 +4,8 @@ import { isNativeRoomHost, watchNativeAutoEntry } from './room/managedSession'
 import { useGameRoom } from './room/useGameRoom'
 import { toView } from './view'
 import { useActivity } from './activity'
-import { useGameEvents } from './events'
+import { reportCustomProjectEvent } from '@seedleap/loopit-runtime'
+import { createGameEvents } from './events'
 import { usePlayer } from './player'
 import { createPrejoinPractice } from './prejoinPractice'
 import { createPlay, retryDelay, type Link } from './continuity'
@@ -19,6 +20,7 @@ function usePresenceRoom() {
   )
 }
 type Room = ReturnType<typeof usePresenceRoom>
+const ignore = () => false
 
 // 本地刷新时上一间临时房可能已销毁。正常打开邀请链接仍然去指定的房间。
 const localReload = import.meta.env.DEV &&
@@ -32,11 +34,16 @@ function useEntry(room: Room, nickname: string, active: boolean) {
   const [hasJoined, setHasJoined] = useState(false)
   const [rematching, setRematching] = useState(false)
   const [exited, setExited] = useState(false)
+  const [offline, setOffline] = useState(() => navigator.onLine === false)
   const exit = useCallback(() => { setExited(true); leave() }, [leave])
   useEffect(() => {
-    const hide = (event: PageTransitionEvent) => { if (!event.persisted) exit() }
-    window.addEventListener('pagehide', hide)
-    return () => window.removeEventListener('pagehide', hide)
+    const controller = new AbortController()
+    const { signal } = controller
+    const update = () => setOffline(navigator.onLine === false)
+    window.addEventListener('online', update, { signal })
+    window.addEventListener('offline', update, { signal })
+    window.addEventListener('pagehide', e => { if (!e.persisted) exit() }, { signal })
+    return () => controller.abort()
   }, [exit])
 
   // 只在首次空闲时排队。原生 Feed 可提前预热，由 Runtime 决定何时真的匹配。
@@ -62,67 +69,45 @@ function useEntry(room: Room, nickname: string, active: boolean) {
     }
   }, [phase, exited, hasJoined, rematching, active, nickname, usesRuntimeEntry, autoEntryRevision, autoEntryFailure, play, queueAutoPlay])
 
-  const [offline, setOffline] = useState(() => navigator.onLine === false)
-  const [slow, setSlow] = useState(false)
   const failed = phase === 'failed' || phase === 'disconnected' || (phase === 'idle' && !!autoEntryFailure)
-  const seated = !offline && phase === 'connected' && !status.reconnecting && !!room.room.me
+  const seated = !exited && !offline && phase === 'connected' && !status.reconnecting && !!room.room.me
   const invite = invited && !localReload && !hasJoined && !rematching
   const retryable = active && !exited && failed && !offline
   const inFlight = useRef(false)
-  useEffect(() => {
-    const update = () => setOffline(navigator.onLine === false)
-    window.addEventListener('online', update)
-    window.addEventListener('offline', update)
-    return () => {
-      window.removeEventListener('online', update)
-      window.removeEventListener('offline', update)
-    }
-  }, [])
   useEffect(() => {
     if (seated) {
       setHasJoined(true)
       setAttempts(0)
       setRematching(false)
-      setSlow(false)
     }
-    if (seated || !active || exited || hasJoined) return
-    const timer = window.setTimeout(() => setSlow(true), 2000)
-    return () => clearTimeout(timer)
-  }, [seated, active, exited, hasJoined])
-  // The SDK owns the seat while reconnecting. A terminal error is the only
-  // automatic transition to quick play. Never retry hidden pages or old inputs.
-  const rematch = useCallback(() => {
+  }, [seated])
+  // 原座重连交给 SDK。明确失败后才重试，邀请房由玩家决定是否换房。
+  const retry = useCallback((otherRoom: boolean) => {
     if (!retryable || inFlight.current || document.hidden || navigator.onLine === false) return
     inFlight.current = true
     setAttempts(n => n + 1)
+    if (!otherRoom) return play(nickname)
     setRematching(true)
     quickPlay(nickname)
-  }, [retryable, quickPlay, nickname])
+  }, [retryable, play, quickPlay, nickname])
   useEffect(() => {
     inFlight.current = false
     if (!retryable) return
-    const timer = window.setTimeout(() => {
-      if (invite) {
-        if (document.hidden || navigator.onLine === false) return
-        setAttempts(n => n + 1)
-        play(nickname)
-      } else rematch()
-    }, retryDelay(attempts))
+    const timer = window.setTimeout(() => retry(!invite), retryDelay(attempts))
     return () => window.clearTimeout(timer)
-  }, [failed, retryable, attempts, rematch, invite, play, nickname])
+  }, [retryable, attempts, retry, invite])
   let recovery: Link
   if (!exited && !seated) {
     if (offline) recovery = 'offline'
     else if (invite && failed) recovery = 'invite'
     else if (rematching && (hasJoined || invited)) recovery = 'matching'
     else if (hasJoined) recovery = 'reconnecting'
-    else if (slow) recovery = 'joining'
+    else recovery = 'joining'
   }
-  return { exited, exit, recovery, rematch, seated }
-
+  return { exited, exit, recovery, rematch: () => retry(true), seated }
 }
 
-export function useSession() {
+export function useSession(assetsReady: boolean) {
   const { active, controls } = useActivity()
   const player = usePlayer(active)
   const room = usePresenceRoom()
@@ -134,56 +119,73 @@ export function useSession() {
   }, [current, frame])
   const [presence] = useState(createPresence)
   const me = room.room.me
-  const connected = !entry.exited && entry.seated
-  const [play] = useState(createPlay)
-  const showPlayers = active && connected
-  const canAct = showPlayers && room.room.phase === 'playing'
-  const practicing = active && !entry.exited && !connected
-  const mode = canAct ? 'live' : practicing ? 'practice' : 'blocked'
-  const events = useGameEvents(active && !entry.exited, connected ? code : undefined)
+  const connected = entry.seated
+  const inRoom = connected && room.room.phase === 'playing'
+  const progress = inRoom ? room.view?.progress ?? 'loading' : undefined
+  const canAct = active && assetsReady && progress === 'ready'
+  const canMove = active && !entry.exited && (!connected || inRoom)
+  const mode = canAct ? 'live' : canMove ? 'practice' : 'blocked'
+
+  // 只保留当前场景。首次正式开局才创建结算状态，回座沿用原来的状态。
+  const scene = (play?: ReturnType<typeof createPlay>) => ({
+    play, input: createPrejoinPractice<Input>(send, controls.onInputReset, play),
+  })
+  const [{ play, input }, setScene] = useState(() => scene())
+  if (canAct && !play) setScene(scene(createPlay()))
 
   // 空昵称由房间按座位命名。每个座位仅有一次补名机会，只提交真实资料。
   useEffect(() => {
     if (connected && player.nickname && player.nickname !== me?.name) setName(player.nickname)
   }, [connected, me?.sessionId, me?.name, player.nickname, setName])
 
-  const [input] = useState(() => createPrejoinPractice<Input>(send, controls.onInputReset))
   useLayoutEffect(() => presence.reset(), [presence, mode, code, me?.sessionId, room.room.round])
   const publishPose = useCallback((pose: Pose) => {
-    if (input.canAct() && !play.practice) presence.publish(pose, send)
-  }, [input, play, presence, send])
-  const previous = useRef(mode)
-  useLayoutEffect(() => controls.onInputReset(input.reset), [controls, input])
+    if (input.canAct()) presence.publish(pose, send)
+  }, [input, presence, send])
+  const [events] = useState(() => createGameEvents(event => reportCustomProjectEvent(event),
+    () => performance.now(), (ended, opening) => {
+      const state = current()?.room
+      if (document.hidden || navigator.onLine === false) return false
+      return opening ? !state?.me : !!state?.me && state.phase === (ended ? 'ended' : 'playing')
+    }))
   useLayoutEffect(() => {
-    play.connect(connected && room.room.phase === 'playing')
-    input.setMode(mode)
-    // 正常入座时延续手指方向。切后台已由 useActivity 释放操作。
-    if (active && mode === 'blocked' && previous.current !== 'blocked') controls.reset()
-    previous.current = mode
+    if (play) controls.reset()
+    return controls.onInputReset(input.reset)
+  }, [controls, input, play])
+  useLayoutEffect(() => {
+    play?.connect(progress === 'ready')
+    input.setMode(mode, inRoom)
+    if (active && !canMove) controls.reset()
     return () => input.setMode('blocked')
-  }, [input, controls, active, mode, connected, room.room.phase, play])
-  const firstAction = useCallback((id: string) => {
-    if (input.canAct() && !play.pending && !play.practice) events.firstAction(id)
-  }, [input, events, play])
-  const milestone = useCallback((id: string) => {
-    if (!play.pending && !play.practice && (input.canAct() || (connected && latest()?.room.phase === 'ended'))) events.milestone(id)
-  }, [connected, latest, input, events, play])
+  }, [play, input, mode, inRoom, progress, active, canMove, controls])
+  const connection = entry.exited ? 'left' : entry.recovery === 'offline' ? 'offline' :
+    room.status.phase !== 'connected' ? room.status.phase : room.status.reconnecting ? 'reconnecting' :
+    connected && code ? 'connected' : 'awaiting_seat'
+  const trialOpening = !!player.userId && active && !play && !connected && !entry.exited &&
+    (connection==='idle' || connection==='connecting' || connection==='awaiting_seat')
+  useLayoutEffect(() => {
+    const observe = () => events.observe({
+      active: active && !entry.exited && !document.hidden, ready: assetsReady,
+      mode: play?.practice ? 'practice' : play?.pending ? 'pending' : mode,
+      connection, roomId: connected ? code : undefined, ended: connected && room.room.phase === 'ended',
+      trialUser: player.userId, opening: trialOpening,
+    })
+    observe()
+    const unsubscribe = play?.subscribe(observe)
+    return () => { unsubscribe?.(); events.suspend() }
+  }, [events, play, active, entry.exited, assetsReady, mode, connection, connected, code, room.room.phase, player.userId, trialOpening])
   const playerName = useCallback((sessionId: string) =>
     latest()?.room.players.find(p => p.sessionId === sessionId)?.name ?? '', [latest])
 
-  // Registration reads the current save even when an old practice animation is finishing.
-  const submit = useCallback((command: Input, feedback?: () => void) => {
-    if ((play.practice || play.pending) && input.canAct()) { feedback?.(); return }
-    input.submit(command, feedback)
-  }, [input, play])
   return {
-    ...room, latest, presence, publishPose, showPlayers, leave: entry.exit, send: submit, register: input.submit, canAct, paused: !active,
-    playState: play,
-    practicing, canMove: canAct || practicing, createMotion: input.createMotion, createJoystickZone,
+    ...room, latest, presence, publishPose, showPlayers: active && connected, leave: entry.exit,
+    preview: !play, playState: play, progress, mode, canMove, canAct, paused: !active,
+    send: input.submit, register: input.register, createMotion: input.createMotion, createJoystickZone,
     bindAction: input.bindAction, advanceLocal: input.advanceLocal,
     identity: { userId: player.userId, sessionId: me?.sessionId, name: me?.name || player.nickname },
     playerName, onInputReset: controls.onInputReset, audioContext: controls.audioContext,
-    firstAction, milestone,
+    firstAction: play ? events.firstAction : ignore, milestone: play ? events.milestone : ignore,
+    track: play ? events.track : events.previewTrack, trialOpening, keepTrial: events.keepTrial, trialError: events.trialError,
     recovery: entry.recovery, rematch: entry.rematch,
   }
 }

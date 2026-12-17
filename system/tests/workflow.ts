@@ -42,19 +42,42 @@ const account=process.env.LOOPIT_HOME
 assert.ok([__dirname+'/stage-account',__dirname+'/prod-account'].includes(account))
 const projectId=account.split('/').pop(), task=projectId+'-task'
 fs.appendFileSync(__dirname+'/calls.log',projectId+' '+cmd+'\\n')
-const link=base_task_id=>fs.writeFileSync('.loopit/local/project.json',JSON.stringify({project_id:projectId,base_task_id}))
+const project='.loopit/local/project.json', delivery='.loopit/local/delivery.json', dock='.loopit/deploy-dock.json'
+const read=file=>JSON.parse(fs.readFileSync(file,'utf8'))
+const write=(file,data)=>fs.writeFileSync(file,JSON.stringify(data))
+const link=base_task_id=>write(project,{project_id:projectId,base_task_id})
+assert.equal(args[args.indexOf('--workspace')+1],process.cwd())
+if(cmd!=='link' && cmd!=='release-status'){
+  assert.equal(fs.readFileSync(account+'/workspace','utf8'),process.cwd())
+  assert.equal(read(project).project_id,projectId)
+}
+if(cmd==='deploy-dock'||cmd==='publish')assert.equal(read(delivery).task_id,task)
 if(cmd==='link'){
   assert.equal(args[args.indexOf('--new')+1],'Tap Together')
   assert.ok(fs.existsSync('dist/index.html'))
+  assert.ok(fs.existsSync('backend/src/handler.ts'))
+  fs.writeFileSync(account+'/workspace',process.cwd(),{flag:'wx'})
   fs.mkdirSync('.loopit/local',{recursive:true})
   link(null)
-}else if(cmd==='publish'){
-  link(task)
-  console.log(JSON.stringify({task_id:task}))
 }else if(cmd==='deploy-colyseus'){
-  console.log(JSON.stringify({status:'ok'}))
+  write(delivery,{task_id:task})
+  console.log(JSON.stringify({schemaVersion:1,kind:'game.colyseus',status:'registered',projectId,deployment:{deployed:true,projectId,taskId:task}}))
+}else if(cmd==='deploy-dock'){
+  const deployment={deployed:true,projectId,taskId:task,provider:'supabase',
+    functionUrl:'https://example.org/functions/v1/'+projectId,healthFingerprint:'fixture-'+task}
+  write(dock,{result:deployment})
+  console.log(JSON.stringify({schemaVersion:1,kind:'game.dock',status:'ready',projectId,deployment}))
+}else if(cmd==='publish'){
+  const edge=read(dock).result
+  assert.equal(edge.projectId,projectId)
+  assert.equal(edge.taskId,task)
+  write('dist/dock-binding.json',{schemaVersion:1,projectId,formal:{functionUrl:edge.functionUrl}})
+  link(task)
+  fs.unlinkSync(delivery)
+  console.log(JSON.stringify({kind:'game.publication',status:'published',projectId,task_id:task}))
 }else if(cmd==='release'||cmd==='release-status'){
   if(cmd==='release'){
+    assert.equal(read(project).base_task_id,task)
     assert.equal(args[args.indexOf('--description')+1],'Tap to score with friends.')
     const png=fs.readFileSync(args[args.indexOf('--cover')+1])
     assert.equal(png.readUInt32BE(16),1080)
@@ -105,7 +128,7 @@ try{
   assert.equal(interrupted.releases.prod,null)
   assert.equal(cli(0,'status',game.gameId).current.digest,game.current.digest)
   assert.deepEqual(readFileSync(calls,'utf8').trim().split('\n'),[
-    'stage-account link','stage-account deploy-colyseus','stage-account publish','stage-account release'
+    'stage-account link','stage-account deploy-colyseus','stage-account deploy-dock','stage-account publish','stage-account release'
   ])
   const completed=cli(0,'publish',game.gameId)
   assert.equal(completed.publication,'live')
@@ -113,12 +136,14 @@ try{
   assert.equal(staging.coverDigest,prod.coverDigest)
   for(const receipt of [staging,prod]){
     assert.equal(receipt.digest,game.current.digest)
+    assert.equal(receipt.taskId,receipt.projectId+'-task')
     assert.equal(receipt.status,'live')
+    assert.equal(receipt.dock,'bound')
     assert.equal(receipt.step,'release-status')
   }
   const published=readFileSync(calls,'utf8')
   assert.deepEqual(published.trim().split('\n'),['stage-account','prod-account'].flatMap(account=>
-    ['link','deploy-colyseus','publish','release','release-status'].map(op=>account+' '+op)))
+    ['link','deploy-colyseus','deploy-dock','publish','release','release-status'].map(op=>account+' '+op)))
   assert.equal(cli(0,'publish',game.gameId).publication,'live')
   assert.equal(readFileSync(calls,'utf8'),published)
   assert.equal(readFileSync(turns,'utf8'),history)

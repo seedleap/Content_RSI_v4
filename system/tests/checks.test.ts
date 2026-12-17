@@ -53,8 +53,9 @@ test('audit requires the live game events and the 1214 connection code', t => {
   assert.throws(() => audit(cwd), /1214 底座缺少/)
 })
 
-test('removing multiplayer support cannot bypass the two-player checks',t=>{
-  for(const part of ['src/presence.ts','server/presence.ts','server/shared/pose.ts','server/capacity.test.ts']){
+test('a game must retain the multiplayer and cloud save files from the foundation',t=>{
+  for(const part of ['src/presence.ts','server/presence.ts','server/shared/pose.ts','server/capacity.test.ts',
+    'backend/src/handler.ts','backend/dock.indexes.json','server/cloudSave.ts']){
     const cwd=fresh(t)
     writeProbe(cwd)
     rmSync(join(cwd,part))

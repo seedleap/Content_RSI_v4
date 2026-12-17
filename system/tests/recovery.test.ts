@@ -86,12 +86,12 @@ switch(op){
     fs.writeFileSync('.loopit/local/delivery.json',JSON.stringify({
       task_id:task,idempotency_key:'fixture-private-marker',extra:'fixture-private-marker'}))
     if(mode==='deploy-lost')process.exit(23)
-    out({status:'ok'});break
+    out({kind:'game.colyseus',status:'registered',projectId,deployment:{deployed:true,projectId,taskId:task}});break
   case 'publish':
     if(mode==='rejected'){console.error('source_changed fixture-private-marker');process.exit(23)}
     if(mode==='conflict'){
       fs.unlinkSync('.loopit/local/delivery.json')
-      bind('other-task');out({task_id:'other-task'});break
+      bind('other-task');out({kind:'game.publication',status:'published',projectId,task_id:'other-task'});break
     }
     console.error('ECONNRESET fixture-private-marker');process.exit(23)
   case 'link':

@@ -16,9 +16,10 @@ const MANIFEST = buildAssetManifest({ declaration, refs: ASSET_REFS, autoPlay: [
 function Stage({ game }: { game: Session }) {
   return (
     <main data-game-stage data-lp-version="1214" data-lp-link={game.recovery ?? (game.canAct ? 'online' : 'starting')} data-phase={game.room.phase} data-paused={game.paused}
-      data-can-move={game.canMove} data-control-mode={game.canAct ? 'live' : game.practicing ? 'practice' : 'blocked'}
+      data-can-move={game.canMove} data-control-mode={game.mode}
       data-state-connection={game.status.phase} data-state-players={game.room.players.length}>
-      <Game game={game} />
+      {/* 只替换首次试玩场景。房间、资源、进游事件和正式局重连都留在上层。 */}
+      <Game key={game.preview ? 'preview' : 'game'} game={game} />
       <div data-lp-heads translate="no" ref={game.presence.mount}>
         {game.showPlayers && game.room.players.map(p =>
           <bdi key={p.sessionId} data-lp-head={p.sessionId} data-nickname translate="no" data-own={p.sessionId === game.room.me?.sessionId}
@@ -34,7 +35,7 @@ export default function App() {
   useLoopitLayout()
   // 房间和资源同时准备。只让关键资源控制场景显示，入座仍由 RoomKit 和宿主裁定。
   const assets = useAssetLoader(MANIFEST)
-  const game = useSession()
+  const game = useSession(assets.isReady)
   useStartupTiming(assets, game)
   return (
     <AppContainer>

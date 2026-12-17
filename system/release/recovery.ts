@@ -35,7 +35,7 @@ export function captureDelivery(source:string, state:Receipt) {
 
 export function interrupted(r:Receipt | undefined) {
   return !!r && !!r.projectId && !r.taskId && (r.status==='unknown'||r.status==='pending') &&
-    (r.step==='deploy-colyseus'||r.step==='publish')
+    (r.step==='deploy-colyseus'||r.step==='deploy-dock'||r.step==='publish')
 }
 
 // A failed attempt must not be mistaken for the old public version.

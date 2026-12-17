@@ -10,8 +10,8 @@ register({ tsconfig: fileURLToPath(new URL('tsconfig.json', import.meta.url)) })
 const { gamePlugin } = await import('./game.ts')
 const host = '127.0.0.1'
 const http = createServer()
-// Content_RSI_v4 验收专用。只在父进程通过 IPC 启动时可用，不开放 HTTP 控制接口。
-if (process.env.CONTENT_RSI_V4_PROBE === '1' && process.send) {
+// Content_RSI_v3 验收专用。只在父进程通过 IPC 启动时可用，不开放 HTTP 控制接口。
+if (process.env.CONTENT_RSI_V3_PROBE === '1' && process.send) {
   let down = false
   const sockets = new Set()
   http.on('connection', socket => {
@@ -48,7 +48,7 @@ async function stop() {
 try {
   web = await createVite({ server: { host, open: false }, clearScreen: false })
   // Keep reconnecting tabs from earlier previews out of the test room.
-  await web.listen(process.env.CONTENT_RSI_V4_PROBE === '1' ? 23000 + (process.pid % 23000) : undefined)
+  await web.listen(process.env.CONTENT_RSI_V3_PROBE === '1' ? 23000 + (process.pid % 23000) : undefined)
   console.log(JSON.stringify({ url: web.resolvedUrls.local[0], endpoint }))
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
     stop().then(() => process.exit(0), error => { console.error(error); process.exit(1) })

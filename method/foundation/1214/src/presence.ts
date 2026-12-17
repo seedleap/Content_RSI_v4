@@ -1,18 +1,31 @@
 import type { Room } from '@colyseus/sdk'
-import { validPose, type Pose, type PoseInput } from '../server/shared/pose'
+import { createSteering } from '../server/shared/movement'
+import { createPoseSampler, type Pose, type PoseInput } from '../server/shared/pose'
 import type { RoomView } from './room/gameRoom'
 
 // Each adapter belongs to exactly one RoomKit seat. Copy the initial snapshot as well
 // as later patches, including the full state sent on reconnect before anyone moves.
 export function bindPresence(room: Room) {
-  function read() {
-    const poses = new Map<string, Pose>()
+  let poses = new Map<string, Pose>()
+  function update() {
     const state: { poses?: Map<string, Pose> } | undefined = room.state
-    state?.poses?.forEach(({ x, y, z, yaw }, id) => poses.set(id, { x, y, z, yaw }))
-    return poses
+    const source = state?.poses
+    // Most patches update only scores or personal state. Preserve the last
+    // snapshot and copy only changed values, never the mutable Schema itself.
+    let next = poses
+    source?.forEach(({ x, y, z, yaw }, id) => {
+      const p = poses.get(id)
+      if (p && p.x===x && p.y===y && p.z===z && p.yaw===yaw) return
+      if (next===poses) next = new Map(poses)
+      next.set(id, { x, y, z, yaw })
+    })
+    if (next.size !== (source?.size ?? 0)) {
+      if (next===poses) next = new Map(poses)
+      for (const id of next.keys()) if (!source?.has(id)) next.delete(id)
+    }
+    poses = next
   }
-  let poses = read()
-  const update = () => { poses = read() }
+  update()
   room.onStateChange(update)
   return {
     frame: () => poses,
@@ -25,21 +38,15 @@ export type Head = { sessionId: string; x: number; y: number }
 // One instance per scene. Coordinates are fractions of the full stage.
 export function createPresence() {
   let layer: HTMLDivElement | null = null
-  let last: Pose | undefined
-  let sent = -Infinity
+  const sampler = createPoseSampler()
+  const steering = createSteering()
   return {
     mount(node: HTMLDivElement | null) { layer = node },
-    reset() { last = undefined; sent = -Infinity },
+    steering,
+    reset() { sampler.reset(); steering.reset() },
     publish(pose: Pose, send: (input: PoseInput) => void) {
-      const now = performance.now()
-      if (now - sent < 100) return
-      const {x,y,z,yaw} = pose
-      if (last && last.x === x && last.y === y && last.z === z && last.yaw === yaw && now - sent < 2000) return
-      const input = { type: '__pose' as const, x,y,z,yaw }
-      if (!validPose(input)) return
-      send(input)
-      last = input
-      sent = now
+      const input = sampler.sample(pose, performance.now())
+      if (input) send(input)
     },
     draw(room: RoomView | undefined, heads: readonly Head[]) {
       if (!layer) return

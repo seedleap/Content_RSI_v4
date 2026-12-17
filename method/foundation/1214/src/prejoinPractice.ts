@@ -27,16 +27,17 @@ type MotionOptions<Pose, Held, Frame> = {
 export function createPrejoinPractice<Input>(
   send: (input: Input) => void,
   onInputReset: (clear: () => void) => () => void,
+  play?: {readonly practice: boolean; readonly pending: boolean},
 ) {
   let mode: ControlMode = 'blocked'
+  let seated = false
   let resets = 0
   const current = () => document.hidden ? 'blocked' : mode
 
-  // 离散操作只响应当下这一次。进房时不会补发试按的跳跃、购买或奖励。
+  const canAct = () => !!play && current() === 'live' && !play.practice && !play.pending
   function submit(input: Input, localFeedback?: () => void) {
-    const state = current()
-    if (state === 'practice') localFeedback?.()
-    if (state === 'live') send(input)
+    if (canAct()) send(input)
+    else if (current() !== 'blocked') localFeedback?.()
   }
 
   // 每个控件各自持有一根手指。副指不一定产生 click，不能用 isPrimary 过滤。
@@ -136,9 +137,13 @@ export function createPrejoinPractice<Input>(
   }
 
   return {
-    setMode(next: ControlMode) { mode = next },
+    setMode(next: ControlMode, inRoom = next === 'live') { mode = next; seated = inRoom },
+    // 只读登记可能是拿到本人存档的前提。不要把登记排队，也不能复用旧场景的登记。
+    register(input: Input) {
+      if (seated && current() !== 'blocked') send(input)
+    },
     reset() { resets++ },
-    canAct: () => current() === 'live',
+    canAct,
     submit,
     createMotion,
     bindAction,

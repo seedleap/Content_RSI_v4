@@ -3,7 +3,7 @@ import { type GameRules } from './room/foundation.js'
 import type { Input } from './shared/protocol.js'
 export { ROOM_NAME } from './shared/protocol.js'
 
-// 在这里为游戏增加需要同步的 Schema 字段。座位和玩家身份由 RoomKit 管理。
+// 这里只扩展同房可见的摘要。个人帧和回执写到 state.personal(房间确认的座位 ID)。
 export class GameState extends PresenceState {}
 
 const capacity = Number(process.env.MAX_PLAYERS_PER_ROOM)

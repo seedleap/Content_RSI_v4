@@ -1,4 +1,4 @@
-import { Schema, MapSchema, type } from '@colyseus/schema'
+import { Schema, MapSchema, type, view } from '@colyseus/schema'
 import { RoomState, type GameRules } from './room/foundation.js'
 import { validPose, type PoseInput } from './shared/pose.js'
 
@@ -7,9 +7,22 @@ class Avatar extends Schema {
   @type('float32') y = 0
   @type('float32') z = 0
   @type('float32') yaw = 0
-  updated = -Infinity
 }
+// Individual progress is opt-in. Only the owner's StateView includes this row.
+class Personal extends Schema {
+  @type('string') frame = ''
+  @type('string') save = ''
+  @type('string') receipt = ''
+}
+
 export class PresenceState extends RoomState {
+  @view() @type({ map: Personal }) details = new MapSchema<Personal>()
+  personal(id: string) {
+    if (!this.players.has(id)) throw new Error('Player is not seated')
+    let row = this.details.get(id)
+    if (!row) this.details.set(id, row = new Personal())
+    return row
+  }
   @type({ map: Avatar }) poses = new MapSchema<Avatar>()
 }
 
@@ -22,9 +35,8 @@ export function withPresence<S extends PresenceState, I>(game: GameRules<S,I>): 
     applyInput(state, id, input, ctx) {
       if (!validPose(input)) return game.applyInput(state, id, input as I, ctx)
       const avatar = state.poses.get(id) ?? new Avatar()
-      const now = performance.now()
-      if (now - avatar.updated < 50) return { keepTurn: true }
-      avatar.updated = now
+      // Colyseus coalesces writes within a patch. Retain the last position even
+      // when two samples arrive together after a network stall.
       avatar.x = input.x
       avatar.y = input.y
       avatar.z = input.z
@@ -34,6 +46,7 @@ export function withPresence<S extends PresenceState, I>(game: GameRules<S,I>): 
     },
     removePlayer(state, id) {
       state.poses.delete(id)
+      state.details.delete(id)
       game.removePlayer?.(state, id)
     },
     setupRound(state, ids) {

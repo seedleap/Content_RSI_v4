@@ -8,7 +8,7 @@ import { digestSource, readJSON, repo } from '../workshop/files.ts'
 import type { Receipt } from '../release/index.ts'
 
 const posix = {skip:process.platform === 'win32' && 'POSIX executable fixtures'}
-const first = (target:string) => ['link','deploy-colyseus','publish','release','release-status'].map(op => target+' '+op)
+const first = (target:string) => ['link','deploy-colyseus','deploy-dock','publish','release','release-status'].map(op => target+' '+op)
 const update = (target:string) => first(target).slice(1)
 
 function fixture(t:TestContext) {
@@ -28,6 +28,8 @@ function fixture(t:TestContext) {
   }
   for(const f of ['package.json','pnpm-lock.yaml','server/package.json','server/pnpm-lock.yaml','public/colyseus.json'])
     writeFileSync(join(current,f),'{}')
+  mkdirSync(join(current,'backend/src'),{recursive:true})
+  writeFileSync(join(current,'backend/src/handler.ts'),'export {}')
   writeFileSync(cover,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/w8AAgMBApvy8ZAAAAAASUVORK5CYII=','base64'))
 
   // Only replace the browser capture inside this isolated CLI process.
@@ -80,6 +82,9 @@ const count=fs.existsSync(stateFile)?Number(fs.readFileSync(stateFile,'utf8')):0
 const projectId=target+'-project'
 const task=n=>target+'-task-'+n
 const binding='.loopit/local/project.json'
+const delivery='.loopit/local/delivery.json'
+const functionUrl='https://example.org/dock/'+projectId
+const deployment={deployed:true,projectId,taskId:task(count+1)}
 const bind=base_task_id=>fs.writeFileSync(binding,JSON.stringify({project_id:projectId,base_task_id}))
 const out=obj=>console.log(JSON.stringify(obj))
 const phase=target==='staging' && fs.existsSync(root+'/mode') ? fs.readFileSync(root+'/mode','utf8') : 'live'
@@ -93,11 +98,24 @@ switch(op){
     fs.mkdirSync('.loopit/local',{recursive:true})
     bind(null)
     break
-  case 'deploy-colyseus':out({status:'ok'}); break
+  case 'deploy-colyseus':
+    fs.writeFileSync(delivery,JSON.stringify({task_id:deployment.taskId}))
+    out({kind:'game.colyseus',status:'registered',projectId,deployment})
+    break
+  case 'deploy-dock':
+    assert.equal(JSON.parse(fs.readFileSync(delivery)).task_id,deployment.taskId)
+    if(phase==='dock-error'){out({isError:true}); break}
+    if(phase==='wrong-task')deployment.taskId='unrelated'
+    out({kind:'game.dock',status:'ready',projectId,deployment:{...deployment,healthFingerprint:'ok',functionUrl}})
+    break
   case 'publish':
+    assert.equal(JSON.parse(fs.readFileSync(delivery)).task_id,deployment.taskId)
+    fs.writeFileSync('dist/dock-binding.json',JSON.stringify({schemaVersion:1,projectId,
+      formal:{functionUrl:phase==='wrong-binding'?'wrong':functionUrl}}))
+    fs.unlinkSync(delivery)
     bind(task(count+1))
     fs.writeFileSync(stateFile,String(count+1))
-    out({task_id:task(count+1)})
+    out({kind:'game.publication',status:'published',projectId,task_id:task(count+1)})
     break
   case 'release':
   case 'release-status': {
@@ -154,11 +172,27 @@ test('publish stages first, binds two new projects once, reuses both on updates 
     const r=f.receipt(target)
     assert.equal(r.projectId,target+'-project')
     assert.equal(r.status,'live')
+    assert.equal(r.dock,'bound')
     assert.equal(r.taskId,target+'-task-2')
     assert.equal(r.runId,v2.runId)
     assert.equal(r.digest,v2.digest)
   }
 })
+
+for(const phase of ['dock-error','wrong-task','wrong-binding']){
+  test('Creator stops the delivery before public release on '+phase,posix,t=>{
+    const f=fixture(t)
+    f.setPhase(phase)
+    f.invoke(false)
+    const uploaded=phase==='wrong-binding'
+    assert.deepEqual(f.platform(),first('staging').slice(0,uploaded?4:3))
+    const receipt=f.receipt('staging')
+    assert.equal(receipt.step,uploaded?'publish':'deploy-dock')
+    assert.equal(receipt.resumeBlocked,true)
+    f.invoke(false)
+    assert.deepEqual(f.platform(),first('staging').slice(0,uploaded?4:3))
+  })
+}
 
 for(const phase of ['in_review','unknown']){
   test('publish waits for the original staging task after '+phase,posix,t=>{

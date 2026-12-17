@@ -1,46 +1,403 @@
-import { useEffect, useState } from 'react'
-import { reportCustomProjectEvent } from '@seedleap/loopit-runtime'
+// 无运行时依赖。每次挂载一份状态，暂停、断线和换房不重置首操或重放事件。
+import { trialSchema } from './trial-schema.ts'
+import { roomDigest, sha256 } from './room-digest.ts'
 
-type GameEvent = 'enter_game' | 'room_joined' | 'first_core_action' | 'round_or_milestone'
+type Scalar = string | number | boolean | null
+type Raw = Record<string, Scalar>
+// 仅发布构建带已核验的成品摘要。开发预览与 Node 校验没有版本标记。
+type Build = ImportMeta & { env?: { PROD?: boolean; VITE_RSI_CREATIVE_REV?: string; VITE_RSI_PUBLICATION_REV?: string } }
+const tag = (import.meta as Build).env?.VITE_RSI_CREATIVE_REV
+const revision = (import.meta as Build).env?.PROD && tag && /^v3_[a-f0-9]{64}$/.test(tag) ? tag : undefined
+// Only fixed-size core events have room for the publication suffix. Custom events keep their original budget.
+const publication = (import.meta as Build).env?.VITE_RSI_PUBLICATION_REV
+const coreTag = revision && publication?.startsWith(revision + '_') && /^v3_[a-f0-9]{64}_[a-f0-9]{32}$/.test(publication)
+  ? publication : undefined
+const coreEvents = new Set(['enter_game', 'room_joined', 'first_core_action', 'round_or_milestone'])
+export function eventRaw<T extends Raw>(raw: T) {
+  return revision ? { ...raw, creative_rev: revision } : raw
+}
+// 不发送占位值。预览和发布为同一个自动字段预留相同的 UTF-8 预算。
+const budgetTag = revision || 'v3_' + '0'.repeat(64)
+type Event = { eventType: string; elementId: string; elementType: 'game'; raw: Raw }
+type Connection = 'idle' | 'connecting' | 'connected' | 'awaiting_seat' | 'reconnecting' |
+  'disconnected' | 'failed' | 'offline' | 'left'
+type State = {
+  active: boolean; ready: boolean; mode: 'blocked' | 'practice' | 'live' | 'pending'
+  connection: Connection; roomId?: string; ended?: boolean; trialUser?: string; opening?: boolean
+}
 
-function report(eventType: GameEvent, elementId: string, rid?: string) {
+const kinds = new Set([
+  'action_attempt', 'action_result', 'tutorial_state', 'goal_state', 'progress_opportunity',
+  'continuation_state', 'interaction_opportunity', 'challenge_start', 'cycle_complete',
+  'feedback_state', 'progress_apply_result', 'progress_restore_result', 'human_visibility',
+])
+const resultKinds = new Set(['action_result', 'cycle_complete', 'progress_apply_result'])
+const sensitive = /password|passwd|secret|token|apikey|auth|credential|cookie|privatekey|signature|sessionid|userid|account|nickname|username|playerid|realname|email|phone|address|deviceid|fingerprint|location|chat|message|save|rawinput|clipboard|^(__proto__|proto|prototype|constructor|uid|rid|ip|name|user|text|input|url|payload|body|key|arm|experimentid)$/i
+const secretValue = /^(?:sk[-_]|gh[pousr]_|github_pat_|bearer|eyJ|\d{10,}$|[a-f\d]{32,}$|[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$|(?:\d{1,3}\.){3}\d{1,3}$)/i
+function label(v: unknown): v is string {
+  return typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(v) && !secretValue.test(v)
+}
+
+// 原生桥有自己的封装字段。只在这个事件中解释它们，普通 track 的私有字段禁令不变。
+const {event:trial, elements, wire:names} = trialSchema.native
+const cancellation = trialSchema.cancellation
+type CancelReason = 'account_switched' | 'v3_identity_lost' | 'v3_room_changed'
+type TrialOwner = { cancelPage: (page:string, reason:CancelReason) => unknown }
+const wire: Readonly<Record<string,string>> = names
+const definitions = Object.entries(trialSchema.fields).filter(([,f]) => f.source === 'game')
+const trialKeys = new Set(['stage', ...definitions.map(([name]) => wire[name] ?? name)])
+const cancelKeys = new Set(['stage', ...cancellation.fields.map(name=>wire[name] ?? name)])
+function phaseOf(id: string) {
+  return Object.entries(elements).find(([,element]) => element === id)?.[0]
+}
+// 五阶段与撤销分别投影。桥和宿主负责自己的时间、可见性和发送序号。
+export function nativeTrialData(event: string, input: Raw): Raw | undefined {
+  const phase = (Object.keys(elements) as (keyof typeof elements)[]).find(k => trialSchema.names.stages[k] === event || trialSchema.stages[k] === event)
+  const element = phase ? elements[phase] : (event===trialSchema.names.cancel || event===cancellation.event) ? cancellation.element : undefined
+  if (!element) return
   try {
-    reportCustomProjectEvent({ eventType, elementId, elementType: 'game', raw: rid ? { rid } : {} })
-  } catch {
-    // 浏览器预览可能没有宿主。上报不影响操作、入房和结算。
+    const out: Raw = {stage: element}
+    if (!phase) {
+      const outcome = Object.getOwnPropertyDescriptor(input,'outcome')
+      if (!outcome || !('value' in outcome)) return
+      out.outcome=outcome.value
+    }
+    for (const [name,spec] of definitions) {
+      const key = wire[name] ?? name
+      if (!phase && !cancelKeys.has(key)) continue
+      const prop = Object.getOwnPropertyDescriptor(input, name) ??
+        (key === trialSchema.names.id ? Object.getOwnPropertyDescriptor(input, key) : undefined)
+      if (!prop) continue
+      if (!('value' in prop) || !prop.enumerable) return
+      for (const alias of [key, ...('aliases' in spec ? spec.aliases : [])]) {
+        const other = Object.getOwnPropertyDescriptor(input, alias)
+        if (other && (!('value' in other) || other.value !== prop.value)) return
+      }
+      out[key] = prop.value
+    }
+    const packet = trialInput(out, element)
+    return packet && !trialFields(packet,element) ? out : undefined
+  } catch { return }
+}
+// Preserve failures as counterevidence. They never confirm delivery or permit exposure for that opportunity.
+function diagnostic(raw: Raw, phase?: string) {
+  if (phase==='delivery') return raw.wrong_render===false &&
+    (raw.fallback===true || raw.delivered_arm!==raw.assigned_arm)
+  return phase==='render' && raw.wrong_render===true && raw.rendered_arm!==raw.assigned_arm &&
+    raw.delivered_arm===raw.assigned_arm && raw.control_unchanged===null &&
+    raw.treatment_applied===null && raw.effective==null
+}
+function trialFields(raw: Raw, id: string, declaration = false) {
+  const cancel = id===cancellation.element
+  const phase = phaseOf(id)
+  if ((!phase && !cancel) || !('stage' in raw)) return 'trial_fields'
+  if (!declaration && (raw.stage !== id || raw.field_schema_version !== trialSchema.version || (!cancel && raw[names.allocation_bp] !== 5000)))
+    return 'trial_envelope'
+  if (cancel) {
+    if (Object.keys(raw).length!==cancelKeys.size) return 'trial_cancel_fields'
+    if (declaration) return
+    const reason = raw.outcome
+    if (typeof reason!=='string' || !Object.prototype.hasOwnProperty.call(cancellation.reasons,reason) ||
+        cancellation.reasons[reason as keyof typeof cancellation.reasons]!==raw[names.account_switched] ||
+        (raw.unit!=='room' && cancellation.roomOnly.some(x=>x===reason))) return 'trial_cancel_reason'
+  }
+  const negative = !declaration && diagnostic(raw,phase)
+  for (const [name, spec] of definitions) {
+    const key = wire[name] ?? name, v = raw[key]
+    if (cancel && (!cancelKeys.has(key) || name==='account_switched')) continue
+    const needed = !('phases' in spec) || spec.phases.some(p => p === phase)
+    if (name === 'rid') {
+      if (declaration) continue
+      if (raw.unit === 'user' && !(key in raw)) continue
+      if (raw.unit !== 'room' || typeof v !== 'string' || !/^[a-f0-9]{64}$/.test(v)) return 'trial_room'
+      continue
+    }
+    if (declaration) {
+      if (needed && !('optional' in spec && spec.optional) && !(key in raw)) return 'trial_missing_' + key
+      continue
+    }
+    if (!needed) {
+      if (v != null) return 'trial_early_' + key
+      continue
+    }
+    if (negative && v===null && (name==='fallback' && (raw.wrong_render || raw.delivered_arm!==raw.assigned_arm) ||
+        raw.wrong_render && (name==='control_unchanged' || name==='treatment_applied' || name==='effective'))) continue
+    if (v === undefined && 'optional' in spec && spec.optional) continue
+    const valid = spec.type === 'bool' ? typeof v === 'boolean'
+      : spec.type === 'ms' ? typeof v === 'number' && Number.isSafeInteger(v) && v >= 1e12 && v < 1e13
+      : spec.type === 'int' ? typeof v === 'number' && Number.isSafeInteger(v) && v > 0
+      : spec.type === 'arm' ? typeof v === 'string' && Object.prototype.hasOwnProperty.call(trialSchema.effects,v)
+      : spec.type === 'string' && label(v) && (!('enum' in spec) || spec.enum.some(x => x === v))
+    if (!valid) return 'trial_invalid_' + key
+  }
+  if (declaration) return
+  if (typeof raw.play_inst !== 'string' || !/^pi_[a-f0-9]{24}$/.test(raw.play_inst) ||
+      raw.dedup_key !== raw.play_inst + '.' + raw.exp_seq || (raw.opportunity_id != null &&
+      (typeof raw.opportunity_id !== 'string' || !/^op_[a-f0-9]{24}$/.test(raw.opportunity_id)))) return 'trial_nonce'
+  if (raw.shared_room !== (raw.unit === 'room')) return 'trial_unit'
+  if (cancel) return
+  if (raw.pre_seat!==undefined && (phase!=='assignment' || raw.unit!=='user')) return 'trial_seat'
+  if (raw.identity_source !== 'platform' || raw.identity_status !== 'known' ||
+      raw.internal_override || raw.forced_override || raw.late_identity || raw[names.account_switched] ||
+      !raw.foreground || (phase !== 'assignment' && !raw.eligible)) return 'trial_ineligible'
+  if (negative) return phase==='render' && Number(raw.render_at)>Number(raw.event_at) ? 'trial_clock' : undefined
+  if (raw.fallback || raw.wrong_render) return 'trial_ineligible'
+  const arm = raw.assigned_arm
+  if ((arm !== 'A' && arm !== 'B') || [raw.delivered_arm, raw.rendered_arm].some(v => v != null && v !== arm))
+    return 'trial_arm'
+  if (phase === 'render' || phase === 'exposure') {
+    const expected = trialSchema.effects[arm]
+    if (raw.control_unchanged !== expected.control_unchanged || raw.treatment_applied !== expected.treatment_applied ||
+        raw.effective === false) return 'trial_effect'
+    if (Number(raw.render_at) > Number(raw.event_at)) return 'trial_clock'
   }
 }
 
-// 一次挂载对应一次游玩。前后台、全屏和断线恢复共用记录。
-function createEvents() {
-  let entered = false
-  let acted = false
-  const rooms = new Set<string>()
-  return {
-    enter(roomId?: string) {
-      if (!entered) {
-        entered = true
-        report('enter_game', 'game')
+// 只接受自身可枚举数据属性。识别新版失败时禁止转回宽松的旧事件。
+function trialInput(raw: unknown, element:string): Raw | false | undefined {
+  try {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+    const keys = Reflect.ownKeys(raw)
+    const cancel = element===cancellation.element
+    if (!cancel && !keys.some(k => ['field_schema_version','creative_rev','exp_seq','shared_room','rid','unit','pre_seat'].includes(String(k)))) return
+    const proto = Object.getPrototypeOf(raw)
+    if ((proto !== Object.prototype && proto !== null) || keys.length > 32) return false
+    const data: Raw = Object.create(null)
+    for (const k of keys) {
+      if (typeof k !== 'string' || !(cancel ? cancelKeys : trialKeys).has(k)) return false
+      const descriptor = Object.getOwnPropertyDescriptor(raw,k)
+      if (!descriptor?.enumerable || !('value' in descriptor)) return false
+      const v = descriptor.value
+      if (v !== null && !['number','boolean','string'].includes(typeof v)) return false
+      data[k] = v
+    }
+    if (new TextEncoder().encode(JSON.stringify(data)).length > 4096) return false
+    return data
+  } catch { return false }
+}
+
+// 仅复制标量数据属性。拒绝访问器、自定义序列化、嵌套对象和原始文字；整条拒收，不悄悄删字段。
+function checked(eventType: string, elementId: string, raw: unknown, archived = false): Raw | undefined {
+  try {
+    if (typeof eventType !== 'string' || (!kinds.has(eventType) && !/^gameplay_[a-z][a-z0-9_]{0,38}$/.test(eventType)) ||
+        !label(elementId) || !/^[a-zA-Z0-9_-]+$/.test(elementId) || !raw || typeof raw !== 'object' || Array.isArray(raw)) return
+    const proto = Object.getPrototypeOf(raw)
+    if (proto !== null && proto !== Object.prototype) return
+    const keys = Reflect.ownKeys(raw)
+    if (keys.length > (archived ? 32 : 31)) return
+    const copy: Raw = {}
+    for (const key of keys) {
+      if (typeof key !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_]{0,47}$/.test(key) ||
+          /^creative_?rev$/i.test(key) || sensitive.test(key.replace(/_/g, ''))) return
+      const prop = Object.getOwnPropertyDescriptor(raw, key)
+      if (!prop?.enumerable || !('value' in prop)) return
+      const v = prop.value
+      if (v !== null && typeof v !== 'boolean' && !Number.isFinite(v) && !label(v)) return
+      copy[key] = v
+    }
+    const payload = archived ? copy : { ...copy, creative_rev: budgetTag }
+    if (new TextEncoder().encode(JSON.stringify(payload)).length <= 4096) return copy
+  } catch { /* 不可信输入不应中断玩法。 */ }
+}
+
+export function validTrack(eventType: string, elementId: string, raw: unknown, archived = false, declaration = false): boolean {
+  if (eventType === trial && !archived) {
+    const packet = trialInput(raw,elementId)
+    if (packet !== undefined) return !!packet && !trialFields(packet,elementId,declaration)
+  }
+  return checked(eventType, elementId, raw, archived) !== undefined
+}
+
+export function createGameEvents(report: (event: Event) => unknown,
+  clock = () => performance.now(), canReport: (ended: boolean, opening?:boolean) => boolean = () => true) {
+  let entered = false, acted = false, live = false, ended = false
+  let connection: Connection | undefined, mode = '', lastRoom: string | undefined, playedRoom: string | undefined
+  const rooms = new Set<string>(), milestones = new Set<string>()
+  const recent: number[] = [], trialRecent: number[] = []
+  let user: string | undefined, trialError: string | undefined, opening = false, ready = false
+  const owners = new Map<string, TrialOwner>()
+  const pages = new Map<string,{scope:string, user:string, room?:string, seq:number, at:number, locked:boolean, preSeat:boolean, blocked?:string|null}>()
+  function allowed(beforeSeat=false) {
+    try { return canReport(ended,beforeSeat) === true } catch { return false }
+  }
+  function nowMs() {
+    try { return clock() } catch { return NaN }
+  }
+
+  function emit(eventType: string, elementId: string, raw: Raw = {}, versioned = false) {
+    try {
+      const data = versioned ? raw : coreTag && coreEvents.has(eventType) ? { ...raw, creative_rev: coreTag } : eventRaw(raw)
+      const result = report({ eventType, elementId, elementType: 'game', raw: data })
+      if (result && typeof result === 'object') void Promise.resolve(result).catch(() => {})
+      // The runtime acknowledges local acceptance synchronously. This never proves ingestion.
+      return result === true
+    } catch { return false }
+  }
+  function change(type: string, raw: Raw) {
+    const at = nowMs()
+    if (Number.isFinite(at)) emit(type, 'game', { ...raw, at_ms: Math.round(at), clock_origin: 'navigation' })
+  }
+  function observe(s: State) {
+    live = ended = false
+    user = typeof s.trialUser==='string' && s.trialUser.trim()===s.trialUser &&
+      !/^(?:anon|guest|null$|undefined$|unknown$|0$)|[\p{Cc}\p{Cs}]/iu.test(s.trialUser) ? s.trialUser : undefined
+    ready = s.ready
+    opening = s.opening===true && s.active && !s.roomId && !s.ended && !playedRoom &&
+      (s.connection==='idle' || s.connection==='connecting' || s.connection==='awaiting_seat')
+    // State changes can outlive Game's preview component. Cancellation must still use its original page and sender.
+    for (const [page,binding] of pages) {
+      const reason = !user ? 'v3_identity_lost' : binding.user!==user ? 'account_switched' :
+        binding.room && s.connection==='connected' && s.roomId && binding.room!==s.roomId ? 'v3_room_changed' : undefined
+      if (!reason || binding.locked) continue
+      binding.locked=true
+      for (const owner of owners.values()) {
+        try { owner.cancelPage(page,reason) } catch { trialError='trial_cancel_failed' }
       }
-      if (roomId && !rooms.has(roomId)) {
-        rooms.add(roomId)
-        report('room_joined', 'room', roomId)
+    }
+    if (!s.active && !entered) return
+    if (!entered) {
+      entered = true
+      emit('enter_game', 'game')
+    }
+    const state = s.connection === 'reconnecting' && !lastRoom ? 'awaiting_seat' : s.connection
+    const seated = s.active && state === 'connected' && !!s.roomId && /^[A-Za-z0-9_-]{1,128}$/.test(s.roomId)
+    if (seated && s.roomId && !rooms.has(s.roomId)) {
+      rooms.add(s.roomId)
+      emit('room_joined', 'room', { rid: s.roomId })
+    }
+    if ((s.active || state === 'left') && (connection !== state || (seated && s.roomId !== lastRoom))) {
+      const previous = connection ?? 'unknown'
+      connection = state
+      const room = seated ? (lastRoom === s.roomId ? 'restored' : lastRoom ? 'changed' : 'first') : 'none'
+      if (seated) {
+        if (s.roomId !== lastRoom) playedRoom = undefined
+        lastRoom = s.roomId
       }
+      change('game_connection_change', { state: connection, previous, room })
+    }
+    live = seated && s.ready && s.mode === 'live' && !s.ended
+    if (live) playedRoom = s.roomId
+    ended = seated && s.ready && !!s.ended && s.mode === 'blocked' && playedRoom === s.roomId
+    const next = !s.active ? 'paused' : !s.ready ? 'loading' : ended ? 'ended' :
+      s.mode === 'live' && !live ? 'blocked' : s.mode
+    if (next !== mode) {
+      mode = next
+      change('game_operability_change', { mode, scope: 'session' })
+    }
+  }
+  const events = {
+    observe,
+    // Preview may start a personal experiment. It cannot open a live page or send gameplay.
+    // A sender retained by keepTrial may finish or revoke only its pre-seat page.
+    previewTrack(eventType:string,elementId:string,raw:Raw={}):boolean {
+      if (eventType!==trial) return false
+      const packet=trialInput(raw,elementId)
+      if (!packet || packet.unit!=='user' || (elementId===elements.assignment ? !opening :
+          !pages.get(String(packet.play_inst))?.preSeat)) return false
+      return events.track(eventType,elementId,packet)
     },
-    // 仅由玩法在有效动作或结算得到确认时调用，传固定业务标识。
+    // 组件卸载或控制条件切换后，即使旧回调仍存活也不可沿用上一个快照的权限。
+    suspend() { live = ended = opening = false; user = undefined },
+    // One client per registered trial across preview, seating and UI remounts.
+    keepTrial<T extends TrialOwner>(id:string,create:()=>T):T {
+      if (!owners.has(id)) owners.set(id,create())
+      return owners.get(id) as T
+    },
+    trialError() { return trialError },
     firstAction(id: string) {
-      if (!entered || acted || !id) return
+      if (!live || acted || !label(id) || !allowed()) return false
       acted = true
-      report('first_core_action', id)
+      emit('first_core_action', id)
+      return true
     },
-    milestone(id: string) {
-      if (entered && id) report('round_or_milestone', id)
+    milestone(id: string, occurrenceId = '') {
+      if ((!live && !ended) || !allowed() || !label(id) || (occurrenceId !== '' && !label(occurrenceId))) return false
+      const key = id + '/' + occurrenceId
+      if (milestones.has(key)) return false
+      milestones.add(key)
+      emit('round_or_milestone', id)
+      return true
+    },
+    track(eventType: string, elementId: string, raw: Raw = {}) {
+      if (eventType === trial) trialError = 'trial_not_live'
+      const packet = eventType === trial ? trialInput(raw,elementId) : undefined
+      const beforeSeat = !!packet && opening && packet.unit==='user' && (ready || elementId===elements.assignment)
+      const cancel = !!packet && elementId===cancellation.element
+      if (!cancel && ((!live && !beforeSeat && !(ended && resultKinds.has(eventType))) || !allowed(beforeSeat))) return false
+      const page = packet ? String(packet.play_inst) : ''
+      const binding = pages.get(page)
+      if (packet !== undefined) {
+        if (!packet) { trialError = 'trial_packet'; return false }
+        trialError = trialFields(packet,elementId)
+        if (trialError) return false
+        const exp = String(packet[names.experiment_id])
+        const scope = JSON.stringify([exp,packet.creative_rev,packet[names.allocation_epoch],packet.unit])
+        if (cancel) {
+          if (!binding || binding.scope!==scope || Number(packet.exp_seq)<=binding.seq || Number(packet.event_at)<binding.at) {
+            trialError='trial_cancel_unbound'; return false
+          }
+          // Withdrawals cannot consume gameplay quota or wait for a new seat after identity loss.
+          binding.locked=true
+          if (!emit(eventType,elementId,packet,true)) { trialError='trial_delivery_unknown'; return false }
+          pages.delete(page)
+          return true
+        }
+        if (!user || (!lastRoom && !beforeSeat)) {
+          trialError = 'trial_identity'; return false
+        }
+        const room = packet.unit === 'room'
+        const digest = room ? roomDigest(exp,lastRoom!) : sha256(exp + '|user|' + user)
+        if ((room && packet.rid !== digest) || packet.assigned_arm !== (parseInt(digest.slice(0,2),16) < 128 ? 'A' : 'B')) {
+          trialError = 'trial_bucket'; return false
+        }
+        if (Object.values(packet).some(v => typeof v === 'string' && (v === user || v === lastRoom || (!room && v === digest)))) {
+          trialError = 'trial_private'; return false
+        }
+        if (elementId===elements.assignment) {
+          if (binding || (beforeSeat && packet.pre_seat!==true) || (!beforeSeat && packet.pre_seat===true)) {
+            trialError='trial_seat'; return false
+          }
+        } else if (!binding || binding.locked || binding.user!==user || binding.scope!==scope ||
+            Number(packet.exp_seq)<=binding.seq || Number(packet.event_at)<binding.at) {
+          trialError='trial_page'; return false
+        } else if (binding.blocked !== undefined && (binding.blocked === null ||
+            elementId !== elements.opportunity || binding.blocked === packet.opportunity_id)) {
+          // A failed assignment leaves only revocation available. A failed opportunity may be replaced.
+          trialError='trial_delivery_unknown'; return false
+        }
+      }
+      const now = nowMs()
+      const window = packet ? trialRecent : recent
+      while (window.length && now - window[0] >= 60000) window.shift()
+      if (!Number.isFinite(now) || window.length >= 120 || (window.length >= 10 && now - window[window.length - 10] < 1000)) {
+        if (packet) trialError = 'trial_rate'
+        return false
+      }
+      const data = packet ?? checked(eventType, elementId, raw)
+      if (!data) return false
+      window.push(now)
+      if (eventType === trial) trialError = undefined
+      if (!packet) {
+        emit(eventType,elementId,data)
+        return true
+      }
+      // Reserve the sequence before calling the host. On uncertain delivery keep the original page revocable.
+      const current = {
+        scope:JSON.stringify([packet[names.experiment_id],packet.creative_rev,packet[names.allocation_epoch],packet.unit]),
+        user:user!,room:packet.unit==='room' ? lastRoom : undefined,seq:Number(packet.exp_seq),at:Number(packet.event_at),locked:false,
+        preSeat:binding?.preSeat ?? beforeSeat,
+        blocked:elementId===elements.assignment ? null : String(packet.opportunity_id),
+      }
+      pages.set(page,current)
+      if (!emit(eventType,elementId,packet,true)) {
+        trialError='trial_delivery_unknown'
+        return false
+      }
+      // A reentrant identity change may already have revoked this page.
+      const pending=pages.get(page)
+      if (pending===current && !diagnostic(packet,phaseOf(elementId))) delete pending.blocked
+      return true
     },
   }
-}
-
-export function useGameEvents(active: boolean, roomId?: string) {
-  const [events] = useState(createEvents)
-  useEffect(() => { if (active) events.enter(roomId) }, [events, active, roomId])
   return events
 }

@@ -4,11 +4,19 @@ import { copySource, digestSource, repo } from './files.ts'
 
 const base = join(repo,'method/foundation/1214')
 
-export function foundationDigest() {
+export function checkFoundation(dir:string) {
   for (const name of ['INTEGRATION.md','server/rules.ts','server/capacity.test.ts','server/dev.mjs',
-    'src/continuity.ts','src/RoomNotice.tsx','server/presence.ts','server/shared/pose.ts','src/presence.ts','src/SharedScene.tsx']) {
-    if (!lstatSync(join(base,name),{throwIfNoEntry:false})?.isFile()) throw new Error('1214 底座缺少 '+name)
+    'src/continuity.ts','src/prejoinPractice.ts','src/RoomNotice.tsx','src/startupTiming.ts',
+    'server/presence.ts','server/shared/pose.ts','src/presence.ts',
+    'server/cloudSave.ts','backend/src/handler.ts','backend/dock.indexes.json']) {
+    if (!lstatSync(join(dir,name),{throwIfNoEntry:false})?.isFile()) throw new Error('1214 底座缺少 '+name)
   }
+}
+
+export function foundationDigest() {
+  checkFoundation(base)
+  if (!lstatSync(join(base,'src/SharedScene.tsx'),{throwIfNoEntry:false})?.isFile())
+    throw new Error('1214 底座缺少 src/SharedScene.tsx')
   return digestSource(base)
 }
 

@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import { checkConnection } from './connection.ts'
+import { checkFoundation } from './foundation.ts'
 import { chromium } from 'playwright'
 import { cleanEnv,run,safeLine,type Report } from './runtime.ts'
 import { readListing } from '../release/listing.ts'
@@ -15,15 +16,13 @@ function ensure(ok:unknown,msg:string):asserts ok {
 }
 const source=(cwd:string,part:string)=>readFileSync(join(cwd,part),'utf8')
 export function audit(cwd:string){
-  for(const part of ['src/continuity.ts','src/RoomNotice.tsx','src/presence.ts','server/presence.ts',
-    'server/shared/pose.ts','server/capacity.test.ts','server/dev.mjs','INTEGRATION.md'])
-    ensure(existsSync(join(cwd,part)),'1214 底座缺少 '+part)
+  checkFoundation(cwd)
   ensure(source(cwd,'src/App.tsx').includes('data-lp-version="1214"'),'请保留 1214 底座的验收标记')
-  for(const f of ['package.json','server/package.json','src/Game.tsx','src/useSession.ts','src/events.ts','server/rules.ts','server/shared/protocol.ts','server/rules.test.ts','public/colyseus.json','scripts/check-workshop.mjs'])
+  for(const f of ['package.json','server/package.json','src/Game.tsx','src/useSession.ts','src/events.ts','server/shared/protocol.ts','server/rules.test.ts','public/colyseus.json','scripts/check-workshop.mjs'])
     ensure(existsSync(join(cwd,f)),'缺少底座文件 '+f)
   const build=JSON.parse(source(cwd,'package.json')).scripts
   ensure(build.build?.includes('check-workshop.mjs')&&build.prebuild?.includes('pnpm test'),'请保留底座构建与测试入口')
-  const tests=readdirSync(join(cwd,'server')).filter(s=>s.endsWith('.test.ts')&&!['rules.test.ts','capacity.test.ts'].includes(s))
+  const tests=readdirSync(join(cwd,'server')).filter(s=>s.endsWith('.test.ts')&&!['rules.test.ts','capacity.test.ts','cloudSave.test.ts'].includes(s))
   ensure(tests.some(s=>/joinOrCreate|joinById|createRoom/.test(source(cwd,'server/'+s))),'缺少游戏专属的双端同步测试')
   ensure(!/type\s+Input\s*=\s*never\b/.test(source(cwd,'server/shared/protocol.ts')),'房间仍为空协议')
   const src=readdirSync(join(cwd,'src'),{recursive:true,encoding:'utf8'})
@@ -69,7 +68,8 @@ export function openGame(cwd:string,signal:AbortSignal,log:Report,probe=false) {
     try{url=String(JSON.parse(line).url)}catch{return}
     if(/^http:\/\/(127\.0\.0\.1|localhost):\d+\/$/.test(url)){clearTimeout(timeout);ok(url)}
   },{
-    ...(probe?{env:{...cleanEnv(),CONTENT_RSI_V4_PROBE:'1'},onIpc:(child:ChildProcess)=>{controller=child}}:{}),
+    // The shared 1214 dev server uses this key for its local IPC control channel.
+    ...(probe?{env:{...cleanEnv(),CONTENT_RSI_V3_PROBE:'1'},onIpc:(child:ChildProcess)=>{controller=child}}:{}),
     error:s=>{if(/error/i.test(s))log(safeLine(s))},timeout:60*60*1000}).then(()=>{
     fail(new Error('预览服务已退出'))
   },e=>{fail(e)}).finally(()=>clearTimeout(timeout))
