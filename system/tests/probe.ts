@@ -10,38 +10,79 @@ import { verify } from '../workshop/check.ts'
 import { repo } from '../workshop/files.ts'
 
 // The workflow fixture must resume the original thread for integration and repair.
+// Lines in `interrupts` next to the fixture (`create kill`, `integrate sigint`)
+// stop the CLI once during that round, after the session is on record and part
+// of the work is on disk. The following `resume` must continue the same round.
 export function mockCodex(review:string) {
   const args = process.argv.slice(2)
   const prompt = readFileSync(0, 'utf8')
   const resume = args.indexOf('resume')
   const work = process.cwd()
+  const root = dirname(process.argv[1])
   assert.equal(args[args.indexOf('-C') + 1], work)
   const template = (phase:string) => readFileSync(join(repo, 'method/prompts', phase + '.md'), 'utf8')
   const thread = '11111111-1111-1111-1111-111111111111'
   const project = join(work, 'loopit')
   const component = join(project, 'src/Game.tsx')
-  let phase:string
-  if (resume < 0) {
-    phase = 'create'
-    assert.deepEqual(readdirSync(work), [])
-    assert.equal(prompt, template('create').replace('{{review_url}}', review))
-    writeFileSync('index.html', '<button>0</button><script>document.querySelector("button").onclick=e=>e.target.innerText++</script>')
+  const instructions = args.find(a => a.startsWith('developer_instructions='))!
+  const draft = join(root, 'draft')
+  const firstRound = !existsSync(project)
+  // The integration prompt mentions firstAction as well. Only a repair quotes the failed check.
+  const phase = firstRound ? 'create' : /未发现玩法调用 firstAction/.test(prompt) ? 'repair' : 'integrate'
+  const plan = join(root, 'interrupts')
+  const pending = existsSync(plan) ? readFileSync(plan, 'utf8').split('\n').filter(Boolean) : []
+  const stop = pending.find(line => line.startsWith(phase + ' '))?.split(' ')[1]
+  if (stop) writeFileSync(plan, pending.filter(line => !line.startsWith(phase + ' ')).map(s => s + '\n').join(''))
+  if (firstRound) {
+    // Round one never learns about the foundation, also when it is resumed.
+    assert.doesNotMatch(prompt + instructions, /loopit|1214|底座|INTEGRATION|接入/i)
+    if (resume < 0) {
+      assert.deepEqual(readdirSync(work), [])
+      assert.equal(prompt, template('create').replace('{{review_url}}', review))
+      writeFileSync(draft, work)
+    } else {
+      assert.equal(args[resume + 1], thread)
+      assert.equal(work, readFileSync(draft, 'utf8'))
+      assert.equal(readFileSync('index.html', 'utf8'), '<p>draft</p>')
+    }
+    writeFileSync('index.html', stop ? '<p>draft</p>' :
+      '<button>0</button><script>document.querySelector("button").onclick=e=>e.target.innerText++</script>')
   } else {
     assert.equal(args[resume + 1], thread)
-    if (prompt === template('integrate').trim()) {
-      phase = 'integrate'
-      writeProbe(project)
+    assert.ok(!prompt.includes(review))
+    if (phase === 'integrate') {
+      if (!existsSync(join(project, 'server/probe.test.ts'))) {
+        assert.equal(prompt, template('integrate').trim())
+        writeProbe(project)
+      }
       writeFileSync(component, readFileSync(component, 'utf8').replace('game.firstAction(', 'game.missingAction('))
     } else {
-      phase = 'repair'
-      assert.match(prompt, /firstAction/)
       writeFileSync(component, readFileSync(component, 'utf8').replace('game.missingAction(', 'game.firstAction('))
     }
   }
-  appendFileSync(join(dirname(process.argv[1]), 'turns.log'), phase + '\n')
+  appendFileSync(join(root, 'turns.log'), phase + (stop ? ' ' + stop : '') + '\n')
   console.log(JSON.stringify({type:'thread.started',thread_id:thread}))
+  if (stop) return interrupt(join(root, 'games'), thread, stop)
   console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Local fixture ' + phase}}))
   console.log(JSON.stringify({type:'turn.completed'}))
+}
+
+// Wait until the CLI has recorded the session, then crash it or press Ctrl+C.
+function interrupt(games:string, thread:string, how:string) {
+  const pause = (ms:number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+  const bound = () => existsSync(games) && readdirSync(games).some(id => {
+    try { return JSON.parse(readFileSync(join(games, id, 'game.json'), 'utf8')).threadId === thread }
+    catch { return false }
+  })
+  for (let i = 0; i < 400 && !bound(); i++) pause(25)
+  assert.ok(bound(), '会话未写入制作记录')
+  if (how === 'kill') {
+    process.kill(process.ppid, 'SIGKILL')
+    process.exit(0)
+  }
+  assert.equal(how, 'sigint')
+  process.kill(process.ppid, 'SIGINT')
+  setTimeout(() => process.exit(3), 30000)
 }
 
 export function writeProbe(cwd: string) {

@@ -1,7 +1,7 @@
 // Real build, phone browsers and local room. The two external CLIs are fixtures.
 import { strict as assert } from 'node:assert'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { checkSharedScene } from './presence.ts'
@@ -93,28 +93,56 @@ if(cmd==='link'){
 }else process.exit(9)
 `,{mode:0o700})
 }
-function cli(expectedExit:number,...args:string[]){
+function start(...args:string[]){
   const result=spawnSync(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),...args],{
     env,stdio:['ignore','pipe','inherit'],encoding:'utf8'
   })
   if(result.error)throw result.error
+  return result
+}
+function cli(expectedExit:number,...args:string[]){
+  const result=start(...args)
   assert.equal(result.status,expectedExit,args.join(' ')+'\n'+result.stdout)
   return JSON.parse(result.stdout)
 }
+const ledger=(id:string)=>JSON.parse(readFileSync(join(games,id,'game.json'),'utf8'))
 try{
   installMocks()
-  const game=cli(0,'make',review,'--local-only')
-  const home=join(games,game.gameId)
+  // The machine dies during round one, Ctrl+C stops round two. Each time the
+  // same game continues with `resume`, in the same session and workspace.
+  writeFileSync(join(root,'interrupts'),'create kill\nintegrate sigint\n')
+  const crashed=start('make',review,'--local-only')
+  assert.equal(crashed.signal,'SIGKILL')
+  const [gameId,...others]=readdirSync(games)
+  assert.deepEqual(others,[])
+  const home=join(games,gameId)
+  const session=ledger(gameId).threadId
+  assert.ok(session && existsSync(join(home,'.writer')))
+  assert.equal(cli(0,'status',gameId).status,'creating')
+  const stopped=cli(130,'resume',gameId,'--local-only')
+  assert.notEqual(stopped.status,'ready')
+  const original=digestSource(join(home,'prototype'))
+  assert.equal(ledger(gameId).prototype.digest,original)
+  assert.ok(!existsSync(join(home,'.writer')))
+  const game=cli(0,'resume',gameId,'--local-only')
+  assert.equal(game.gameId,gameId)
   assert.equal(game.status,'ready')
   assert.equal(game.repairs,1)
+  assert.equal(game.threadId,session)
   assert.equal(game.publication,'local-only')
   assert.equal(game.current.digest,digestSource(join(home,'current')))
+  assert.deepEqual(readdirSync(games),[gameId])
   const history=readFileSync(turns,'utf8')
-  assert.deepEqual(history.trim().split('\n'),['create','integrate','repair'])
+  assert.deepEqual(history.trim().split('\n'),['create kill','create','integrate sigint','integrate','repair'])
+  assert.equal(readFileSync(join(root,'interrupts'),'utf8'),'')
   assert.ok(!existsSync(calls))
-  console.log('同一会话完成原型、接入和一次返修，本地验收通过')
+  // A delivered game has nothing left to resume: no new turn, no release.
+  start('resume',gameId,'--local-only')
+  assert.equal(readFileSync(turns,'utf8'),history)
+  assert.ok(!existsSync(calls))
+  assert.equal(ledger(gameId).current.digest,game.current.digest)
+  console.log('首轮崩溃和接入轮中断后，按编号续作仍在同一会话完成原型、接入和一次返修，本地验收通过')
 
-  const original=digestSource(join(home,'prototype'))
   const project=join(home,'work','loopit')
   for(const cwd of [project,join(project,'server')]){
     execFileSync('pnpm',['install','--offline','--frozen-lockfile','--ignore-scripts'],{cwd,env:{...env,CI:'true'}})
