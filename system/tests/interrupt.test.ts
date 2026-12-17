@@ -14,6 +14,7 @@ import { copySource, digestSource, gamePath, repo, writeJSON } from '../workshop
 import { bind, create, fail, instructions, integrate, savePrototype } from '../workshop/game.ts'
 import { logState, readGame } from '../workshop/ledger.ts'
 import { openDraft } from '../workshop/workspace.ts'
+import { fakeReview } from './fake-review.ts'
 
 const A='aa000000-0000-4000-8000-00000000000a'
 const id='game_1217_0001'
@@ -74,9 +75,13 @@ if(step.interrupt){
 console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:step.message||'ok'}}))
 console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_tokens:1}}))
 `,{mode:0o700})
+  // A stand-in for the workshop browser answers the probe before round one.
+  const profile=join(home,'review-profile')
+  const review=fakeReview(profile,join(home,'probe.json'))
   const original=process.env.TMPDIR
   process.env.TMPDIR=temp
   t.after(()=>{
+    review.stop()
     if(original===undefined)delete process.env.TMPDIR
     else process.env.TMPDIR=original
     rmSync(home,{recursive:true,force:true})
@@ -85,7 +90,7 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
     const result=spawnSync(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),...args],{
       cwd:home,encoding:'utf8',timeout:30000,
       env:{HOME:home,PATH:bin,TMPDIR:temp,CODEX_HOME:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
-        CONTENT_RSI_V4_CHROME:'ws://127.0.0.1:9/devtools/browser/fixture'},
+        CONTENT_RSI_V4_REVIEW_PROFILE:profile},
     })
     assert.ifError(result.error)
     return result

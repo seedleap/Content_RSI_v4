@@ -172,7 +172,8 @@ test('every writing turn gets a review viewer bound to its own link, record and 
   assert.ok(env.includes('CONTENT_RSI_V4_REVIEW_RECORD=' + JSON.stringify(review.record)))
   const session = env.match(/CONTENT_RSI_V4_REVIEW_SESSION="([0-9a-f-]{36})"/)?.[1]
   assert.ok(session)
-  assert.match(env, /CONTENT_RSI_V4_REVIEW_SOCKET="[^"]+review-v4\/broker\.sock"/)
+  assert.match(env, /CONTENT_RSI_V4_REVIEW_SOCKET="\/tmp\/Content_RSI_v4-review-\d+-[0-9a-f]{12}\/broker\.sock"/)
+  assert.match(env, /CONTENT_RSI_V4_REVIEW_PROFILE="[^"]+review-browser"/, '所有回合共用工坊浏览器的资料目录')
   assert.ok(first.some(a => /\.args=\[.*review\/mcp\.ts"\]$/.test(a)))
   assert.ok(first.includes('mcp_servers.content_rsi_review.tool_timeout_sec=1440'))
   await stub.run([started, finished], undefined, 0, '', review)

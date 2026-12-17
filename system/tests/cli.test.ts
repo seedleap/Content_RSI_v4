@@ -2,12 +2,14 @@ import { strict as assert } from 'node:assert'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { repo, writeJSON } from '../workshop/files.ts'
 import { bind, create, reviewLink } from '../workshop/game.ts'
 import { logState } from '../workshop/ledger.ts'
 import { openDraft } from '../workshop/workspace.ts'
+import { reviewSocket } from '../review/client.ts'
+import { fakeReview } from './fake-review.ts'
 
 const id='game_1217_0001'
 const url='https://example.org/review'
@@ -19,9 +21,12 @@ function sandbox(t:TestContext) {
   const games=join(home,'games'), game=join(games,id), room=join(home,'check-room.mjs')
   mkdirSync(games)
   writeFileSync(room,"console.log('TWO-PLAYER CHECK PASSED')")
-  // A debugging address that is never dialled: the fake sessions only pass it on to the viewer.
+  // The workshop browser is a stand-in that answers make's probe. The fake sessions only pass the profile on.
+  const profile=join(home,'review-profile')
+  const review=fakeReview(profile,join(home,'probe.json'))
+  t.after(()=>review.stop())
   const env:Record<string,string>={HOME:home,PATH:home,TMPDIR:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
-    CONTENT_RSI_V4_CHROME:'ws://127.0.0.1:9/devtools/browser/fixture'}
+    CONTENT_RSI_V4_REVIEW_PROFILE:profile}
   // Only the fixture executable is on PATH. No external model or platform can run.
   function cli(exit:number, ...args:string[]) {
     const result=spawnSync(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),...args],{
@@ -31,7 +36,7 @@ function sandbox(t:TestContext) {
     assert.equal(result.status,exit,result.stderr+' '+result.stdout)
     return result
   }
-  return {home,games,game,cli,env}
+  return {home,games,game,cli,env,review}
 }
 
 test('the CLI exposes its operations and rejects unsupported options before creation',t=>{
@@ -77,17 +82,15 @@ require('node:fs').writeFileSync(__dirname+'/called','yes')
   assert.ok(!existsSync(join(home,'called')))
 })
 
-// Round one watches the review in the logged-in desktop Chrome. Without a debugging
-// connection to find, nothing is created and no model is called.
-test('make and a first-round resume stop before any model call when no desktop Chrome can be found', {skip:process.platform==='win32'},t=>{
-  const {home,games,game,cli,env}=sandbox(t)
+// The review is watched in the workshop's own browser. When a short look cannot play it,
+// nothing is created and no model is called, and an unfinished round one is not resumed.
+test('make and a first-round resume stop before any model call when the review cannot be watched', {skip:process.platform==='win32'},t=>{
+  const {home,games,game,cli,review}=sandbox(t)
   writeFileSync(join(home,'codex'),`#!${process.execPath}
 require('node:fs').writeFileSync(__dirname+'/called','yes')
 `,{mode:0o700})
-  delete env.CONTENT_RSI_V4_CHROME
-  assert.match(cli(1,'make',url,'--local-only').stderr,/未找到已开启远程调试的桌面 Chrome.*chrome:\/\/inspect\/#remote-debugging/)
-  env.CONTENT_RSI_V4_CHROME='ws://example.org/devtools/browser/remote'
-  assert.match(cli(1,'make',url,'--local-only').stderr,/只能指向本机/)
+  writeFileSync(join(home,'probe.json'),JSON.stringify({error:'测评页面没有出现可播放的视频：视频去哪了呢？'}))
+  assert.match(cli(1,'make',url,'--local-only').stderr,/测评无法观看：测评页面没有出现可播放的视频：视频去哪了呢？/)
   assert.deepEqual(readdirSync(games),[])
   // An unfinished round one needs the review again. Its record is left as it was.
   const g=create(games,url,actor,{id,localOnly:true})
@@ -100,14 +103,25 @@ require('node:fs').writeFileSync(__dirname+'/called','yes')
   logState(game,g,'interrupted')
   const before=readFileSync(join(game,'game.json'))
   const stopped=JSON.parse(cli(1,'resume',id).stdout)
-  assert.match(stopped.problem,/只能指向本机/)
+  assert.match(stopped.problem,/测评无法观看：测评页面没有出现可播放的视频/)
   assert.equal(stopped.resume,'npm run -s v4 -- resume '+id)
   assert.deepEqual(readFileSync(join(game,'game.json')),before)
   assert.ok(!existsSync(join(home,'called')))
+  assert.equal(review.probes(),2)
+})
+
+// Without the stand-in, make starts the real broker, which cannot find Chrome.
+test('make reports a missing Chrome before creating anything', {skip:process.platform==='win32'},t=>{
+  const {home,games,cli,env}=sandbox(t)
+  const profile=join(home,'other-profile')
+  t.after(()=>rmSync(dirname(reviewSocket(profile)),{recursive:true,force:true}))
+  Object.assign(env,{CONTENT_RSI_V4_REVIEW_PROFILE:profile,CONTENT_RSI_V4_REVIEW_CHROME:join(home,'no-chrome'),CONTENT_RSI_V4_REVIEW_LINGER_MS:'0'})
+  assert.match(cli(1,'make',url,'--local-only').stderr,/测评无法观看：未找到 Google Chrome.*CONTENT_RSI_V4_REVIEW_CHROME/)
+  assert.deepEqual(readdirSync(games),[])
 })
 
 test('reusing a review starts a fresh game and preserves the previous one', {skip:process.platform==='win32'},t=>{
-  const {home,games,cli}=sandbox(t)
+  const {home,games,cli,review}=sandbox(t)
   const calls=join(home,'calls')
   writeFileSync(join(home,'codex'),`#!${process.execPath}
 const fs = require('node:fs')
@@ -120,8 +134,13 @@ console.log(JSON.stringify({type:'turn.completed'}))
   assert.equal(reviewLink(bv+'?p=1&share=example'),reviewLink(bv))
   assert.notEqual(reviewLink(bv+'?p=2'),reviewLink(bv))
   assert.throws(()=>reviewLink(bv+'?token=private'),/凭据/)
+  // A guest look still works. make only says the workshop browser is not logged in to Bilibili.
+  writeFileSync(join(home,'probe.json'),JSON.stringify({title:'B 站测评',duration:754,frames:4,subtitles:['中文（自动生成）'],login:false}))
+  const look=cli(1,'make',bv+'?share=one&p=2','--local-only')
+  assert.match(look.stderr,/测评可观看：《B 站测评》，全长 12:34，抽查画面 4 张，字幕 中文（自动生成）/)
+  assert.match(look.stderr,/B 站未登录.*npm run -s v4 -- login/)
   const make=()=>JSON.parse(cli(1,'make',bv+'?share=one&p=2','--local-only').stdout)
-  const first=make()
+  const first=JSON.parse(look.stdout)
   const original=join(games,first.gameId,'game.json')
   const before=readFileSync(original)
   const second=make()
@@ -136,6 +155,7 @@ console.log(JSON.stringify({type:'turn.completed'}))
   assert.deepEqual(readFileSync(original),before)
   const prompts=readFileSync(calls,'utf8').trim().split('\n')
   assert.equal(prompts.length,2)
+  assert.equal(review.probes(),3,'每次 make 都先试看')
   assert.ok(prompts.every(prompt=>prompt.includes(bv+'?p=2')))
 })
 

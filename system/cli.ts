@@ -11,7 +11,8 @@ import { autoRelease } from './release/automatic.ts'
 import { latest, type Receipt } from './release/index.ts'
 import { coverFile, readPin, replaceCover } from './release/pin.ts'
 import { recommend } from './recommend/index.ts'
-import { chromeEndpoint } from './review/cdp.ts'
+import { probeReview } from './review/client.ts'
+import { login, loginPage } from './review/login.ts'
 
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
@@ -30,7 +31,8 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        只换本机封面，已发布的作品再运行 publish 同步两端。
   recommend (<编号> | --pid <PID>) [--status | --apply [--vv 500]]
        给已上线的正式版申请推荐。默认只做本机预检，--status 查询线上名单，
-       --apply 实际写入推荐名单（默认 500 VV）。`
+       --apply 实际写入推荐名单（默认 500 VV）。
+  login [网址]    打开工坊浏览器的窗口，人工登录 B 站等测评网站。之后制作在后台沿用这份登录`
 const log = (s:string) => console.error(safeLine(s))
 const message = (e:unknown) => e instanceof SyntaxError ? '本机记录解析失败，请核对档案' :
   safeLine(e instanceof Error ? e.message : String(e)).replace(/[\r\n]+/g,' ')
@@ -139,6 +141,17 @@ function finish(dir:string, g:Game) {
   return {...result,problem:result.problem || held}
 }
 
+const clock = (t:number) => Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0')
+// 测评在工坊自己的浏览器里观看。调用模型之前先试看：页面能连续播放，抽查的画面不是全黑。
+// 看不了就不新建作品、不续作，并给出原因。B 站未登录只提醒，游客也能观看。
+async function watchable(url:string) {
+  log('试看测评')
+  const seen = await probeReview(url).catch(e => { throw new Error('测评无法观看：'+(e instanceof Error ? e.message : String(e))) })
+  log('测评可观看：'+[seen.title && '《'+seen.title+'》','全长 '+clock(seen.duration),'抽查画面 '+seen.frames+' 张',
+    seen.subtitles?.length && '字幕 '+seen.subtitles.join('、')].filter(Boolean).join('，'))
+  if (seen.login===false) log('B 站未登录：只能以游客身份观看，画质受限且可能没有字幕。登录请运行 npm run -s v4 -- login')
+}
+
 async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
     'local-only':{type:'boolean'}, id:{type:'string'},
@@ -147,10 +160,10 @@ async function make(value:string, args:string[]) {
   const id = values.id
   if (id!==undefined && !newGameId.test(id))
     throw new Error('--id 格式为 game_MMDD_0001 至 game_MMDD_9999')
-  // 验收工具或观看测评的桌面 Chrome 缺失时，在调用模型之前停止，不新建作品。
-  reviewLink(value)
+  // 验收工具缺失或测评看不了时，在调用模型之前停止，不新建作品。
+  const url = reviewLink(value)
   installedRoomCheck()
-  await chromeEndpoint()
+  await watchable(url)
   const g = create(root,value,defaultActor,{id,localOnly:values['local-only']===true})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
@@ -172,8 +185,8 @@ async function resume(dir:string) {
     try {
       if (!g.current) {
         installedRoomCheck()
-        // 首轮必须看到测评。之后的回看可选，Chrome 不可用时不拦。
-        if (g.run.phase==='create' && !g.prototype && !finished(dir,g,'create')) await chromeEndpoint()
+        // 首轮必须看到测评。之后的回看可选，测评看不了时不拦。
+        if (g.run.phase==='create' && !g.prototype && !finished(dir,g,'create')) await watchable(g.url)
       }
       print(await finish(dir,g.current ? g : await resumeTurns(dir,g,signal,log)))
     } catch (e) {
@@ -235,9 +248,18 @@ async function recommendation(args:string[]) {
     'currentVv' in r && '名单当前 '+(r.currentVv ?? '无此项目')].filter(Boolean).join('  '))
 }
 
+// 只在用户要求时运行：窗口供人工登录，登录保存在工坊浏览器的资料目录。
+async function signIn(args:string[]) {
+  if (args.length>1 || args[0]?.startsWith('-')) throw new Error(help)
+  const r = await login(args[0] ?? loginPage,signal,log)
+  if (!process.stdout.isTTY) return console.log(JSON.stringify(r))
+  console.log(['工坊浏览器',r.bilibili ? 'B 站已登录' : 'B 站未登录',r.profile].join('  '))
+}
+
 async function main([command,value,...args]:string[]) {
   if (!command || ['help','--help','-h'].includes(command)) return console.log(help)
   if (command==='recommend') return recommendation(value ? [value,...args] : [])
+  if (command==='login') return signIn(value ? [value,...args] : [])
   if (!value || value.startsWith('-')) throw new Error(help)
   if (command==='make') return make(value,args)
   if (command==='cover') return cover(gamePath(root,value),args)

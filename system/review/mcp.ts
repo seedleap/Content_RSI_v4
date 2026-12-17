@@ -1,7 +1,7 @@
 // MCP server for one writing turn. It only shows the review link that make passed
-// in, in this session's own Chrome window, which opens on first use and closes when
-// idle or when the turn ends. Every call is written to the viewing record, so the
-// workshop can tell whether the session actually received frames of the video.
+// in, in this session's own window of the workshop browser, which opens on first use
+// and closes when idle or when the turn ends. Every call is written to the viewing
+// record, so the workshop can tell whether the session actually received frames of the video.
 import { createInterface } from 'node:readline'
 import { BrokerClient, ensureBroker, frameCount, frameInterval, watchFrames, watchRate } from './client.ts'
 import { noteViewing, type Viewing } from './record.ts'
@@ -11,6 +11,7 @@ const url = process.env.CONTENT_RSI_V4_REVIEW_URL ?? ''
 const session = process.env.CONTENT_RSI_V4_REVIEW_SESSION ?? ''
 const socket = process.env.CONTENT_RSI_V4_REVIEW_SOCKET ?? ''
 const record = process.env.CONTENT_RSI_V4_REVIEW_RECORD ?? ''
+const profile = process.env.CONTENT_RSI_V4_REVIEW_PROFILE ?? ''
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
 
 const number = (description:string, minimum:number, maximum:number) => ({type: 'number', description, minimum, maximum})
@@ -49,9 +50,9 @@ function about(info:Info, duration:number) {
 
 let client:BrokerClient|undefined
 async function broker() {
-  if (!url || !session || !socket) throw new Error('观看工具未配置本次测评')
+  if (!url || !session || !socket || !profile) throw new Error('观看工具未配置本次测评')
   if (client && !client.closed) return client
-  const next = await ensureBroker(socket)
+  const next = await ensureBroker(socket, profile)
   await next.request('hello', {session, url}, 10000)
   client = next
   return next
@@ -61,7 +62,8 @@ async function broker() {
 const note = (entry:Viewing) => { if (record) noteViewing(record, entry) }
 let introduced = false
 async function call(name:string, args:any) {
-  const wait = Number(process.env.CONTENT_RSI_V4_CHROME_WAIT_MS ?? 180000) + 120000
+  // Room for starting Chrome and loading the page, on top of the playback itself.
+  const wait = 120000
   const b = await broker()
   const info = !introduced
   if (name === 'review_watch') {

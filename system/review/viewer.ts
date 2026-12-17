@@ -14,13 +14,13 @@ export function checkReviewUrl(raw:string) {
   return url.href
 }
 
-export type Frame = {time:number, data:string, width:number, height:number}
+// spread is the frame's brightness variation, when the page could measure it. Near 0 means black or empty.
+export type Frame = {time:number, data:string, width:number, height:number, spread?:number}
 type Subtitle = {lan:string, name:string, url:string}
 const call = (name:string, args:unknown[]) =>
   `globalThis[Symbol.for(${JSON.stringify(pageKey)})].${name}(${args.map(a => JSON.stringify(a)).join(',')})`
 
-// One review window in the user's desktop Chrome. The window is created in the
-// background with no focus, small, in a screen corner, and only this object drives it.
+// One review window in the workshop's headless Chrome. Only this object drives it.
 export class ReviewWindow {
   private stops:(()=>void)[] = []
   private identity?:string
@@ -36,23 +36,17 @@ export class ReviewWindow {
   readonly url:string
   readonly targetId:string
   readonly session:string
-  readonly slot:number
-  private constructor(chrome:Chrome, url:string, targetId:string, session:string, slot:number, onGone:()=>void) {
-    this.chrome = chrome; this.url = url; this.targetId = targetId; this.session = session; this.slot = slot; this.onGone = onGone
+  private constructor(chrome:Chrome, url:string, targetId:string, session:string, onGone:()=>void) {
+    this.chrome = chrome; this.url = url; this.targetId = targetId; this.session = session; this.onGone = onGone
   }
 
-  // Chrome keeps a new window on screen, so the far corner lands at the screen's
-  // bottom right. Each slot then steps up and left, so no window fully covers another.
-  static async open(chrome:Chrome, url:string, slot:number, onGone:()=>void) {
-    const {targetId} = await chrome.send('Target.createTarget', {url: 'about:blank', newWindow: true, background: true,
-      left: 20000, top: 20000, width: 640, height: 480})
+  // Headless windows are never minimized, covered or on another desktop, so each plays on its own.
+  static async open(chrome:Chrome, url:string, onGone:()=>void) {
+    const {targetId} = await chrome.send('Target.createTarget', {url: 'about:blank', newWindow: true, width: 1280, height: 720})
     let view:ReviewWindow|undefined
     try {
-      const {windowId, bounds} = await chrome.send('Browser.getWindowForTarget', {targetId})
-      if (slot) await chrome.send('Browser.setWindowBounds', {windowId,
-        bounds: {left: Math.max(0, bounds.left - slot * 36), top: Math.max(0, bounds.top - slot * 30)}}).catch(() => {})
       const {sessionId} = await chrome.send('Target.attachToTarget', {targetId, flatten: true})
-      view = new ReviewWindow(chrome, url, targetId, sessionId, slot, onGone)
+      view = new ReviewWindow(chrome, url, targetId, sessionId, onGone)
       await view.prepare()
       return view
     } catch (e) {
@@ -76,6 +70,7 @@ export class ReviewWindow {
         if (this.bodies.delete(requestId)) void this.collect(requestId)
       }, session),
     )
+    if (chrome.userAgent) await chrome.send('Emulation.setUserAgentOverride', {userAgent: chrome.userAgent}, session)
     await chrome.send('Page.enable', {}, session)
     await chrome.send('Network.enable', {}, session)
     await chrome.send('Page.addScriptToEvaluateOnNewDocument', {source: guardSource}, session)
@@ -131,8 +126,7 @@ export class ReviewWindow {
     if (this.strayed !== strayed) throw new Error('测评页面曾跳转到其他内容，已返回原测评，请重新观看此段')
   }
 
-  // Wait for the review's own video. A hidden window (minimized or on another
-  // desktop) defers media loading, so report that instead of waiting forever.
+  // Wait for the review's own video to report its length.
   async ready(timeout = 60000) {
     const end = Date.now() + timeout
     let last:PageStatus|null = null
@@ -142,13 +136,15 @@ export class ReviewWindow {
       if (last && last.duration > 0 && last.ready >= 1) return last
       await sleep(500)
     }
-    if (last && !last.visible) throw new Error('测评窗口不可见（被最小化或在其他桌面），视频没有加载')
-    throw new Error('测评页面没有出现可播放的视频' + (last?.title ? '：' + last.title.slice(0, 60) : ''))
+    // The page's title often says why, such as a removed or region-locked video.
+    const title = last?.title ?? await this.chrome.send('Runtime.evaluate', {expression: 'document.title', returnByValue: true},
+      this.session, 5000).then(r => r.result?.value, () => undefined)
+    throw new Error('测评页面没有出现可播放的视频' + (typeof title === 'string' && title ? '：' + title.slice(0, 60) : ''))
   }
 
   async frame(width:number, quality = 0.72):Promise<Frame> {
-    const got = await this.page<{data?:string, width:number, height:number, time:number}>('grab', width, quality)
-    if (got?.data) return {time: got.time, data: got.data, width: got.width, height: got.height}
+    const got = await this.page<{data?:string, width:number, height:number, time:number, spread?:number}>('grab', width, quality)
+    if (got?.data) return {time: got.time, data: got.data, width: got.width, height: got.height, spread: got.spread}
     const r = await this.page<{x:number, y:number, width:number, height:number, time:number}|null>('rect')
     if (!r || r.width < 2 || r.height < 2) throw new Error('页面没有可截取的视频画面')
     const scale = Math.min(1, width / r.width)
@@ -227,13 +223,36 @@ export class ReviewWindow {
       if (!this.gone) status = await this.page<PageStatus>('stop').catch(() => status)
     }
     if (!frames.length && opts.frames) frames.push(await this.frame(opts.width))
-    if (status.time < to - 0.5 && !status.ended && status.time < status.duration - 0.1) notes.push('本段未播完，可能在缓冲或窗口被遮挡')
-    if (!status.visible || status.hidden) notes.push('窗口当前不可见，画面可能停止更新')
+    if (status.time < to - 0.5 && !status.ended && status.time < status.duration - 0.1) notes.push('本段未播完，可能在缓冲')
     if (stalled > 8) notes.push('播放曾停滞')
     if (status.external) notes.push('页面或系统共 ' + status.external + ' 次尝试改动播放，已按本会话的操作恢复')
     const ended = status.ended || (status.duration > 0 && status.time >= status.duration - 0.1)
     return {from, to: status.time, duration: status.duration, ended, frames,
       subtitles: await this.cues(from, status.time), notes}
+  }
+
+  // A short look before any model is called: the review must play on and show real pictures.
+  // Three seconds from a fifth of the way in, then stills at half and four fifths.
+  async probe(timeout:number) {
+    const {duration} = await this.ready(timeout)
+    const watched = await this.watch({start: duration * 0.2, seconds: 3, frames: 2, rate: 1, width: 320})
+    if (watched.to - watched.from < Math.min(1, (duration - watched.from) / 2))
+      throw new Error('测评视频无法连续播放' + (watched.notes.length ? '：' + watched.notes.join('；') : ''))
+    const {frames} = await this.stills({at: duration * 0.5, count: 2, interval: duration * 0.3, width: 320})
+    const all = [...watched.frames, ...frames]
+    if (all.every(f => f.spread !== undefined && f.spread < 2)) throw new Error('测评视频画面全黑或没有内容，可能无法解码')
+    const info:{title?:unknown, subtitles?:string[]}|undefined = await this.info().catch(() => undefined)
+    return {title: typeof info?.title === 'string' ? info.title : undefined, duration, frames: all.length,
+      subtitles: info?.subtitles, login: await this.login()}
+  }
+
+  // Bilibili only: whether the workshop browser is logged in, from the site's own account API.
+  async login() {
+    const r = await this.chrome.send('Runtime.evaluate', {expression: `/(^|\\.)bilibili\\.com$/.test(location.hostname)
+      ? fetch('https://api.bilibili.com/x/web-interface/nav', {credentials: 'include'}).then(r => r.json())
+        .then(j => j?.data?.isLogin === true, () => null) : null`, returnByValue: true, awaitPromise: true}, this.session, 15000).catch(() => null)
+    const value = r?.result?.value
+    return typeof value === 'boolean' ? value : undefined
   }
 
   async close() {

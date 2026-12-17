@@ -7,6 +7,7 @@ import { delimiter, dirname, join } from 'node:path'
 import { checkSharedScene } from './presence.ts'
 import { repo, digestSource } from '../workshop/files.ts'
 import { cleanEnv } from '../workshop/runtime.ts'
+import { fakeReview } from './fake-review.ts'
 
 const root=realpathSync(mkdtempSync(join(tmpdir(),'Content_RSI_v4-workflow-')))
 const games=join(root,'games'), review='https://example.org/review'
@@ -18,8 +19,8 @@ const env={
   CONTENT_RSI_V4_GAMES_DIR:games, CONTENT_RSI_V4_LOOPIT_BIN:join(root,'loopit'),
   CONTENT_RSI_V4_STAGING_HOME:testHome, CONTENT_RSI_V4_PROD_HOME:officialHome, CONTENT_RSI_V4_REVIEW_WAIT_MS:'0',
   CONTENT_RSI_V4_ROOM_CHECK:join(root,'check-room.cjs'),
-  // Never dialled: the mock sessions stand in for the viewer and only check its binding.
-  CONTENT_RSI_V4_CHROME:'ws://127.0.0.1:9/devtools/browser/fixture',
+  // The mock sessions stand in for the viewer and only check its binding. A stand-in broker answers make's probe.
+  CONTENT_RSI_V4_REVIEW_PROFILE:join(root,'review-profile'),
 }
 function installMocks(){
   for(const dir of [testHome,officialHome,env.HOME,env.TMPDIR])mkdirSync(dir)
@@ -122,8 +123,10 @@ function cli(expectedExit:number,...args:string[]){
   return JSON.parse(result.stdout)
 }
 const ledger=(id:string)=>JSON.parse(readFileSync(join(games,id,'game.json'),'utf8'))
+let viewer:{stop:()=>void}|undefined
 try{
   installMocks()
+  viewer=fakeReview(env.CONTENT_RSI_V4_REVIEW_PROFILE,join(root,'probe.json'))
   // The machine dies in round one, the connection drops in round two and Ctrl+C
   // stops the repair. Each time `resume` continues the same game in the same
   // session and workspace, until the single repair passes the real checks.
@@ -220,5 +223,6 @@ try{
   assert.equal(digestSource(join(home,'prototype')),original)
   console.log('实机截图、模拟绘制封面和模拟双号发布通过，封面只画一次，断网后查原任务再发正式号，重复执行未重发、未重做')
 }finally{
+  viewer?.stop()
   rmSync(root,{recursive:true,force:true})
 }

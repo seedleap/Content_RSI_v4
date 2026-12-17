@@ -1,0 +1,53 @@
+// Stands in for the workshop browser's broker, so make and resume can probe the review
+// without Chrome or a network. It runs in its own process, because the CLI tests call the
+// CLI synchronously, and answers each probe from a JSON file the test may rewrite.
+import { spawn } from 'node:child_process'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { reviewSocket } from '../review/client.ts'
+
+export const watchable = {title:'测试测评', duration:60, frames:4}
+
+const server = `
+const fs=require('node:fs'),net=require('node:net'),path=require('node:path')
+const [socket,answer]=process.argv.slice(1)
+fs.mkdirSync(path.dirname(socket),{recursive:true,mode:0o700})
+fs.rmSync(socket,{force:true})
+net.createServer(c=>{
+  let buffer=''
+  c.setEncoding('utf8')
+  c.on('error',()=>{})
+  c.on('data',chunk=>{
+    buffer+=chunk
+    for(let i;(i=buffer.indexOf('\\n'))>=0;){
+      const req=JSON.parse(buffer.slice(0,i))
+      buffer=buffer.slice(i+1)
+      let reply={id:req.id,ok:true,result:{ok:true}}
+      if(req.op==='probe'){
+        fs.appendFileSync(answer+'.log',req.op+'\\n')
+        const a=JSON.parse(fs.readFileSync(answer,'utf8'))
+        reply=a.error?{id:req.id,ok:false,error:a.error}:{id:req.id,ok:true,result:a}
+      }
+      c.write(JSON.stringify(reply)+'\\n')
+    }
+  })
+}).listen(socket)
+process.stdin.resume()
+process.stdin.on('end',()=>process.exit(0))
+`
+
+// answer is the file holding the next probe's result, or {error} for a review that cannot be watched.
+export function fakeReview(profile:string, answer:string) {
+  const socket = reviewSocket(profile)
+  writeFileSync(answer, JSON.stringify(watchable))
+  const child = spawn(process.execPath, ['-e', server, socket, answer], {stdio: ['pipe', 'ignore', 'inherit']})
+  const pause = (ms:number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+  for (let i = 0; i < 200 && !existsSync(socket); i++) pause(25)
+  if (!existsSync(socket)) throw new Error('fake review broker did not start')
+  return {
+    socket,
+    probes: () => existsSync(answer + '.log') ? readFileSync(answer + '.log', 'utf8').split('\n').filter(Boolean).length : 0,
+    stop() { child.kill(); rmSync(dirname(socket), {recursive: true, force: true}) },
+  }
+}
+

@@ -1,116 +1,150 @@
-import { readFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
+import { cleanEnv } from '../workshop/runtime.ts'
 
-// The desktop Chrome writes this file after remote debugging is enabled at
-// chrome://inspect/#remote-debugging. Only the port and socket path are read.
-function activePort() {
+// The workshop's own browser profile, apart from the user's everyday Chrome. Logins
+// made with `login` and the sites' own cookie refreshes are kept here by Chrome itself.
+export function reviewProfile() {
+  return resolve(process.env.CONTENT_RSI_V4_REVIEW_PROFILE?.trim() || join(import.meta.dirname, '../../.Content_RSI_v4/review-browser'))
+}
+
+// Google Chrome rather than Chromium, because review sites need its H.264 and AAC decoders.
+export function chromeBinary() {
+  const set = process.env.CONTENT_RSI_V4_REVIEW_CHROME?.trim()
   const home = homedir()
-  const base = process.platform === 'darwin' ? join(home, 'Library/Application Support/Google/Chrome')
-    : process.platform === 'win32' ? join(process.env.LOCALAPPDATA || join(home, 'AppData/Local'), 'Google/Chrome/User Data')
-    : join(process.env.XDG_CONFIG_HOME || join(home, '.config'), 'google-chrome')
-  try {
-    const [port, path] = readFileSync(join(base, 'DevToolsActivePort'), 'utf8').split(/\r?\n/).map(s => s.trim())
-    if (/^\d{1,5}$/.test(port) && +port > 0 && +port < 65536 && /^\/devtools\/browser\/[\w-]+$/.test(path))
-      return 'ws://127.0.0.1:' + port + path
-  } catch { /* fall through to the explicit message below */ }
-  return undefined
-}
-
-export const setupHint = '请在本机 Chrome 打开 chrome://inspect/#remote-debugging 启用远程调试，Chrome 询问时点“允许”'
-
-function localEndpoint(value:string) {
-  const url = URL.parse(value)
-  if (!url || url.username || url.password || !['ws:', 'http:'].includes(url.protocol) ||
-    !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))
-    throw new Error('CONTENT_RSI_V4_CHROME 只能指向本机的 ws:// 或 http:// 调试地址')
-  return url
-}
-
-// CONTENT_RSI_V4_CHROME accepts a browser WebSocket URL or a local http://host:port endpoint.
-export async function chromeEndpoint(signal?:AbortSignal) {
-  const value = process.env.CONTENT_RSI_V4_CHROME?.trim()
-  if (!value) {
-    const found = activePort()
-    if (!found) throw new Error('未找到已开启远程调试的桌面 Chrome。' + setupHint)
-    return found
-  }
-  const url = localEndpoint(value)
-  if (url.protocol === 'ws:') return url.href
-  let ws = ''
-  try {
-    const response = await fetch(new URL('/json/version', url), {
-      redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(5000), ...(signal ? [signal] : [])]),
-    })
-    ws = String((await response.json() as {webSocketDebuggerUrl?:string}).webSocketDebuggerUrl ?? '')
-  } catch (e) {
-    throw new Error('无法从 ' + url.origin + ' 读取 Chrome 调试连接。' + setupHint, {cause: e})
-  }
-  if (!ws.startsWith('ws://')) throw new Error('调试地址没有返回浏览器连接')
-  return localEndpoint(ws).href
+  const list = set ? [set] : process.platform === 'darwin'
+    ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', join(home, 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome')]
+    : process.platform === 'win32'
+      ? [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA].flatMap(d => d ? [join(d, 'Google/Chrome/Application/chrome.exe')] : [])
+      : ['/usr/bin/google-chrome-stable', '/usr/bin/google-chrome', '/opt/google/chrome/chrome']
+  const found = list.find(file => isAbsolute(file) && existsSync(file))
+  if (!found) throw new Error('未找到 Google Chrome' + (set ? '：' + set : '') + '。请安装桌面版 Chrome，或用 CONTENT_RSI_V4_REVIEW_CHROME 指定可执行文件的绝对路径')
+  return found
 }
 
 type Handler = (params:any, sessionId?:string) => void
 type Pending = {ok:(v:any)=>void, fail:(e:Error)=>void, timer:NodeJS.Timeout}
 
-// A small flat-session CDP client. It only ever attaches to targets this
-// process created, so the user's own tabs are never inspected or driven.
+// A small flat-session CDP client. In use it drives only the workshop's own Chrome,
+// started by launch() and spoken to over a private pipe, so no other process can join.
 export class Chrome {
   private next = 1
   private pending = new Map<number, Pending>()
   private handlers = new Map<string, Set<Handler>>()
-  private ws:WebSocket
+  private live = true
+  private write:(text:string)=>void
+  private end:()=>Promise<void>
+  private lost:()=>void = () => {}
   closed:Promise<void>
-  private constructor(ws:WebSocket) {
-    this.ws = ws
-    this.closed = new Promise(resolve => ws.addEventListener('close', () => {
-      for (const [, p] of this.pending) { clearTimeout(p.timer); p.fail(new Error('与 Chrome 的连接已断开')) }
+  // Set when the browser runs headless: windows then present an ordinary Chrome user agent.
+  userAgent?:string
+  private constructor(write:(text:string)=>void, end:()=>Promise<void>) {
+    this.write = write
+    this.end = end
+    this.closed = new Promise<void>(resolve => { this.lost = () => {
+      if (!this.live) return
+      this.live = false
+      for (const [, p] of this.pending) { clearTimeout(p.timer); p.fail(new Error('工坊浏览器已关闭')) }
       this.pending.clear()
       resolve()
-    }, {once: true}))
-    ws.addEventListener('message', ({data}) => {
-      let msg
-      try { msg = JSON.parse(String(data)) } catch { return }
-      if (msg.id) {
-        const p = this.pending.get(msg.id)
-        if (!p) return
-        this.pending.delete(msg.id)
-        clearTimeout(p.timer)
-        if (msg.error) p.fail(new Error('Chrome: ' + String(msg.error.message ?? 'error').slice(0, 200)))
-        else p.ok(msg.result)
-      } else if (msg.method) {
-        for (const key of [msg.method, msg.method + '@' + (msg.sessionId ?? '')])
-          for (const fn of this.handlers.get(key) ?? []) {
-            try { fn(msg.params, msg.sessionId) } catch { /* a listener never breaks the connection */ }
-          }
+    } })
+  }
+  private receive(text:string) {
+    let msg
+    try { msg = JSON.parse(text) } catch { return }
+    if (msg.id) {
+      const p = this.pending.get(msg.id)
+      if (!p) return
+      this.pending.delete(msg.id)
+      clearTimeout(p.timer)
+      if (msg.error) p.fail(new Error('Chrome: ' + String(msg.error.message ?? 'error').slice(0, 200)))
+      else p.ok(msg.result)
+    } else if (msg.method) {
+      for (const key of [msg.method, msg.method + '@' + (msg.sessionId ?? '')])
+        for (const fn of this.handlers.get(key) ?? []) {
+          try { fn(msg.params, msg.sessionId) } catch { /* a listener never breaks the connection */ }
+        }
+    }
+  }
+
+  // Start Chrome on the workshop profile. Only one Chrome can hold a profile, and a second
+  // one started with a debugging pipe exits with code 21 instead of handing over to the first.
+  static async launch(profile:string, opts:{headless:boolean, url?:string, timeout?:number}) {
+    const binary = chromeBinary()
+    mkdirSync(profile, {recursive: true, mode: 0o700})
+    const args = ['--remote-debugging-pipe', '--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check',
+      // Cookies are sealed with a profile key of their own: the system keychain is never asked.
+      '--use-mock-keychain', '--password-store=basic',
+      // Pages see an ordinary browser, as they did in the user's own Chrome before.
+      '--disable-blink-features=AutomationControlled',
+      // Headless needs no screen, focus or desktop. Sound is cut at the browser, so players keep their own setting.
+      ...(opts.headless ? ['--headless=new', '--mute-audio'] : []),
+      opts.url ?? 'about:blank']
+    const child = spawn(binary, args, {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], env: cleanEnv(), windowsHide: true})
+    const exited = new Promise<number|null>(ok => {
+      child.once('exit', code => ok(code))
+      child.once('error', () => ok(null))
+    })
+    const pipe = child.stdio[3] as NodeJS.WritableStream, out = child.stdio[4] as NodeJS.ReadableStream
+    const chrome = new Chrome(text => pipe.write(text + '\0'), async () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        await chrome.send('Browser.close', {}, undefined, 5000).catch(() => {})
+        const timer = setTimeout(() => child.kill('SIGKILL'), 5000)
+        await exited
+        clearTimeout(timer)
       }
     })
-  }
-  // Chrome asks the user before accepting a new remote debugging client, so
-  // the handshake or the first command can wait for that answer.
-  static async connect(url:string, wait:number) {
-    const ws = new WebSocket(url)
-    await new Promise<void>((ok, fail) => {
-      const timer = setTimeout(() => { ws.close(); fail(new Error('等待 Chrome 允许调试连接超时。' + setupHint)) }, wait)
-      ws.addEventListener('open', () => { clearTimeout(timer); ok() }, {once: true})
-      ws.addEventListener('error', () => { clearTimeout(timer); fail(new Error('无法连接桌面 Chrome。' + setupHint)) }, {once: true})
+    pipe.on('error', () => {})
+    let buffer = ''
+    out.setEncoding('utf8')
+    out.on('data', (chunk:string) => {
+      buffer += chunk
+      for (let i; (i = buffer.indexOf('\0')) >= 0;) {
+        const text = buffer.slice(0, i)
+        buffer = buffer.slice(i + 1)
+        chrome.receive(text)
+      }
     })
-    const chrome = new Chrome(ws)
-    try {
-      await chrome.send('Browser.getVersion', {}, undefined, wait)
-    } catch (e) {
-      chrome.close()
-      throw new Error('Chrome 未允许调试连接。' + setupHint, {cause: e})
+    out.on('error', () => {})
+    void exited.then(() => chrome.lost())
+    const started = await Promise.race([
+      chrome.send<{userAgent:string}>('Browser.getVersion', {}, undefined, opts.timeout ?? 30000).catch((e:Error) => e),
+      exited.then(code => code),
+    ])
+    if (started instanceof Error || typeof started !== 'object' || !started) {
+      child.kill('SIGKILL')
+      const code = started instanceof Error ? await exited : started
+      throw new Error(code === 21 ? '工坊浏览器的资料目录正被另一个 Chrome 使用（可能是登录窗口），请关闭后重试'
+        : '无法启动工坊浏览器' + (code === null ? '' : '（Chrome 退出码 ' + code + '）') + '：' + binary)
     }
+    if (opts.headless && /HeadlessChrome\//.test(started.userAgent)) chrome.userAgent = started.userAgent.replace('HeadlessChrome/', 'Chrome/')
     return chrome
   }
+
+  // Tests attach an observer to the Chrome a launch started with an extra debugging port.
+  static async connect(url:string, timeout = 10000) {
+    const ws = new WebSocket(url)
+    await new Promise<void>((ok, fail) => {
+      const timer = setTimeout(() => { ws.close(); fail(new Error('连接 Chrome 超时')) }, timeout)
+      ws.addEventListener('open', () => { clearTimeout(timer); ok() }, {once: true})
+      ws.addEventListener('error', () => { clearTimeout(timer); fail(new Error('无法连接 Chrome')) }, {once: true})
+    })
+    const chrome = new Chrome(text => ws.send(text), async () => { try { ws.close() } catch { /* already closed */ } })
+    ws.addEventListener('message', ({data}) => chrome.receive(String(data)))
+    ws.addEventListener('close', () => chrome.lost(), {once: true})
+    return chrome
+  }
+
   send<T = any>(method:string, params:object = {}, sessionId?:string, timeout = 30000):Promise<T> {
-    if (this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('与 Chrome 的连接已断开'))
+    if (!this.live) return Promise.reject(new Error('工坊浏览器已关闭'))
     const id = this.next++
     return new Promise<T>((ok, fail) => {
       const timer = setTimeout(() => { this.pending.delete(id); fail(new Error('Chrome 响应超时 ' + method)) }, timeout)
       this.pending.set(id, {ok, fail, timer})
-      this.ws.send(JSON.stringify(sessionId ? {id, method, params, sessionId} : {id, method, params}))
+      try { this.write(JSON.stringify(sessionId ? {id, method, params, sessionId} : {id, method, params})) }
+      catch (e) { clearTimeout(timer); this.pending.delete(id); fail(e as Error) }
     })
   }
   on(method:string, fn:Handler, sessionId?:string) {
@@ -120,6 +154,7 @@ export class Chrome {
     this.handlers.set(key, set)
     return () => { set.delete(fn); if (!set.size) this.handlers.delete(key) }
   }
-  get open() { return this.ws.readyState === WebSocket.OPEN }
-  close() { try { this.ws.close() } catch { /* already closed */ } }
+  get open() { return this.live }
+  // A launched Chrome shuts down cleanly, so its cookies and site storage are saved.
+  async close() { await this.end() }
 }
