@@ -50,14 +50,26 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,titl
   }finally{rmSync(temp,{recursive:true,force:true})}
 }
 
+// The only source of session prompts, sent verbatim. Round one sees the creative
+// prompt and the review. Integration opens to the original session only over the
+// sealed, intact prototype. A forged ledger or a reopened round one is refused.
 export function instructions(dir:string,g:Game){
   const method=readMethod(dir,g.run.methodId)
+  const {actor}=method
   const phase=g.run.phase
   if(phase==='done')throw new Error('当前制作已交付')
-  if(phase==='create' && method.create.split('{{review_url}}').length!==2)
-    throw new Error('首轮提示词必须且只能包含一个测评链接占位符')
-  const prompt=phase==='create'?method.create.replace('{{review_url}}',()=>g.url):method.integrate
-  return {phase,work:workPath(dir,g),prompt,actor:method.actor}
+  if(phase==='create'){
+    if(g.prototype || g.current)throw new Error('原型已封存，首轮不能重开')
+    if(method.create.split('{{review_url}}').length!==2)
+      throw new Error('首轮提示词必须且只能包含一个测评链接占位符')
+    return {phase,work:workPath(dir,g),prompt:method.create.replace('{{review_url}}',()=>g.url),actor}
+  }
+  if(!g.prototype)throw new Error('原型尚未封存，不开放底座和接入要求')
+  if(!g.threadId)throw new Error('缺少原会话，停止接入')
+  assertDigest(join(dir,'prototype'),g.prototype.digest)
+  const work=workPath(dir,g)
+  if(!lstatSync(work,{throwIfNoEntry:false})?.isDirectory())throw new Error('接入副本缺失，停止接入')
+  return {phase,work,prompt:method.integrate,actor}
 }
 export function fail(dir:string,g:Game,e:unknown,blocked=false){
   g.status=blocked?'blocked':'failed'

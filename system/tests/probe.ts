@@ -20,14 +20,19 @@ export function mockCodex(review:string) {
   const thread = '11111111-1111-1111-1111-111111111111'
   const project = join(work, 'loopit')
   const component = join(project, 'src/Game.tsx')
+  const note = args.find(arg => arg.startsWith('developer_instructions='))
+  assert.ok(note, '缺少调度说明')
   let phase:string
   if (resume < 0) {
     phase = 'create'
     assert.deepEqual(readdirSync(work), [])
     assert.equal(prompt, template('create').replace('{{review_url}}', review))
+    assert.doesNotMatch(note, /1214|loopit|底座|接入|INTEGRATION/i)
     writeFileSync('index.html', '<button>0</button><script>document.querySelector("button").onclick=e=>e.target.innerText++</script>')
   } else {
     assert.equal(args[resume + 1], thread)
+    assert.match(note, /封存/)
+    assert.ok(existsSync('index.html') && existsSync(join(project, 'INTEGRATION.md')))
     if (prompt === template('integrate').trim()) {
       phase = 'integrate'
       writeProbe(project)

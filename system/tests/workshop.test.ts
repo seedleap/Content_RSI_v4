@@ -18,6 +18,12 @@ const html='<button>Tap</button><script>document.querySelector("button").onclick
 const signal=new AbortController().signal
 const noop=()=>{}
 async function accept(){}
+// Words that belong to the integration round. Round one must not see any of them.
+const closed=/1214|loopit|底座|接入|INTEGRATION/i
+function note(req:Request){
+  const arg=codexArgs(req.cwd,req.actor,req.thread,req.phase).find(s=>s.startsWith('developer_instructions='))!
+  return JSON.parse(arg.slice(arg.indexOf('=')+1)) as string
+}
 function setup(t:TestContext){
   const root=mkdtempSync(join(tmpdir(),'Content_RSI_v4-unit-'))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
@@ -81,7 +87,7 @@ test('public references only, stable link and method across fresh productions',t
   for(const title of ['   ','  --new','甲\n乙'])assert.throws(()=>create(root,link,actor,{title}),/标题无效/)
   assert.equal(create(root,link,actor,{title:'  云上小岛 '}).title,'云上小岛')
 })
-test('first turn is isolated and integration is tied to the exact session',async t=>{
+test('round one sees only the creative prompt and review, the sealed prototype then opens integration to the same session',async t=>{
   const {dir,g,events,root}=setup(t)
   g.title='尚未公开的标题'
   const template=readFileSync(join(repo,'method/prompts/create.md'),'utf8')
@@ -92,6 +98,7 @@ test('first turn is isolated and integration is tied to the exact session',async
     calls.push(req)
     req.onThread(a)
     if(!req.thread){
+      assert.equal(req.phase,'create')
       assert.deepEqual(readdirSync(req.cwd),[])
       assert.deepEqual(readdirSync(dirname(req.cwd)),['work'])
       assert.ok(!req.cwd.startsWith(repo+sep)&&!req.cwd.startsWith(root+sep))
@@ -101,13 +108,30 @@ test('first turn is isolated and integration is tied to the exact session',async
       assert.deepEqual(req.actor,actor)
       assert.ok(!req.cwd.includes(g.gameId))
       assert.ok(!req.cwd.includes(g.run.runId))
-      assert.doesNotMatch(req.prompt,/1214|loopit|底座/i)
+      assert.doesNotMatch(req.prompt,closed)
+      assert.doesNotMatch(note(req),closed)
+      assert.ok(!existsSync(join(dir,'prototype'))&&!existsSync(join(dir,'work')))
       writeFileSync(join(req.cwd,'index.html'),html)
     }else{
+      assert.equal(req.phase,'integrate')
       assert.equal(req.thread,a)
       assert.equal(req.prompt,integration)
       assert.match(req.prompt,/1214/)
+      assert.match(note(req),/封存/)
       assert.ok(existsSync(join(req.cwd,'loopit','INTEGRATION.md')))
+      // Opened only now: the draft is gone, the seal is on record and the work
+      // copy is exactly that prototype plus the untouched foundation.
+      assert.ok(!existsSync(calls[0].cwd))
+      const sealed=readGame(dir)
+      assert.equal(sealed.status,'integrating')
+      assert.equal(sealed.prototype?.digest,digestSource(join(dir,'prototype')))
+      assert.equal(digestSource(join(req.cwd,'loopit')),readMethod(dir,g.run.methodId).foundationHash)
+      const copy=mkdtempSync(join(tmpdir(),'Content_RSI_v4-sealed-'))
+      try{
+        copySource(req.cwd,copy)
+        rmSync(join(copy,'loopit'),{recursive:true})
+        assert.equal(digestSource(copy),sealed.prototype?.digest)
+      }finally{rmSync(copy,{recursive:true,force:true})}
     }
     return {id:a,tokens:{input_tokens:42,output_tokens:1},result:'ok'}
   },accept,accept)
@@ -122,6 +146,45 @@ test('first turn is isolated and integration is tied to the exact session',async
   assert.equal(events().at(-1).current.digest,digestSource(join(dir,'current')))
   assert.ok(!existsSync(join(dir,'prototype','loopit')))
   assert.deepEqual(codexArgs(dir,actor,a).slice(-3),['resume',a,'-'])
+})
+test('the foundation and integration prompt stay closed until the prototype is sealed',async t=>{
+  const {dir,g,author,work}=setup(t)
+  const calls:Request[]=[]
+  await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
+    calls.push(req)
+    return author(req)
+  },accept,async()=>{throw Error('probe failed')}),/probe failed/)
+  assert.deepEqual(calls.map(c=>[c.phase,c.thread]),[['create',undefined]])
+  assert.ok(!existsSync(work)&&!existsSync(join(dir,'prototype')))
+  const blocked=readGame(dir)
+  assert.equal(blocked.status,'blocked')
+  assert.throws(()=>instructions(dir,{...blocked,run:{...blocked.run,phase:'integrate'}}),/尚未封存/)
+})
+test('integration opens only to the original session over an intact seal',async t=>{
+  const {dir,g,first}=setup(t)
+  await first()
+  assert.throws(()=>instructions(dir,g),/首轮不能重开/)
+  integrate(dir,g)
+  const opened=instructions(dir,g)
+  assert.equal(opened.prompt,readFileSync(join(repo,'method/prompts/integrate.md'),'utf8').trim())
+  assert.equal(opened.work,join(dir,'work'))
+  assert.throws(()=>instructions(dir,{...g,threadId:undefined}),/原会话/)
+  writeFileSync(join(dir,'prototype','index.html'),'tampered')
+  assert.throws(()=>instructions(dir,g),/存档/)
+})
+test('a repair never starts over a changed prototype',async t=>{
+  const {dir,g,author}=setup(t)
+  const calls:Request[]=[]
+  await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
+    calls.push(req)
+    return author(req)
+  },async()=>{
+    writeFileSync(join(dir,'prototype','index.html'),'tampered')
+    throw Error('bad build')
+  },accept),/存档/)
+  assert.deepEqual(calls.map(c=>c.phase),['create','integrate'])
+  assert.equal(readGame(dir).status,'blocked')
+  assert.equal(readGame(dir).run.repairs,1)
 })
 test('draft stays isolated after failed probe, cannot be rebound or replaced with local files',async t=>{
   const {dir,g,work,open}=setup(t)
