@@ -1,0 +1,7 @@
+interface:
+  display_name: "Loopit 作品优化与实验"
+  icon_small: "./assets/icon.png"
+  icon_large: "./assets/icon.png"
+  brand_color: "#00AE9D"
+  short_description: "从真实行为、试玩和调研定位问题，设计多组实验、修复数据缺口并复盘"
+  default_prompt: "请用 $loopit-content-iteration 制定简短研究计划，核对玩家行为与预期差异，比较改进方案并给出节省流量的验证方式。"

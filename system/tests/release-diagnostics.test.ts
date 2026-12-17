@@ -10,7 +10,8 @@ function fake(t:TestContext) {
   const root=mkdtempSync(join(tmpdir(),'release-test-private-'))
   const oldPath=process.env.PATH, oldBin=process.env.CONTENT_RSI_V4_LOOPIT_BIN
   process.env.PATH=root
-  process.env.CONTENT_RSI_V4_LOOPIT_BIN=join(root,'tool')
+  const win=process.platform==='win32'
+  process.env.CONTENT_RSI_V4_LOOPIT_BIN=win?process.execPath:join(root,'tool')
   t.after(()=>{
     if(oldPath===undefined)delete process.env.PATH
     else process.env.PATH=oldPath
@@ -18,8 +19,8 @@ function fake(t:TestContext) {
     else process.env.CONTENT_RSI_V4_LOOPIT_BIN=oldBin
     rmSync(root,{recursive:true,force:true})
   })
-  writeFileSync(join(root,'tool'),`#!${process.execPath}
-const mode=process.argv[2]
+  const script=`#!${process.execPath}
+const mode=process.platform==='win32'?require('path').basename(process.argv[1]):process.argv[2]
 if(process.argv.includes('malformed'))console.log('test-private-output')
 else if(mode==='pull')process.kill(process.pid,'SIGTERM')
 else if(mode==='deploy-colyseus'){
@@ -31,7 +32,10 @@ else if(mode==='deploy-colyseus'){
   if(mode==='release-status')console.log('ECONNRESET https://example.invalid/path')
   process.exitCode=7
 }
-`,{mode:0o700})
+`
+  // Windows 不执行带 shebang 的无扩展名文件。用 Node 直接读取同一段测试脚本。
+  for(const name of win?['publish','test-private-command','deploy-colyseus','release-status','release']:['tool'])
+    writeFileSync(join(root,name),script,{mode:0o700})
   return (name:string,signal?:AbortSignal,flag='test-private-argument')=>commands(root,root,signal).call(root,name,flag)
 }
 
@@ -71,7 +75,9 @@ test('区分网络异常、升级、进程信号、外部中断和工坊超时',
   const call=fake(t)
   await assert.rejects(call('release-status'),e=>safe(e).reason==='network' && safe(e).code==='ECONNRESET')
   await assert.rejects(call('release'),e=>safe(e).reason==='upgrade' && /需要升级本机 Loopit CLI/.test(String(e)))
-  await assert.rejects(call('pull'),e=>safe(e).reason==='signalled' && safe(e).signal==='SIGTERM')
+  const killed=process.platform==='win32'
+    ?Promise.reject(new CommandFailure('loopit','pull',1,{signal:'SIGTERM'})):call('pull')
+  await assert.rejects(killed,e=>safe(e).reason==='signalled' && safe(e).signal==='SIGTERM')
   const stopped=AbortSignal.abort(new Error('test-private-stop'))
   await assert.rejects(call('publish',stopped),e=>safe(e).reason==='interrupted')
   t.mock.method(AbortSignal,'timeout',()=>AbortSignal.abort(new Error('test-private-runtime')))

@@ -8,7 +8,7 @@ type Raw = Record<string, Scalar>
 type Build = ImportMeta & { env?: { PROD?: boolean; VITE_RSI_CREATIVE_REV?: string; VITE_RSI_PUBLICATION_REV?: string } }
 const tag = (import.meta as Build).env?.VITE_RSI_CREATIVE_REV
 const revision = (import.meta as Build).env?.PROD && tag && /^v3_[a-f0-9]{64}$/.test(tag) ? tag : undefined
-// Only fixed-size core events have room for the publication suffix. Custom events keep their original budget.
+// 核心事件记录发布标记，普通事件沿用源码摘要。
 const publication = (import.meta as Build).env?.VITE_RSI_PUBLICATION_REV
 const coreTag = revision && publication?.startsWith(revision + '_') && /^v3_[a-f0-9]{64}_[a-f0-9]{32}$/.test(publication)
   ? publication : undefined
@@ -16,8 +16,6 @@ const coreEvents = new Set(['enter_game', 'room_joined', 'first_core_action', 'r
 export function eventRaw<T extends Raw>(raw: T) {
   return revision ? { ...raw, creative_rev: revision } : raw
 }
-// 不发送占位值。预览和发布为同一个自动字段预留相同的 UTF-8 预算。
-const budgetTag = revision || 'v3_' + '0'.repeat(64)
 type Event = { eventType: string; elementId: string; elementType: 'game'; raw: Raw }
 type Connection = 'idle' | 'connecting' | 'connected' | 'awaiting_seat' | 'reconnecting' |
   'disconnected' | 'failed' | 'offline' | 'left'
@@ -35,10 +33,44 @@ const resultKinds = new Set(['action_result', 'cycle_complete', 'progress_apply_
 const sensitive = /password|passwd|secret|token|apikey|auth|credential|cookie|privatekey|signature|sessionid|userid|account|nickname|username|playerid|realname|email|phone|address|deviceid|fingerprint|location|chat|message|save|rawinput|clipboard|^(__proto__|proto|prototype|constructor|uid|rid|ip|name|user|text|input|url|payload|body|key|arm|experimentid)$/i
 const secretValue = /^(?:sk[-_]|gh[pousr]_|github_pat_|bearer|eyJ|\d{10,}$|[a-f\d]{32,}$|[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$|(?:\d{1,3}\.){3}\d{1,3}$)/i
 function label(v: unknown): v is string {
-  return typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(v) && !secretValue.test(v)
+  return typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/.test(v) && !secretValue.test(v)
 }
 
 // 原生桥有自己的封装字段。只在这个事件中解释它们，普通 track 的私有字段禁令不变。
+// 按实验标识存配置。历史两组沿用同一摘要、同一半区。只接受已登记的组。
+type Split = {arms:readonly string[], weights:readonly number[]}
+const defaultSplit:Split={arms:['A','B'],weights:[1,1]}
+const plans=new Map<string,Split>()
+const split=(id:string)=>plans.get(id)??defaultSplit
+export function registerSplit(id:string,arms:readonly string[],weights:readonly number[]){
+  const plan={arms:[...arms],weights:[...weights]}
+  if(!id || arms.length<2 || arms.length!==weights.length || new Set(arms).size!==arms.length ||
+      arms.some(a=>!label(a) || a==='U') || weights.some(w=>!Number.isFinite(w)||w<=0) ||
+      !Number.isFinite(weights.reduce((a,b)=>a+b,0)))throw Error('实验分组无效')
+  if(plans.has(id) && JSON.stringify(split(id))!==JSON.stringify(plan))throw Error('同一实验存在不同分配规则')
+  plans.set(id,plan)
+}
+export function hasArm(id:string,arm:unknown):arm is string{
+  return typeof arm==='string' && split(id).arms.includes(arm)
+}
+export function pickTrialArm(id:string,digest:string){
+  const {arms,weights}=split(id)
+  const roll=parseInt(digest.slice(0,12),16)/2**48 * weights.reduce((a,b)=>a+b,0)
+  let edge=0
+  for(let i=0;i<arms.length;i++)if(roll<(edge+=weights[i]))return arms[i]
+  return arms[arms.length-1]
+}
+export function armBp(id:string,arm:unknown){
+  const {arms,weights}=split(id)
+  const i=arms.findIndex(a=>a===arm)
+  if(i<0)return 0
+  const sum=weights.reduce((a,b)=>a+b,0),before=weights.slice(0,i).reduce((a,b)=>a+b,0)
+  return Math.round(10000*(before+weights[i])/sum)-Math.round(10000*before/sum)
+}
+export function trialEffect(id:string,arm:string){
+  const control=split(id).arms[0]===arm
+  return {control_unchanged:control,treatment_applied:!control}
+}
 const {event:trial, elements, wire:names} = trialSchema.native
 const cancellation = trialSchema.cancellation
 type CancelReason = 'account_switched' | 'v3_identity_lost' | 'v3_room_changed'
@@ -89,9 +121,10 @@ function diagnostic(raw: Raw, phase?: string) {
 }
 function trialFields(raw: Raw, id: string, declaration = false) {
   const cancel = id===cancellation.element
+  const exp=String(raw[names.experiment_id])
   const phase = phaseOf(id)
   if ((!phase && !cancel) || !('stage' in raw)) return 'trial_fields'
-  if (!declaration && (raw.stage !== id || raw.field_schema_version !== trialSchema.version || (!cancel && raw[names.allocation_bp] !== 5000)))
+  if (!declaration && (raw.stage !== id || raw.field_schema_version !== trialSchema.version || (!cancel && raw[names.allocation_bp] !== armBp(exp,raw.assigned_arm))))
     return 'trial_envelope'
   if (cancel) {
     if (Object.keys(raw).length!==cancelKeys.size) return 'trial_cancel_fields'
@@ -126,7 +159,7 @@ function trialFields(raw: Raw, id: string, declaration = false) {
     const valid = spec.type === 'bool' ? typeof v === 'boolean'
       : spec.type === 'ms' ? typeof v === 'number' && Number.isSafeInteger(v) && v >= 1e12 && v < 1e13
       : spec.type === 'int' ? typeof v === 'number' && Number.isSafeInteger(v) && v > 0
-      : spec.type === 'arm' ? typeof v === 'string' && Object.prototype.hasOwnProperty.call(trialSchema.effects,v)
+      : spec.type === 'arm' ? hasArm(exp,v)
       : spec.type === 'string' && label(v) && (!('enum' in spec) || spec.enum.some(x => x === v))
     if (!valid) return 'trial_invalid_' + key
   }
@@ -143,10 +176,10 @@ function trialFields(raw: Raw, id: string, declaration = false) {
   if (negative) return phase==='render' && Number(raw.render_at)>Number(raw.event_at) ? 'trial_clock' : undefined
   if (raw.fallback || raw.wrong_render) return 'trial_ineligible'
   const arm = raw.assigned_arm
-  if ((arm !== 'A' && arm !== 'B') || [raw.delivered_arm, raw.rendered_arm].some(v => v != null && v !== arm))
+  if (!hasArm(exp,arm) || [raw.delivered_arm, raw.rendered_arm].some(v => v != null && v !== arm))
     return 'trial_arm'
   if (phase === 'render' || phase === 'exposure') {
-    const expected = trialSchema.effects[arm]
+    const expected = trialEffect(exp,arm)
     if (raw.control_unchanged !== expected.control_unchanged || raw.treatment_applied !== expected.treatment_applied ||
         raw.effective === false) return 'trial_effect'
     if (Number(raw.render_at) > Number(raw.event_at)) return 'trial_clock'
@@ -161,7 +194,7 @@ function trialInput(raw: unknown, element:string): Raw | false | undefined {
     const cancel = element===cancellation.element
     if (!cancel && !keys.some(k => ['field_schema_version','creative_rev','exp_seq','shared_room','rid','unit','pre_seat'].includes(String(k)))) return
     const proto = Object.getPrototypeOf(raw)
-    if ((proto !== Object.prototype && proto !== null) || keys.length > 32) return false
+    if (proto !== Object.prototype && proto !== null) return false
     const data: Raw = Object.create(null)
     for (const k of keys) {
       if (typeof k !== 'string' || !(cancel ? cancelKeys : trialKeys).has(k)) return false
@@ -171,23 +204,21 @@ function trialInput(raw: unknown, element:string): Raw | false | undefined {
       if (v !== null && !['number','boolean','string'].includes(typeof v)) return false
       data[k] = v
     }
-    if (new TextEncoder().encode(JSON.stringify(data)).length > 4096) return false
     return data
   } catch { return false }
 }
 
 // 仅复制标量数据属性。拒绝访问器、自定义序列化、嵌套对象和原始文字；整条拒收，不悄悄删字段。
-function checked(eventType: string, elementId: string, raw: unknown, archived = false): Raw | undefined {
+function checked(eventType: string, elementId: string, raw: unknown): Raw | undefined {
   try {
     if (typeof eventType !== 'string' || (!kinds.has(eventType) && !/^gameplay_[a-z][a-z0-9_]{0,38}$/.test(eventType)) ||
         !label(elementId) || !/^[a-zA-Z0-9_-]+$/.test(elementId) || !raw || typeof raw !== 'object' || Array.isArray(raw)) return
     const proto = Object.getPrototypeOf(raw)
     if (proto !== null && proto !== Object.prototype) return
     const keys = Reflect.ownKeys(raw)
-    if (keys.length > (archived ? 32 : 31)) return
     const copy: Raw = {}
     for (const key of keys) {
-      if (typeof key !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_]{0,47}$/.test(key) ||
+      if (typeof key !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(key) ||
           /^creative_?rev$/i.test(key) || sensitive.test(key.replace(/_/g, ''))) return
       const prop = Object.getOwnPropertyDescriptor(raw, key)
       if (!prop?.enumerable || !('value' in prop)) return
@@ -195,8 +226,7 @@ function checked(eventType: string, elementId: string, raw: unknown, archived = 
       if (v !== null && typeof v !== 'boolean' && !Number.isFinite(v) && !label(v)) return
       copy[key] = v
     }
-    const payload = archived ? copy : { ...copy, creative_rev: budgetTag }
-    if (new TextEncoder().encode(JSON.stringify(payload)).length <= 4096) return copy
+    return copy
   } catch { /* 不可信输入不应中断玩法。 */ }
 }
 
@@ -205,7 +235,7 @@ export function validTrack(eventType: string, elementId: string, raw: unknown, a
     const packet = trialInput(raw,elementId)
     if (packet !== undefined) return !!packet && !trialFields(packet,elementId,declaration)
   }
-  return checked(eventType, elementId, raw, archived) !== undefined
+  return checked(eventType, elementId, raw) !== undefined
 }
 
 export function createGameEvents(report: (event: Event) => unknown,
@@ -213,7 +243,8 @@ export function createGameEvents(report: (event: Event) => unknown,
   let entered = false, acted = false, live = false, ended = false
   let connection: Connection | undefined, mode = '', lastRoom: string | undefined, playedRoom: string | undefined
   const rooms = new Set<string>(), milestones = new Set<string>()
-  const recent: number[] = [], trialRecent: number[] = []
+  const recent: number[] = [], trialRecent = new Map<string,number[]>()
+  let trackError: string | undefined
   let user: string | undefined, trialError: string | undefined, opening = false, ready = false
   const owners = new Map<string, TrialOwner>()
   const pages = new Map<string,{scope:string, user:string, room?:string, seq:number, at:number, locked:boolean, preSeat:boolean, blocked?:string|null}>()
@@ -304,6 +335,7 @@ export function createGameEvents(report: (event: Event) => unknown,
       return owners.get(id) as T
     },
     trialError() { return trialError },
+    trackError() { return trackError },
     firstAction(id: string) {
       if (!live || acted || !label(id) || !allowed()) return false
       acted = true
@@ -319,6 +351,7 @@ export function createGameEvents(report: (event: Event) => unknown,
       return true
     },
     track(eventType: string, elementId: string, raw: Raw = {}) {
+      trackError = eventType === trial ? undefined : 'not_live'
       if (eventType === trial) trialError = 'trial_not_live'
       const packet = eventType === trial ? trialInput(raw,elementId) : undefined
       const beforeSeat = !!packet && opening && packet.unit==='user' && (ready || elementId===elements.assignment)
@@ -347,7 +380,7 @@ export function createGameEvents(report: (event: Event) => unknown,
         }
         const room = packet.unit === 'room'
         const digest = room ? roomDigest(exp,lastRoom!) : sha256(exp + '|user|' + user)
-        if ((room && packet.rid !== digest) || packet.assigned_arm !== (parseInt(digest.slice(0,2),16) < 128 ? 'A' : 'B')) {
+        if ((room && packet.rid !== digest) || packet.assigned_arm !== pickTrialArm(exp,digest)) {
           trialError = 'trial_bucket'; return false
         }
         if (Object.values(packet).some(v => typeof v === 'string' && (v === user || v === lastRoom || (!room && v === digest)))) {
@@ -367,14 +400,21 @@ export function createGameEvents(report: (event: Event) => unknown,
         }
       }
       const now = nowMs()
-      const window = packet ? trialRecent : recent
+      const key=packet ? String(packet[names.experiment_id]) : ''
+      if(key && !trialRecent.has(key))trialRecent.set(key,[])
+      const window = key ? trialRecent.get(key)! : recent
       while (window.length && now - window[0] >= 60000) window.shift()
-      if (!Number.isFinite(now) || window.length >= 120 || (window.length >= 10 && now - window[window.length - 10] < 1000)) {
+      // 为关键结果和循环保留突发余量。分配链沿用各实验自己的限频。
+      const important=packet || resultKinds.has(eventType) || /^cycle_|^loop_/.test(eventType)
+      const perSecond=important?10:8, perMinute=important?120:110
+      if (!Number.isFinite(now) || window.length >= perMinute || (window.length >= perSecond && now - window[window.length - perSecond] < 1000)) {
         if (packet) trialError = 'trial_rate'
+        else trackError='rate'
         return false
       }
       const data = packet ?? checked(eventType, elementId, raw)
-      if (!data) return false
+      if (!data) { trackError='invalid_or_sensitive';return false }
+      trackError=undefined
       window.push(now)
       if (eventType === trial) trialError = undefined
       if (!packet) {

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { CommandFailure } from './diagnostics.ts'
@@ -60,9 +60,10 @@ export function inspectSource(source:string) {
 
 // 仅传入必要环境。Loopit 自行读取显式账号，构建过程不传递 Loopit 授权。
 const exec=promisify(execFile)
-export function commands(home:string, temp:string, signal?:AbortSignal, binary=process.env.CONTENT_RSI_V4_LOOPIT_BIN) {
+export function commands(home:string, temp:string, signal?:AbortSignal, binary=process.env.CONTENT_RSI_V4_LOOPIT_BIN,
+  tags?:{VITE_RSI_CREATIVE_REV:string,VITE_RSI_PUBLICATION_REV:string}) {
   if(binary!==undefined) check(isAbsolute(binary),'CONTENT_RSI_V4_LOOPIT_BIN 必须是可执行文件的绝对路径')
-  const env={PATH:process.env.PATH, LANG:process.env.LANG, HOME:temp, CI:'true', TMPDIR:process.env.TMPDIR}
+  const env={...tags,PATH:process.env.PATH, LANG:process.env.LANG, HOME:temp, CI:'true', TMPDIR:process.env.TMPDIR}
   async function run(cwd:string, tool:'pnpm'|'loopit', args:string[]) {
     const start=performance.now()
     const deadline=AbortSignal.timeout(args[0].startsWith('deploy-')?1_500_000:1_200_000)
@@ -99,6 +100,20 @@ export function commands(home:string, temp:string, signal?:AbortSignal, binary=p
     },
     call:(cwd:string, name:string,...args:string[]) => run(cwd,'loopit',[name,'--workspace',cwd,...args])
   }
+}
+
+export function checkBundle(source:string,tags:string[]){
+  const dist=join(source,'dist')
+  const wanted=new Set(tags)
+  for(const file of readdirSync(dist,{recursive:true,encoding:'utf8'})){
+    if(!/\.m?js$/.test(file))continue
+    const path=join(dist,file)
+    if(!lstatSync(path).isFile())continue
+    const bytes=readFileSync(path)
+    for(const tag of wanted)if(bytes.includes(tag))wanted.delete(tag)
+    if(!wanted.size)return
+  }
+  throw new Error('构建产物缺发布标记或实验批次，检查环境注入和实际引用')
 }
 
 export type BuildSource = 'publication' | 'upload' | 'taskId'
