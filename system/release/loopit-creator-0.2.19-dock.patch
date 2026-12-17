@@ -1,0 +1,15 @@
+--- a/runtime/dist/localkit/local-publisher.js
++++ b/runtime/dist/localkit/local-publisher.js
+@@ -199,6 +199,12 @@
+     }
+     const stage = await mkdtemp(join(tmpdir(), 'loopit-dock-check-'));
+     try {
++        // 只带上 SDK 的依赖映射。0.2.19 将它放在运行时测试配置里。
++        const sdkConfig = [join(runtimeDir, 'deno.json'), join(dockDir, 'tests/runtime/deno.json')].find(existsSync);
++        if (sdkConfig) {
++            const { imports } = JSON.parse(await readFile(sdkConfig, 'utf8'));
++            await writeFile(join(stage, 'deno.json'), JSON.stringify({ imports, lock: false }));
++        }
+         await mkdir(join(stage, '_shared'), { recursive: true });
+         for (const name of await readdir(runtimeDir)) {
+             const full = join(runtimeDir, name);
