@@ -11,7 +11,7 @@ const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
 
 const number = (description:string, minimum:number, maximum:number) => ({type: 'number', description, minimum, maximum})
 const tools = [
-  {name: 'review_open', description: '在本会话独立的 Chrome 后台窗口打开给定测评（静音、不抢焦点），返回标题、简介、时长、分P、字幕和当前画面。可重复调用。',
+  {name: 'review_open', description: '在本会话独立的 Chrome 后台窗口打开给定测评，不抢焦点。声音遵循 Chrome 和播放器设置。返回标题、简介、时长、分P、字幕和当前画面。可重复调用。',
     inputSchema: {type: 'object', properties: {start: number('从第几秒开始，默认从头或上次看到的位置', 0, 86400)}, additionalProperties: false}},
   {name: 'review_watch', description: '从当前位置（或 start）连续播放一段，返回途中均匀截取的画面和这段的网页字幕，播完自动暂停。按顺序多次调用即可看完整个测评。',
     inputSchema: {type: 'object', properties: {

@@ -1,62 +1,25 @@
 // Installed before any page script, and only in the review windows this system opens.
-// Every window keeps its own playback intent. Media never reaches the speakers: it is
-// muted natively while the page still sees its own mute choice, so the player never
-// stores a muted preference in the user's profile and stays out of the system's
-// now-playing controls.
+// Each window controls playback independently. Chrome and the player handle audio.
 function install(key:string) {
   const host = globalThis as any
   const KEY = Symbol.for(key)
   if (host[KEY]) return
   const P = HTMLMediaElement.prototype
-  const muted = Object.getOwnPropertyDescriptor(P, 'muted')!
   const rate = Object.getOwnPropertyDescriptor(P, 'playbackRate')!
   const play = P.play, pause = P.pause
-  const wish = new WeakMap<Element, boolean>()
-  const quiet = new WeakMap<Element, Record<string, number>>()
-  const s = {el: null as any, intent: 'paused', rate: 1, external: 0, hidden: 0}
+  const pendingRateChanges = new WeakMap<Element, number>()
+  const s = {el: null as any, intent: 'paused', external: 0, hidden: 0}
   const native = (el:unknown):el is HTMLMediaElement => el instanceof HTMLMediaElement
   const media = (el:unknown):el is any => native(el) || (el instanceof Element && el.localName === 'bwp-video')
-  const own = (el:Element, type:string) => {
-    const m = quiet.get(el) ?? {}
-    m[type] = (m[type] ?? 0) + 1
-    quiet.set(el, m)
-  }
-  function silence(el:any) {
-    if (!native(el)) { try { if (!el.muted) el.muted = true } catch { /* custom players may refuse */ } return }
-    if (!wish.has(el)) wish.set(el, muted.get!.call(el))
-    if (!muted.get!.call(el)) { own(el, 'volumechange'); muted.set!.call(el, true) }
-  }
-  Object.defineProperty(P, 'muted', {configurable: true, enumerable: muted.enumerable,
-    get(this:HTMLMediaElement) { return wish.has(this) ? wish.get(this) : muted.get!.call(this) },
-    set(this:HTMLMediaElement, value:boolean) {
-      const before = this.muted
-      wish.set(this, !!value)
-      silence(this)
-      if (before !== !!value) setTimeout(() => this.dispatchEvent(new Event('volumechange')))
-    }})
-  // Web Audio keeps running on the normal output device so playback keeps real time,
-  // but everything the page sends to it passes through a zero gain.
-  for (const name of ['AudioContext', 'webkitAudioContext']) {
-    const Ctx = host[name]
-    if (typeof Ctx !== 'function') continue
-    host[name] = new Proxy(Ctx, {construct(target, args, next) {
-      const ctx = Reflect.construct(target, args, next)
-      try {
-        const real = ctx.destination, into = ctx.createGain()
-        into.gain.value = 0
-        into.connect(real)
-        Object.defineProperty(into, 'maxChannelCount', {value: real.maxChannelCount})
-        Object.defineProperty(ctx, 'destination', {configurable: true, get: () => into})
-      } catch { /* keep the page's context usable */ }
-      return ctx
-    }})
-  }
   const on = (type:string, fn:(el:any, e:Event)=>void, target:EventTarget = window) =>
     target.addEventListener(type, e => { if (media(e.target)) fn(e.target, e) }, true)
-  for (const type of ['loadstart', 'loadedmetadata', 'play', 'playing']) on(type, el => silence(el))
-  for (const type of ['volumechange', 'ratechange']) on(type, (el, e) => {
-    const m = quiet.get(el)
-    if (m?.[type]) { m[type]--; e.stopImmediatePropagation() }
+  // Keep tool-selected speeds out of the player's saved preferences.
+  on('ratechange', (el, e) => {
+    const pending = pendingRateChanges.get(el) ?? 0
+    if (pending) {
+      pendingRateChanges.set(el, pending - 1)
+      e.stopImmediatePropagation()
+    }
   })
   // Another tab, a media key or the page itself must not change this window's playback.
   on('play', el => {
@@ -141,7 +104,6 @@ function install(key:string) {
     if (best && best !== s.el) {
       if (s.el && native(s.el) && !s.el.paused) pause.call(s.el)
       s.el = best
-      silence(best)
       if (s.intent === 'paused' && !best.paused) best.pause()
     }
     return s.el
@@ -196,11 +158,12 @@ function install(key:string) {
     async start(speed:number) {
       const el = pick()
       if (!el) throw new Error('no video')
-      silence(el)
-      s.rate = speed
       s.intent = 'playing'
       if (el.playbackRate !== speed) {
-        if (native(el)) { own(el, 'ratechange'); rate.set!.call(el, speed) } else el.playbackRate = speed
+        if (native(el)) {
+          pendingRateChanges.set(el, (pendingRateChanges.get(el) ?? 0) + 1)
+          rate.set!.call(el, speed)
+        } else el.playbackRate = speed
       }
       if (el.ended) el.currentTime = 0
       await (native(el) ? play.call(el) : el.play())
