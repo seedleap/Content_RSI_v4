@@ -38,6 +38,7 @@ function walk(root: string, visit: (path: string, name: string) => void, prefix 
   if (!lstatSync(root).isDirectory()) throw new Error('需要真实的源目录，拒绝软链接')
   for (const entry of readdirSync(root, { withFileTypes:true })) {
     const n = entry.name
+    if (/^(?:AGENTS(?:\.override)?\.md|\.agents|\.codex|\.claude|\.cursor)$/i.test(n)) continue
     if (exclude.has(n) || n.startsWith('.env') || /\.(?:tsbuildinfo|log|pem|key|sqlite)$/i.test(n)) continue
     const file = join(root,n)
     if (entry.isDirectory()) walk(file,visit,prefix+n+'/')

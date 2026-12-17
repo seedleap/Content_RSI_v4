@@ -81,6 +81,74 @@ npm run -s v4 -- resume game_1217_0001
 - **首轮中断**　观看记录出现之前就已派发的首轮，续作时照样提供观看工具。续作回合用过观看工具就按记录判定，没用过就沿用旧规则，报告写明无法观看时停止。
 - **返修后仍未通过**　按旧验收返修过仍失败的作品不再续作。可运行 `check` 按当前验收复验，不派发返修，通过后不自动发布。
 
+## 上线反馈与实验
+
+从[Loopit 作品优化与实验](.agents/skills/loopit-content-iteration/SKILL.md)按当前任务和已有材料进入相应阶段。只做设计或预检时，按[实验卡指引](.agents/skills/loopit-content-iteration/references/04-登记实验.md)处理。项目 Skill 放在 `.agents/skills/loopit-content-iteration`，可由 Codex 自动发现，也可通过 `$loopit-content-iteration` 调用。隔离制作会话第一轮不读此目录，第二轮在 `integrate.md` 末尾收到[首发埋点](.agents/skills/loopit-content-iteration/references/01-首发埋点.md)。修改首发页时同步更新该段，测试会核对内容。
+
+### 查数
+
+`system/feedback.py` 只需要 Python 标准库。采集机器设置 `LOOPIT_READER` 为已授权只读适配器的绝对路径，可用 `LOOPIT_READER_PYTHON` 指定其解释器。读取器从标准输入接收一条 JSON 请求，标准输出只返回一条项目汇总。未配置或无覆盖时报告缺口。`scope` 给采集任务列出正式端已公开且匹配本地签收件的项目及已登记字段，不访问数仓。采集代码、数据和账户配置留在私有环境。
+
+```sh
+python3 system/feedback.py doctor
+python3 system/feedback.py scope
+python3 system/feedback.py data "$GAME" --hours 24
+python3 system/feedback.py data "$GAME" --hours 24 --event cycle_complete --field loop_no
+```
+
+### 多组、并行实验和复核
+
+[多组示例](.agents/skills/loopit-content-iteration/assets/多组与并行.json)的 `arms` 第一组为对照，`weights` 为相对权重。`parallel` 为同一包内独立分配的实验，每项可设独立窗口，各自调用 `experiment(game, visitStartedAt, id)`，回读时使用 `review ... --id <实验标识>`。有相互影响时先计划组合与交互分析，不能把重叠样本当成独立结果。旧作须按原实现适配。
+
+单项实验通常少于 2,000 人和 14 天，各组合并计算。重要实验确需超出其中一项时，在对应卡的 `budgetException` 写明关键理由、前期数据和出处。按房分组另核人数。参阅[样本估算](.agents/skills/loopit-content-iteration/references/03-设计实验.md)和[卡片示例](.agents/skills/loopit-content-iteration/references/04-登记实验.md)。
+
+数据缺失或异常按[查询与排障](.agents/skills/loopit-content-iteration/references/02-查询数据.md)查因、修复并重读原窗。编号查数和自动纳入核正式端与本地签收件，发布仍检查双端。`data --page 2` 可继续查看低频事件。新增定量字段由运营方在读端与采集端配置同一份私有 `LOOPIT_FIELD_POLICY` JSON，格式为 `{"正式项目 UUID":{"字段名":"int"}}`，可选 `int`、`number`、`bool`。作品清单还须声明事件与元素。私有采集、凭据和作品数据均不进仓。
+
+按[唤醒与交接](.agents/skills/loopit-content-iteration/references/09-唤醒与交接.md)设置复核节点。`python3 system/wake.py --card "$CARD" --report "$REPORT"` 默认只预览。只有指定已授权的原会话并启动检查任务才会续接。严禁把提交到作品里的标识自动当作收件人。
+
+### 首发随包实验
+
+未提供实验计划时，普通制作流程不分组。已有首发草稿时，先用 `python3 system/feedback.py plan --first --card "$DRAFT"` 只读检查。要制作本地候选时运行 `npm run -s v4 -- make '<公开测评链接>' --local-only --card "$DRAFT"`。不加 `--local-only` 时沿用原有双端公开流程。需要配置下文的 `LOOPIT_TRIAL_SOURCE`。
+
+首轮原型仍只收到创作要求和链接。第二轮附带实施所需的实验条件。未指定开始时间时，从创建所在整点开始计时，制作与审核用时也计入。首发后使用正式回执绑定 PID 与发布标记。没有实际公开回执时，卡片只用于本地接入，不能据此做线上归因。试玩时一并核对业务事件，详见[上线前统一验收](.agents/skills/loopit-content-iteration/references/05-改版与发布.md)。
+
+### 沿用原项目改版
+
+直接改版使用 `--plain`，无需创建实验卡或新增分组。以问题复现、改动前后对照和必要的回归检查验证修复。仅在确需实验时准备草稿。日常调试先验证影响最大的具体行为。正式验收另行执行。
+
+在仓库主目录运行。将草稿写入 `games/<编号>/experiments/<实验标识>/draft.json`，需要保留基线说明时在同目录写 `baseline.md`。验收和复盘写入命令返回的 `feedback`，与生成卡和 `work` 同级，均不纳入公开仓库。
+
+对于仅有 `origin/record.json` 与旧工坊登记或回拉核验记录的旧作，`python3 system/feedback.py identify "$GAME"`、查询与 `plan` 可直接使用原编号。旧作 `--plain` 仅生成普通本地副本，`--card` 额外生成 `src/experiment-plan.ts` 供已有分流接口使用。`--check` 执行原工程测试、构建和标记检查。特殊验收可定义 `check:iteration` 脚本生成同样可验证的产物，真实分支另行试玩。旧档不能调用本入口发布。参阅[旧作适配](.agents/skills/loopit-content-iteration/references/06-旧作与实验埋点.md)。
+
+`$GAME` 为已有作品编号，`$DRAFT` 为作品库外或私有作品档案中的[实验卡示例](.agents/skills/loopit-content-iteration/assets/实验卡.json)。标准底座的实验改版需要 `LOOPIT_TRIAL_SOURCE` 指向运营方提供的分流客户端目录，包含已核接口的 `trial-client.ts` 和 `trial-state.ts`，只复制到私有作品副本。普通更新无需此依赖。草稿预检允许只登记样本计划。生成实验代码前用带时区的截止整点 `endsAt` 或时长 `maxDays` 确定干预期限。`maxUnits` 是分析样本上限，不能跨设备关闭分流。选一条准备命令即可。
+
+```sh
+npm run -s revise -- "$GAME" --card "$DRAFT"
+npm run -s revise -- "$GAME" --plain
+npm run -s revise -- "$GAME" --restore
+```
+
+`--card` 生成实验副本，已有标准实验时，新卡须列出继续实施的项目或在 `retire` 声明停止项。重发前核对剩余样本，按新批次分析。普通改版和恢复候选须清理旧开关与调用。`--plain` 从当前成品准备普通改版，`--restore` 取上一次切换前的副本。只在返回的 `work` 中修改，核实当前账号、双端和原版。`--check` 用现有工坊复验，实验需在构建产物里找到对应批次。`--status` 仅读改版状态。`--cancel` 在提交前撤销本次准备，保留材料。不要改 `current`、回执或封面。
+
+```sh
+npm run -s revise -- "$GAME" --check
+npm run -s revise -- "$GAME" --status
+```
+
+标准实验改版若在提交前错过起点，用 `npm run -s revise -- "$GAME" --reschedule "$START"` 将最早窗口平移到新的带时区整点，保留工作副本，重新执行 `--check`。同一标识跨已发布批次累计人数和天数。普通改版或回退遇到进行中的实验时用 `--retire <逗号分隔的标识>` 明确停止。仅自动首操无法核实时，实际试玩后随 `--check` 指定 `--core-evidence <操作与证据位置>`。首发窗口全部过期，确认已回到对照后可明确 `publish <编号> --expired-control` 发布原体验。
+
+`--restore-from <改版编号>` 可准备指定改版之前的已核源码，仅支持留有完成记录的改版。
+
+**下列发布命令实际写入原测试和正式项目。** 使用独立候选，提交前核对原任务，测试端确认公开后才进入正式端。中断时先核原任务，按[换版指引](.agents/skills/loopit-content-iteration/references/05-改版与发布.md)续办，不能重跑 `make`。两端确认后切换 `current`，保留原件。发布回执、制品标记和真实玩家收到干预须分别核对。
+
+```sh
+npm run -s revise -- "$GAME" --publish
+```
+
+同一作品的历史实验使用 `python3 system/feedback.py history "$GAME" --id "$ID"` 按需查找。程序返回每次生成卡的批次、版本和可访问的材料路径。基线与提案依据写在卡内，代码差量和画面留在该轮 `evidence/`。按 `project + id + epoch` 区分不同批次，另核发布标记。
+
+发布后使用返回的 `card` 路径作为 `$CARD`，`$UNTIL` 是 UTC+8 右开整点。运行 `python3 system/feedback.py review "$GAME" --card "$CARD" --until "$UNTIL"`。默认从登记起点累计，局部窗口不能自动判效。只对符合[复盘条件](.agents/skills/loopit-content-iteration/references/07-复盘与决策.md)的按人独立随机二项指标追加 `--assess`。复盘不会自动发布、回滚或调流。
+
 ## 封面
 
 - 首次发布前自动生成一次。本机启动成品，截取 1 至 3 张英文界面的实机画面，连同英文标题、英文描述和 README 开头，交给新的 Codex 会话按 `method/prompts/cover.md` 绘制 2:3 竖版封面。会消耗模型额度。
@@ -158,7 +226,7 @@ npm ci
 
 ## 开发验证
 
-产线和提示词基于 [71ede4e](https://github.com/seedleap/Content_RSI_v3/commit/71ede4e4c923e4f1922b84c209b5a205077476c0) 整理，1214 底座同步自 [923f88a](https://github.com/seedleap/Content_RSI_v3/tree/923f88a266ef4c0419889c773cf45281f9ccbd15/method/foundation)。检出本仓库即可安装，运行时无需原仓库或旧游戏库。
+产线和提示词基于 [71ede4e](https://github.com/seedleap/Content_RSI_v3/commit/71ede4e4c923e4f1922b84c209b5a205077476c0) 整理，1214 底座同步自 [923f88a](https://github.com/seedleap/Content_RSI_v3/tree/923f88a266ef4c0419889c773cf45281f9ccbd15/method/foundation)。检出本仓库即可安装。制作新作无需原仓库或旧游戏库。实验改版额外依赖上文的分流客户端，查数需要私有适配器。
 
 在开发目录运行以下命令。测试只用临时游戏库和模拟账号，不做真实制作、上传或公开发布。
 

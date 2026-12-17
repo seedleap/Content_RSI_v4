@@ -1,0 +1,31 @@
+import { createTrialClient } from './trial-client.ts'
+import { nativeTrialData, registerSplit } from './events.ts'
+import { trialSchema } from './trial-schema.ts'
+import type { Raw } from './trial-state.ts'
+
+type Config = {experimentId:string, unit:'room'|'user', sharedRoom:boolean, allocationEpoch:string,
+  creativeRev:string, start:number, end:number, arms:string[], weights:number[]}
+const configs: Config[] = __CONFIG__
+for(const c of configs)registerSplit(c.experimentId,c.arms,c.weights)
+type Client = ReturnType<typeof createTrialClient>
+type Game = {
+  keepTrial: (key:string, create:()=>Client)=>Client
+  track: (event:string, element:string, data:Raw)=>boolean
+}
+
+// Call once the real visit is available. Remounting in the same session keeps the original decision.
+export function experiment(game:Game, visitStartedAt:number, experimentId?:string) {
+  const selected=experimentId===undefined ? (configs.length===1?configs[0]:undefined) :
+    configs.find(c=>c.experimentId===experimentId)
+  if(!selected) return
+  const config=selected
+  if (!Number.isFinite(visitStartedAt) || visitStartedAt < config.start || visitStartedAt >= config.end) return
+  return game.keepTrial(config.allocationEpoch,()=>createTrialClient({
+    experimentId:config.experimentId, unit:config.unit, sharedRoom:config.sharedRoom,
+    allocationEpoch:config.allocationEpoch, creativeRev:config.creativeRev,
+    track(event,_element,raw) {
+      const data=nativeTrialData(event,raw)
+      return !!data && game.track(trialSchema.native.event,String(data.stage),data)
+    }
+  }))
+}

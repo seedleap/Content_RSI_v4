@@ -1,0 +1,68 @@
+{
+  "id": "first_action",
+  "unit": "user",
+  "arms": [
+    "A",
+    "B",
+    "C"
+  ],
+  "weights": [
+    2,
+    1,
+    1
+  ],
+  "change": "玩家首次可操作时，A 保持原界面，B 仅高亮可交互物品，C 在首次迟疑后展示操作示范。保留原有操作、奖励与付费时机。",
+  "background": "首屏控件已经可用，但部分玩家没有尝试。可能是没有发现对象，也可能是不清楚操作方式。",
+  "sources": [
+    {
+      "where": "试玩观察",
+      "finding": "同一开局同时存在目标识别与手势理解问题。",
+      "limit": "未量化真实玩家中两类情况的占比。"
+    }
+  ],
+  "rationale": [
+    "使用同一份对照，分别验证物品识别与操作理解。两种提示互斥，避免相互遮挡。",
+    "另一个独立问题是结算后是否知道怎样重试。若前面的改动影响结算机会，保留原分配的全体分母并检查交互。"
+  ],
+  "primary": "首次可操作、任何提示出现前按玩家分组，分配后 10 秒内完成本人首次有效操作的玩家比例。",
+  "maxUnits": 600,
+  "maxDays": 3,
+  "metric": {
+    "event": "action_result",
+    "element": "placed",
+    "seconds": 10
+  },
+  "analysisPlan": {
+    "method": "exploratory",
+    "decision": "先观察各组实收、拒绝原因和行为方向。缺少样本依据时仅作探索，不因哪个组暂时最高而采用。"
+  },
+  "wake": {
+    "afterHours": [
+      2
+    ],
+    "anomaly": true,
+    "sample": true,
+    "deadline": true
+  },
+  "parallel": [
+    {
+      "id": "retry_entry",
+      "maxUnits": 180,
+      "maxDays": 1,
+      "unit": "user",
+      "arms": [
+        "old",
+        "retry"
+      ],
+      "change": "开局独立分配。结算时给处理组提供再次挑战入口，保留原组规则。",
+      "primary": "首次分配后 3 分钟内完成第二次有效操作的玩家占全部原分配玩家的比例。未完成首局也保留。",
+      "analysisPlan": {
+        "method": "exploratory",
+        "decision": "先检查跨实验干扰和重试误触。两套处理存在交互时，按预先定义的组合另算。"
+      },
+      "wake": {
+        "deadline": true
+      }
+    }
+  ]
+}

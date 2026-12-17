@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs'
+import { realpathSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assertDigest, copySource, digestSource, nextGameId, validGame } from './files.ts'
@@ -7,6 +7,7 @@ import { foundationDigest, installBase, restorePinned } from './foundation.ts'
 import { verify } from './check.ts'
 import { verifyPlay } from './touch.ts'
 import { SetupError, environmentFailure, safeLine, type Report } from './runtime.ts'
+import { checkLaunch, installLaunch, launchInstruction, registerLaunch } from '../trial.ts'
 import { discardDraft, workPath } from './workspace.ts'
 
 export function reviewLink(raw:string) {
@@ -32,7 +33,7 @@ export function bind(g:Game, id?:string){
   g.threadId=id
 }
 
-export function create(root:string,link:string,actor:Actor,opts:{id?:string,title?:string,localOnly?:boolean}={}){
+export function create(root:string,link:string,actor:Actor,opts:{id?:string,title?:string,localOnly?:boolean,card?:string}={}){
   const url=reviewLink(link)
   mkdirSync(root,{recursive:true})
   const at=now(), gameId=opts.id??nextGameId(root,new Date(at))
@@ -44,6 +45,7 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,titl
   const temp=mkdtempSync(join(root,'.new-'))
   try{
     const g:Game={schemaVersion:1,gameId,title,url,localOnly:opts.localOnly,createdAt:at,updatedAt:at,status:'creating',run:beginRun(temp,actor)}
+    if(opts.card)registerLaunch(temp,g,opts.card)
     logState(temp,g,'started')
     renameSync(temp,dir)
     return g
@@ -69,7 +71,7 @@ export function instructions(dir:string,g:Game){
   assertDigest(join(dir,'prototype'),g.prototype.digest)
   const work=workPath(dir,g)
   if(!lstatSync(work,{throwIfNoEntry:false})?.isDirectory())throw new Error('接入副本缺失，停止接入')
-  return {phase,work,prompt:method.integrate,actor}
+  return {phase,work,prompt:method.integrate+launchInstruction(dir,g),actor}
 }
 // A stop requested by the user is not a verdict. Keep it apart so resume can rerun the step.
 export function fail(dir:string,g:Game,e:unknown,blocked=false,stopped=false){
@@ -122,6 +124,7 @@ export function integrate(dir:string,g:Game) {
     assertDigest(tmp,g.prototype.digest)
     installBase(tmp)
     assertDigest(join(tmp,'loopit'),method.foundationHash)
+    installLaunch(dir,g,join(tmp,'loopit'))
     // Only an untouched copy from an interrupted switch may stand in for a fresh one.
     const copied=lstatSync(work,{throwIfNoEntry:false})
     if(copied && (!copied.isDirectory() || digestSource(work)!==digestSource(tmp)))
@@ -145,7 +148,7 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
   delete g.problem
   delete g.evidence
   logState(dir,g,'checking')
-  const temp=mkdtempSync(join(tmpdir(),'Content_RSI_v4-verify-'))
+  const temp=realpathSync(mkdtempSync(join(tmpdir(),'Content_RSI_v4-verify-')))
   try {
     assertDigest(join(dir,'prototype'),g.prototype.digest)
     const method=readMethod(dir,g.run.methodId)
@@ -169,6 +172,7 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
       throw e
     }
     signal.throwIfAborted()
+    checkLaunch(dir,g,temp)
     assertDigest(input,digest)
     assertDigest(temp,digest)
     assertDigest(join(dir,'prototype'),g.prototype.digest)

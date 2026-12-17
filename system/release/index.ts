@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -9,14 +9,14 @@ import { captureDelivery, inspectInterruption, interrupted } from './recovery.ts
 import type { Snapshot } from '../workshop/ledger.ts'
 import type { Report } from '../workshop/runtime.ts'
 import { assertDigest, copySource, readJSON, writeJSON } from '../workshop/files.ts'
-import { check, commands, dockBound, id, parse, project, verifyReceipt, type BuildSource, type Target } from './loopit.ts'
+import { check, checkBundle, commands, dockBound, id, parse, project, verifyReceipt, type BuildSource, type Target } from './loopit.ts'
 
 export type Product = Snapshot & {
-  gameId:string; dir:string; listing:Listing; listingDigest:string; cover:Buffer; coverDigest:string
+  gameId:string; dir:string; candidate?:string; listing:Listing; listingDigest:string; cover:Buffer; coverDigest:string
 }
 export type Receipt = Snapshot & {
   gameId:string
-  releaseId:string; target:Target; profile:string; projectId?:string; taskId?:string; build?:string; buildSource?:BuildSource
+  publicationRev?:string; releaseId:string; target:Target; profile:string; projectId?:string; taskId?:string; build?:string; buildSource?:BuildSource
   coverDigest:string; status:'pending'|'failed'|'unknown'|'live'|'in_review'; step:string; checkedAt:string; liveAt?:string
   baseTaskId?:string|null; deliveryTaskId?:string; listingDigest?:string; diagnostic?:Diagnostic; resumeBlocked?:boolean
   dock?:'ready'|'bound'
@@ -42,7 +42,7 @@ export function latest(gameDir:string, target:Target) {
 
 // 仅在作品写锁下调用。所有外部写入前先落盘，重启只检查已有任务。
 export async function publishTarget(product:Product, target:Target, account:{home:string;profile:string},
-  binary:string|undefined, signal:AbortSignal, report:Report, waitMs:number, refresh:boolean) {
+  binary:string|undefined, signal:AbortSignal, report:Report, waitMs:number, refresh:boolean, tools=commands) {
   const {dir:gameDir,gameId,digest,runId,methodId,listing,listingDigest,cover,coverDigest}=product
   const {home,profile}=account
   const dir=join(gameDir,'releases')
@@ -52,7 +52,8 @@ export async function publishTarget(product:Product, target:Target, account:{hom
   const prev=latest(gameDir,target)
   const other=latest(gameDir,target==='staging'?'prod':'staging')
   const requested=prev?.projectId
-  const needsDock=existsSync(join(gameDir,'current','backend/src/handler.ts'))
+  const input=product.candidate ?? join(gameDir,'current')
+  const needsDock=existsSync(join(input,'backend/src/handler.ts'))
   if(target==='prod')check(other?.status==='live' && other.digest===digest && other.coverDigest===coverDigest &&
     other.listingDigest===listingDigest && other.gameId===gameId && other.profile!==profile,'测试号未确认公开，禁止正式发布')
   // The pinned cover is part of the released version. Replacing it means a new delivery.
@@ -65,7 +66,7 @@ export async function publishTarget(product:Product, target:Target, account:{hom
       check(prev.dock==='bound','原任务未确认 Dock 绑定，请核对原始回执')
     if(prev.status==='live' && same && !refresh)return prev
   }
-  const temp=mkdtempSync(join(tmpdir(),'Content_RSI_v4-release-'))
+  const temp=realpathSync(mkdtempSync(join(tmpdir(),'Content_RSI_v4-release-')))
   const source=join(temp,'game')
   function append(state:Receipt) {
     appendFileSync(log,JSON.stringify(state)+'\n',{mode:0o600,flush:true})
@@ -113,7 +114,11 @@ export async function publishTarget(product:Product, target:Target, account:{hom
     throw new Error(state.step+' 阶段未确认，禁止自动重发。'+(diagnosticOf(e) ? (e as Error).message : '请先核对平台记录。'))
   }
   try {
-    const {build,call}=commands(home,temp,signal,binary)
+    const creative='v3_'+digest
+    const publicationRev=creative+'_'+runId.replaceAll('-','').toLowerCase()
+    const tags=/^[a-f0-9]{32}$/.test(runId.replaceAll('-','').toLowerCase()) ?
+      {VITE_RSI_CREATIVE_REV:creative,VITE_RSI_PUBLICATION_REV:publicationRev} : undefined
+    const {build,call}=tools(home,temp,signal,binary,tags)
     if(prev && same && prev.taskId)return await confirm(prev,call)
     mkdirSync(source)
     writeFileSync(stagedCover,cover,{mode:0o600,flag:'wx'})
@@ -131,19 +136,25 @@ export async function publishTarget(product:Product, target:Target, account:{hom
       try { return await submit(state,call) }
       catch(e) { uncertain(state,e) }
     }
-    const state:Receipt={releaseId:randomUUID(),gameId,runId,methodId,target,digest,coverDigest,listingDigest,
+    const state:Receipt={publicationRev:tags?.VITE_RSI_PUBLICATION_REV,releaseId:randomUUID(),gameId,runId,methodId,target,digest,coverDigest,listingDigest,
       profile,projectId:requested,step:'build',status:'pending',checkedAt:''}
     const base=prev?.taskId
     try {
-      copySource(join(gameDir,'current'),source)
+      copySource(input,source)
       assertDigest(source,digest)
       await build(source)
+      if(tags && existsSync(join(source,'src/events.ts')))checkBundle(source,[tags.VITE_RSI_PUBLICATION_REV])
       assertDigest(source,digest)
       check(!lstatSync(join(source,'.loopit'),{throwIfNoEntry:false}),'构建后存在意外的项目绑定')
     } catch(e) {
       // 此时尚未向平台写入。只追加失败事件，不覆盖上一版绑定。
       append({...state,status:'failed',checkedAt:new Date().toISOString(),diagnostic:diagnosticOf(e)??validationDiagnostic(state.step,e)})
       throw e
+    }
+    if(product.candidate){
+      check(prev?.status==='live' && requested && base,'原项目绑定不完整')
+      const current=verifyReceipt(await call(temp,'release-status','--project',requested),prev)
+      check(current.status==='live','原项目已有待审版本，停止改版')
     }
     state.baseTaskId=base??null
     state.step='link'

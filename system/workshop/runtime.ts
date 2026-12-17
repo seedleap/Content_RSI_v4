@@ -29,7 +29,7 @@ export function stopGroup(pid?:number, sig: NodeJS.Signals='SIGTERM') {
   }
 }
 // Only the package managers' .cmd shims need a shell on Windows.
-const packageArgs = ['install','ci','build','--prefer-offline','--offline','--frozen-lockfile',
+const packageArgs = ['install','ci','build','test','run','check:iteration','--prefer-offline','--offline','--frozen-lockfile',
   '--ignore-scripts','--no-audit','--no-fund']
 export function run(cmd:string,args:string[],cwd:string,signal:AbortSignal,onLine:Report,
   options:{env?:Record<string,string>,input?:string,error?:Report,timeout?:number,onIpc?:(child:ChildProcess)=>void}={}) {

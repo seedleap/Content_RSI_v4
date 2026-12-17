@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
+import { noRevision } from '../revision.ts'
 import { gamePath, readJSON, recoverLock, repo, withLock, writeJSON } from '../workshop/files.ts'
 import { now, readGame } from '../workshop/ledger.ts'
 import { configureAccounts, recommendationAccounts } from '../release/accounts.ts'
@@ -120,12 +121,27 @@ export async function recommend(root:string, target:{gameId:string}|{pid:string}
   const run=()=>processRequest(dir,pid,opts,signal)
   if(!online)return run()
   recoverLock(dir)
+  if(pid && opts.apply){
+    // PID 仍独立验证正式归属。与本地匹配时也持有作品锁，避免在途改版串写。
+    const bound=readdirSync(root,{withFileTypes:true}).filter(d=>d.isDirectory() && !d.name.startsWith('.') &&
+      existsSync(join(root,d.name,'releases/prod.json')) && latest(join(root,d.name),'prod')?.projectId===pid)
+    check(bound.length<=1,'同一项目有多份本地记录，请先核对归属')
+    if(bound.length){
+      const game=gamePath(root,bound[0].name)
+      recoverLock(game)
+      return withLock(game,async()=>{
+        noRevision(game)
+        return withLock(dir,run)
+      })
+    }
+  }
   return withLock(dir,run)
 }
 
 async function processRequest(dir:string, pid:string|undefined, opts:Options, signal:AbortSignal) {
   const temp=opts.apply || opts.status ? mkdtempSync(join(tmpdir(),'Content_RSI_v4-recommend-')) : ''
   try {
+    if(opts.apply && !pid)noRevision(dir)
     const {r,projectId,releaseId,build}=pid
       ? {projectId:pid,build:await pidBuild(pid,temp,signal),r:undefined,releaseId:undefined}
       : release(dir)

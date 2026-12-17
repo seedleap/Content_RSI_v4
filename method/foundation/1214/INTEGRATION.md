@@ -10,7 +10,7 @@
 
 ## 可选的本机试玩
 
-工坊的 `play` 只在本机房间启动已验收的成品，不提供测试身份、强制分组或模拟老档。作品已有按用户分组的实验时，可在 Game 里调用 `const variant = playArm('intro', game.identity.userId, pickIntro)`，`variant.internal` 为真时不报实验曝光。老玩家场景按“云存档”一节在服务端测试中用合成数据覆盖，不在玩法里写死试玩值，禁止放入真实用户存档。
+工坊的 `play` 只在本机房间启动已验收的成品，不提供测试身份、强制分组或模拟老档。已登记实验时沿用随包发送器，不在试玩入口重新分组。老玩家场景按“云存档”一节在服务端测试中用合成数据覆盖，不在玩法里写死试玩值，禁止放入真实用户存档。
 
 ## 创作者接入
 
@@ -75,7 +75,7 @@ play?.finish()  // 动作结束或取消时
 
 - 底座在首次前台发一次 `enter_game`，真实入座后每个房间发一次 `room_joined`，同房重连不补发。连接变化见 `game_connection_change`，`room` 区分 first、restored、changed、none。会话操作条件变化见 `game_operability_change`，含 loading、practice、live、pending、blocked、paused、ended。两者的 `at_ms` 均取自当前页面导航起点的单调时钟。操作条件反映会话、资源和本人进度状态，实际可玩仍由场景调用 useGameReady。曝光、离场、时长与回访沿用宿主口径。
 - 首次有效操作调用 `game.firstAction('drop')`，整次挂载只记一次。经规则确认后调用 `game.milestone('tower')`，同标识只记一次。同类事件确实发生多轮时可传稳定的本局轮次键，如 `game.milestone('tower', 'round_2')`。轮次键只用于本地去重。不要在渲染、练习或发出 send 时猜测成功。
-- 保留 `src/events.ts`、`src/useSession.ts` 和 `src/startupTiming.ts`。在项目根目录的 `telemetry.json` 登记本作事件。游戏专属事件按玩法需要登记，不限制条数。清单文件最大 32 KiB，接近上限时可先去掉多余空白。每项都要与源码调用对应，至少一项对应首操 `first_action` 或里程碑 `milestone`。可选分支用 `conditional` 并写明触发条件。事件名和元素名使用固定字面量。元素名以英文字母或数字开头，后续仅用英文字母、数字、下划线和连字符，总长不超过 128。字段名与实际发送的业务内容一致。按本作玩法改写下面的示例。
+- 保留 `src/events.ts`、`src/useSession.ts` 和 `src/startupTiming.ts`。在项目根目录的 `telemetry.json` 登记本作事件。游戏专属事件按玩法需要登记，不限制条数。每项都要与源码调用对应，至少一项对应首操 `first_action` 或里程碑 `milestone`。可选分支用 `conditional` 并写明触发条件。事件名和元素名使用固定字面量。元素名以英文字母或数字开头，后续仅用英文字母、数字、下划线和连字符。字段名与实际发送的业务内容一致。按本作玩法改写下面的示例。
 
 ```json
 {"schemaVersion":1,"events":[{"eventType":"action_result","elementId":"drop","when":"first_action","fields":["height"],"meaning":"首次落到下一层时的高度"}]}
@@ -88,10 +88,14 @@ game.track('action_result', 'drop', { height })
 ```
 
 - 允许 action_attempt、action_result、tutorial_state、goal_state、progress_opportunity、continuation_state、interaction_opportunity、challenge_start、cycle_complete、feedback_state、progress_apply_result、progress_restore_result、human_visibility。本作专用名用 `gameplay_` 加小写字母开头的小写英文、数字、下划线，总长不超过 48。仅在同一真实对局进入已连接的结束态后，还可报里程碑和三种结果事件 action_result、cycle_complete、progress_apply_result。
-- 普通事件的 `raw` 最多 31 个业务字段。发布构建自动附加 `creative_rev`，不得在玩法或清单中占用。预览和发布均按附加后的 UTF-8 JSON 总计不超过 4096 字节校验。
-- 业务键以英文字母开头，仅用英文字母、数字、下划线，最长 48。值限有限数、布尔、null 或最长 128 的短枚举。枚举以英文字母或数字开头，后续可用英文字母、数字、下划线、点、冒号和连字符。禁止用户标识、凭据、聊天、原始操作流和存档。每秒最多 10 条、每分钟最多 120 条自定义事件。track 返回 true 只表示本地受理，未受理或上报失败都不补报。
+- 按分析需求登记普通事件的 `raw` 字段。发布构建自动附加 `creative_rev`，不得在玩法或清单中占用。
+- 业务键以英文字母开头，仅用英文字母、数字、下划线。值限有限数、布尔、null 或枚举。枚举以英文字母或数字开头，后续可用英文字母、数字、下划线、点、冒号和连字符。禁止用户标识、凭据、聊天、原始操作流和存档。每秒最多 10 条、每分钟最多 120 条自定义事件。track 返回 true 只表示本地受理，未受理或上报失败都不补报。
 
-## 原生五阶段实验
+## 作品随包实验
+
+已提供 `src/experiment.ts` 时，使用该模块完成分组与五阶段上报。不要再次调用 `playArm` 或手写第二份发送器。每次进入作品记录一次访次起点，复用真实账号、同房状态和原生前台证据。分组前核对入组资格，交付和实际生效分别从对应回调获取。未提供实验计划时，不自行添加随机分组。
+
+以下是发送器与底座之间的协议，供维护与旧桥适配时使用。
 
 个人开场或引导按 `unit: 'user', sharedRoom: false` 登记。平台身份可信且 `game.trialOpening` 为真时即可分配，传 `mode: 'opening', seated: false` 和仅供本地校验的 `platformUserId`，不要等房间建立。分配包会带 `pre_seat: true`。仅在前台、资源就绪、本人遇到共同机会后继续交付与实绘。匿名、预载、练习操作不作为正式干预。入座前与推荐流曝光前是两个不同条件，曝光前分配仍须预先登记。
 
@@ -100,7 +104,7 @@ game.track('action_result', 'drop', { height })
 1. 唯一发送出口是 `game.track`。用 `src/events.ts` 的 `nativeTrialData(实验短名, 共用发送器给出的字段)` 取可发送包。阶段短名见 `trialSchema.names.stages`，例如 `exp_render`。编号用 `exp_id`，旧桥同义字段同时存在时必须相等。不直接传整个旧桥对象。返回 undefined 时留作缺证，不补时间或代填处理效果。
 2. 按 `src/trial-schema.ts` 中的 `native.elements` 在 Game 内逐阶段写明调用，并在 telemetry.json 登记发送的真实字段。例如实绘阶段使用 `game.track('gameplay_experiment','render',{...packet,exp_id:packet.exp_id,assigned_arm:packet.assigned_arm,stage:'render'})`，实参的 stage 必须与该阶段相同。返回 false 时检查 `game.trialError()`。仅 SDK 同步返回 `true` 表示本地受理，不代表已经入仓。`trial_delivery_unknown` 时保留原页和已用序号，不重发。分配未确认时停止本页实验，机会未确认时只能另取新机会。换号和失证仍须撤销原页。
 3. 每包保留 `field_schema_version`、登记的 `creative_rev`、`exp_seq` 和实际发生的 `event_at`。只在实绘及其曝光确认中给同一帧 `render_at` 和实际观察到的 `control_unchanged`、`treatment_applied`。SDK 的 `seq`、可见性和封包时间由宿主记录。使用发送器的随机页面键和机会键，严禁编入账号、座位或真实房间号。
-4. 实验包独立限流，每秒 10 条、每分钟 120 条，与普通事件各自计数。单包含全部字段最多 32 项、4096 UTF-8 字节。实验版本不会被普通事件的构建摘要覆盖。字段定义由统一源生成，切勿手改或旁路上报。
+4. 实验包独立限流，每秒 10 条、每分钟 120 条，与普通事件各自计数。实验版本不会被普通事件的构建摘要覆盖。字段定义由统一源生成，切勿手改或旁路上报。
 5. 在同一发送回调处理 `trialSchema.cancellation.event`，只对已登记的撤销原因投影，用 `game.track('gameplay_experiment','revoke',packet)` 发送并在清单登记。切号、身份失证、房间实验换房由原实例撤销原页，切号标志分别为 true、null、false。普通跳过不撤销。保留原分配和曝光分母，撤销不产生新机会。投递未知先核原回执，只有确认未送达才能用原键重试。回退、错交付和错绘仅保留为反证，不再确认同一机会的曝光。行动、结算等其他事件沿用已有入口。
 
 ## 8 人同房
