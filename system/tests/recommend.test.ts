@@ -11,7 +11,8 @@ const skip={skip:process.platform==='win32' ? 'POSIX executable fixtures' :
   spawnSync('python3',['--version']).status!==0 && 'python3 unavailable'}
 const apply=['--apply'], query=['--status']
 const tail=[{pid:'another-game',vv:87},{pid:'third-game',vv:753}]
-const first={pid:'game-pid',vv:500}
+const first={pid:'abcdef01-2345-6789-abcd-0123456789ab',vv:500}
+const direct=['--pid',first.pid]
 
 function fixture(t:TestContext) {
   const root=realpathSync(mkdtempSync(join(tmpdir(),'Content_RSI_v4-recommend-test-')))
@@ -35,7 +36,14 @@ function fixture(t:TestContext) {
   writeFileSync(loopit,[
     '#!'+process.execPath,
     'const fs=require("node:fs"),root=__dirname,args=process.argv.slice(2)',
-    'if(args[0]!=="release-status"||args.at(-1)!=="game-pid"||process.env.LOOPIT_HOME!==root+"/prod")process.exit(9)',
+    'if(process.env.LOOPIT_HOME!==root+"/prod")process.exit(9)',
+    'const pid='+JSON.stringify(first.pid),
+    'if(args[0]==="projects"){',
+    '  console.log("other-project  "+pid)',
+    '  if(fs.readFileSync(root+"/mode","utf8")!=="unowned")console.log(pid+"  demo")',
+    '  process.exit(0)',
+    '}',
+    'if(args[0]!=="release-status"||args.at(-1)!==pid)process.exit(9)',
     'fs.appendFileSync(root+"/calls","CHECK\\n")',
     'process.stdout.write(fs.readFileSync(root+"/release.json","utf8"))',
   ].join('\n'),{mode:0o700})
@@ -45,8 +53,8 @@ function fixture(t:TestContext) {
     CONTENT_RSI_V4_EXPLORE_CONFIG:join(root,'admin.json'),LOOPIT_OPS_DATA_DIR:root}
   const receipt=join(dir,'recommendations/r1.json')
   const calls=()=>existsSync(join(root,'calls')) ? readFileSync(join(root,'calls'),'utf8').trim().split('\n') : []
-  function cli(args:string[], error?:RegExp) {
-    const r=spawnSync(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),'recommend','demo',...args],
+  function run(args:string[], error?:RegExp) {
+    const r=spawnSync(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),'recommend',...args],
       {cwd:root,env,encoding:'utf8',timeout:20000})
     assert.ifError(r.error)
     assert.doesNotMatch(r.stdout+r.stderr,/secret-must-not-leak|another-game|third-game|other-session/)
@@ -58,14 +66,15 @@ function fixture(t:TestContext) {
     assert.equal(r.status,0,r.stderr)
     return JSON.parse(r.stdout)
   }
-  return {dir,cli,mode,calls,queue,published,tested,response,receipt,
+  const cli=(args:string[],error?:RegExp)=>run(['demo',...args],error)
+  return {dir,games,cli,run,mode,calls,queue,published,tested,response,receipt,
     saved:()=>readJSON<{status:string,vv:number}>(receipt),remote:()=>readJSON<{items:typeof tail}>(join(root,'queue.json')).items}
 }
 
 test('预检只读本机，默认 500 VV，拒绝无效参数、未上线、成品不符和测试项目',skip,t=>{
   const f=fixture(t)
   const pre=f.cli([])
-  assert.deepEqual([pre.mode,pre.vv,pre.status,pre.projectId,pre.build],['preflight',500,null,'game-pid','9007199254740993'])
+  assert.deepEqual([pre.mode,pre.vv,pre.status,pre.projectId,pre.build],['preflight',500,null,first.pid,'9007199254740993'])
   assert.equal(f.cli(['--vv','250']).vv,250)
   for(const vv of ['0','1.5','01','2147483648'])f.cli(['--vv',vv],/--vv/)
   f.cli(['--status','--apply'],/不能同时/)
@@ -77,7 +86,7 @@ test('预检只读本机，默认 500 VV，拒绝无效参数、未上线、成�
   f.published({runId:'old'})
   f.cli(apply,/成品/)
   f.published()
-  f.tested({projectId:'GAME-PID'})
+  f.tested({projectId:first.pid.toUpperCase()})
   f.cli(apply,/冲突/)
   f.tested()
   f.published({profile:'other'})
@@ -188,4 +197,53 @@ test('申请与查询不抢占进行中的作品写锁',skip,t=>{
   assert.equal(f.cli([]).mode,'preflight')
   assert.equal(readJSON<{token:string}>(lock).token,'busy')
   assert.deepEqual(f.calls(),[])
+})
+
+test('只给 PID 就能预检、申请和查询，不依赖本地作品，重复申请不重写',skip,t=>{
+  const f=fixture(t)
+  rmSync(f.games,{recursive:true})
+  assert.equal(f.run(direct).vv,500)
+  f.run(['--pid','../demo','--apply'],/PID|pid/)
+  f.run([...direct,...direct,...apply],/只接受/)
+  f.cli([...direct,...apply],/只接受/)
+  f.run([...direct,'--vv','0',...apply],/--vv/)
+  assert.ok(!existsSync(f.games))
+  assert.deepEqual(f.calls(),[])
+  const res=f.run(['--pid',first.pid.toUpperCase(),'--vv','320',...apply])
+  assert.deepEqual([res.status,res.projectId,res.externalWrites],['synced',first.pid,1])
+  assert.deepEqual(f.remote(),[{pid:first.pid,vv:320},...tail])
+  assert.equal(f.run([...direct,...query]).currentVv,320)
+  assert.equal(f.run([...direct,...apply]).externalWrites,0)
+  assert.equal(f.calls().filter(x=>x==='PUT').length,1)
+  assert.ok(!existsSync(f.dir))
+})
+
+test('PID 不属于正式号、审核不通过、测试项目或已在名单时都不写入',skip,t=>{
+  const f=fixture(t), send=[...direct,...apply]
+  f.mode('unowned')
+  f.run(send,/正式号/)
+  f.mode('normal')
+  f.response({audit:'rejected'})
+  f.run(send,/审核/)
+  f.response({visibility:'private'})
+  f.run(send,/公开/)
+  f.response()
+  f.mode('staging')
+  f.run(send,/名单/)
+  f.mode('normal')
+  f.queue([...tail,first])
+  f.run([...send,'--vv','250'],/其他额度/)
+  assert.equal(f.run(send).status,'already_present')
+  assert.deepEqual(f.remote(),[...tail,first])
+  assert.ok(!f.calls().includes('PUT'))
+})
+
+test('PID 写入后断线只允许查询补记，同一构建不重复写',skip,t=>{
+  const f=fixture(t)
+  f.mode('lost-reply')
+  f.run([...direct,...apply],/--pid .* --status/)
+  f.mode('normal')
+  f.run([...direct,...apply],/禁止重复/)
+  assert.equal(f.run([...direct,...query]).status,'synced')
+  assert.equal(f.calls().filter(x=>x==='PUT').length,1)
 })

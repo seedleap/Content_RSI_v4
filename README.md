@@ -92,9 +92,20 @@ npm run -s v4 -- recommend game_1217_0001 --status   # 查询：复核正式版�
 npm run -s v4 -- recommend game_1217_0001 --apply    # 申请：默认 500 VV，可加 --vv <数量>
 ```
 
-**`--apply` 会改真实推荐名单**，获准后再执行。项目号只取自本作 `releases/prod.json`。每次联网都会复核正式版仍公开、构建一致、审核通过，测试项目不会写入。新项目放到名单首位，其他项目的顺序和额度不变。名单中已有的项目不会被置顶、补量或改额。
+只有项目号时，直接用 `--pid`，无需本地作品档案。将下方示例换成实际 PID。
 
-每个正式发布（`releaseId`）只留一份 `recommendations/<releaseId>.json`，同一发布至多提交一次：
+```sh
+npm run -s v4 -- recommend --pid 00000000-0000-0000-0000-000000000001
+npm run -s v4 -- recommend --pid 00000000-0000-0000-0000-000000000001 --status
+npm run -s v4 -- recommend --pid 00000000-0000-0000-0000-000000000001 --vv 500 --apply
+```
+
+**`--apply` 会改真实推荐名单**，获准后再执行。新项目放到名单首位，其他项目的顺序和额度不变。已有项目不会被置顶、补量或改额。结果未确认时用原来的编号或 PID 加 `--status` 核对。
+
+- 按编号时，项目号取自本作 `releases/prod.json`，联网时核对正式账号和构建。回执按发布保存在作品的 `recommendations/<releaseId>.json`。
+- 按 PID 时，离线预检只检查 UUID 和额度。查询或申请时从已启用的正式号中查找项目，核对线上版本。回执按构建保存在 `games/.recommendations/<PID>/<构建号>.json`。
+
+两种方式都会核对公开和审核状态，拦截测试项目。每份回执记录一次申请的处理结果。
 
 | 状态 | 含义 |
 | --- | --- |

@@ -3,19 +3,19 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } f
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
-import { readJSON, repo, writeJSON } from '../workshop/files.ts'
-import { now, type Game } from '../workshop/ledger.ts'
-import { configureAccounts } from '../release/accounts.ts'
-import { latest } from '../release/index.ts'
+import { gamePath, readJSON, recoverLock, repo, withLock, writeJSON } from '../workshop/files.ts'
+import { now, readGame } from '../workshop/ledger.ts'
+import { configureAccounts, recommendationAccounts } from '../release/accounts.ts'
+import { latest, type Receipt } from '../release/index.ts'
 import { check, commands, id, parse, regular, verifyReceipt } from '../release/loopit.ts'
 
 type Status = 'pending'|'unknown'|'not_submitted'|'synced'|'already_present'
 type View = {version:string; currentVv:number|null; queueHash:string; plannedHash:string}
 type Request = {
-  gameId:string; releaseId:string; projectId:string; build:string; vv:number; status:Status
+  gameId?:string; releaseId?:string; projectId:string; build:string; vv:number; status:Status
   requestedAt:string; checkedAt:string; beforeVersion:string; plannedHash:string; queueVersion?:string
 }
-export type Options = {status?:boolean; apply?:boolean; vv?:string}
+type Options = {status?:boolean; apply?:boolean; vv?:string}
 
 const exec=promisify(execFile)
 const statuses:Status[]=['pending','unknown','not_submitted','synced','already_present']
@@ -60,8 +60,9 @@ function explorer(temp:string, projectId:string, vv:number, signal:AbortSignal) 
   }
 }
 
-// 只认本作已核验上线、且与当前验收成品一致的正式回执。项目号不从命令行传入。
-function release(dir:string, g:Game) {
+// 按游戏编号申请时，只认与当前验收成品一致的正式回执。
+function release(dir:string) {
+  const g=readGame(dir)
   const r=latest(dir,'prod')
   check(r?.status==='live' && r.step==='release-status' && r.gameId===g.gameId,'仅已核验上线的本作正式版可申请推荐')
   check(g.status==='ready' && g.current && r.digest===g.current.digest && r.runId===g.current.runId &&
@@ -74,49 +75,94 @@ function release(dir:string, g:Game) {
   return {r,projectId,releaseId:id(r.releaseId,'正式回执编号'),build:id(r.build,'正式构建号')}
 }
 
-// 预检只读本机。--status 和 --apply 由调用方持有作品写锁。
-// 每个正式发布（releaseId）至多提交一次，结果不明时只能查询，不能重发。
-export async function recommend(dir:string, g:Game, opts:Options, signal:AbortSignal) {
+function liveBuild(raw:string, projectId:string, receipt?:Receipt) {
+  const json=parse(raw), row=(Array.isArray(json) ? json : json?.results ?? json?.games)?.[0]
+  const pub=row?.publication
+  const taskId=pub?.task_id ?? pub?.taskId ?? row?.task_id ?? row?.taskId ??
+    pub?.build_id ?? pub?.buildId ?? row?.build_id ?? row?.buildId
+  const live=verifyReceipt(raw,receipt ?? {projectId,taskId:id(taskId,'正式提交编号')})
+  const audits=[row,pub].flatMap(p=>[p.audit,p.audit_status,p.audit_state,p.auditStatus,p.auditState])
+  check(live.status==='live' && audits.every(a=>a==null || a==='approved'),'正式版本或审核状态未通过复核')
+  return live.build
+}
+
+// 不依赖游戏档案。只向拥有该项目的正式号查询线上构建。
+async function pidBuild(projectId:string, temp:string, signal:AbortSignal) {
+  const {homes,binary}=recommendationAccounts()
+  for(const home of homes){
+    const {call}=commands(home,temp,signal,binary)
+    const projects=await call(temp,'projects')
+    if(!projects.split('\n').some(line=>line.startsWith(projectId+' '))) continue
+    return liveBuild(await call(temp,'release-status','--project',projectId),projectId)
+  }
+  throw new Error('未在启用的正式号下找到该 PID')
+}
+
+export async function recommend(root:string, target:{gameId:string}|{pid:string}, opts:Options, signal:AbortSignal) {
   check(!(opts.status && opts.apply),'--status 与 --apply 不能同时使用')
   check(!opts.status || opts.vv===undefined,'查询不能指定额度')
-  const {r,projectId,releaseId,build}=release(dir,g)
-  const folder=join(dir,'recommendations'), file=join(folder,releaseId+'.json')
-  const entry=lstatSync(folder,{throwIfNoEntry:false})
-  check(!entry || entry.isDirectory(),'推荐记录目录异常')
-  let prev:Request|undefined
-  if(lstatSync(file,{throwIfNoEntry:false})){
-    regular(file,'推荐记录',65536)
-    prev=readJSON<Request>(file)
-    check(prev.gameId===g.gameId && prev.releaseId===releaseId && prev.projectId===projectId &&
-      prev.build===build && statuses.includes(prev.status),'推荐记录与正式版不符')
-  }
-  const amount=opts.vv ?? String(prev?.vv ?? 500)
-  check(/^[1-9]\d{0,9}$/.test(amount) && Number(amount)<=2147483647,'--vv 必须是 1 至 2147483647 的整数')
-  const vv=Number(amount)
-  const base={gameId:g.gameId,releaseId,projectId,build,vv}
-  const settled=prev?.status==='synced' || prev?.status==='already_present'
-  if(!opts.status && prev && prev.status!=='not_submitted'){
-    check(settled,'上次申请结果未确认，禁止重复提交。请先用 recommend '+g.gameId+' --status 核对')
-    check(prev.vv===vv,'本版已有推荐记录，不自动更改额度')
-  }
-  if(!opts.status && !opts.apply)return {...base,mode:'preflight',status:prev?.status ?? null,externalWrites:0}
-  if(opts.apply && settled)return {...base,mode:'apply',status:prev!.status,queueVersion:prev!.queueVersion,externalWrites:0}
+  if(opts.vv!==undefined)check(/^[1-9]\d{0,9}$/.test(opts.vv) && Number(opts.vv)<=2147483647,'--vv 必须是 1 至 2147483647 的整数')
+  const online=opts.apply || opts.status
+  let pid:string|undefined, dir:string
+  if('pid' in target){
+    pid=target.pid.toLowerCase()
+    check(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(pid),'--pid 需要完整的项目 UUID')
+    if(!online)return {gameId:undefined,projectId:pid,mode:'preflight',vv:Number(opts.vv ?? 500),status:null,externalWrites:0}
+    const base=join(root,'.recommendations')
+    dir=join(base,pid)
+    for(const path of [base,dir]){
+      mkdirSync(path,{recursive:true,mode:0o700})
+      check(lstatSync(path).isDirectory(),'推荐记录目录异常')
+    }
+  } else dir=gamePath(root,target.gameId)
 
-  const {prod,binary}=configureAccounts(dir)
-  check(prod.profile===r.profile,'正式账号与发布回执不一致')
-  const temp=mkdtempSync(join(tmpdir(),'Content_RSI_v4-recommend-'))
-  const save=(request:Request)=>{
-    mkdirSync(folder,{recursive:true,mode:0o700})
-    writeJSON(file,{...request,checkedAt:now()})
-    return request
-  }
+  // 查询可能补记回执，和申请共用同一把锁。
+  const run=()=>processRequest(dir,pid,opts,signal)
+  if(!online)return run()
+  recoverLock(dir)
+  return withLock(dir,run)
+}
+
+async function processRequest(dir:string, pid:string|undefined, opts:Options, signal:AbortSignal) {
+  const temp=opts.apply || opts.status ? mkdtempSync(join(tmpdir(),'Content_RSI_v4-recommend-')) : ''
   try {
-    // 每次联网都先复核正式版仍公开、构建一致且审核通过。
-    const raw=await commands(prod.home,temp,signal,binary).call(temp,'release-status','--project',projectId)
-    const live=verifyReceipt(raw,r)
-    const json=parse(raw), row=(Array.isArray(json) ? json : json.results ?? json.games)[0]
-    const audits=[row,row.publication].flatMap(p=>[p.audit,p.audit_status,p.audit_state,p.auditStatus,p.auditState])
-    check(live.status==='live' && audits.every(a=>a==null || a==='approved'),'正式版本或审核状态未通过复核')
+    const {r,projectId,releaseId,build}=pid
+      ? {projectId:pid,build:await pidBuild(pid,temp,signal),r:undefined,releaseId:undefined}
+      : release(dir)
+    const gameId=r?.gameId, label=gameId ?? '--pid '+projectId
+    const folder=r ? join(dir,'recommendations') : dir
+    const file=join(folder,(releaseId ?? build)+'.json')
+    const entry=lstatSync(folder,{throwIfNoEntry:false})
+    check(!entry || entry.isDirectory(),'推荐记录目录异常')
+    let prev:Request|undefined
+    if(lstatSync(file,{throwIfNoEntry:false})){
+      regular(file,'推荐记录',65536)
+      prev=readJSON<Request>(file)
+      check(prev.gameId===gameId && prev.releaseId===releaseId && prev.projectId===projectId &&
+        prev.build===build && statuses.includes(prev.status),'推荐记录与正式版不符')
+    }
+    const vv=Number(opts.vv ?? prev?.vv ?? 500)
+    check(Number.isInteger(vv) && vv>0 && vv<=2147483647,'推荐记录额度无效')
+    const base={gameId,releaseId,projectId,build,vv}
+    const settled=prev?.status==='synced' || prev?.status==='already_present'
+    if(!opts.status && prev && prev.status!=='not_submitted'){
+      check(settled,'上次申请结果未确认，禁止重复提交。请先用 recommend '+label+' --status 核对')
+      check(prev.vv===vv,'本版已有推荐记录，不自动更改额度')
+    }
+    if(!opts.status && !opts.apply)return {...base,mode:'preflight',status:prev?.status ?? null,externalWrites:0}
+    if(opts.apply && settled)return {...base,mode:'apply',status:prev!.status,queueVersion:prev!.queueVersion,externalWrites:0}
+
+    if(r){
+      const {prod,binary}=configureAccounts(dir)
+      check(prod.profile===r.profile,'正式账号与发布回执不一致')
+      const raw=await commands(prod.home,temp,signal,binary).call(temp,'release-status','--project',projectId)
+      liveBuild(raw,projectId,r)
+    }
+    const save=(request:Request)=>{
+      mkdirSync(folder,{recursive:true,mode:0o700})
+      writeJSON(file,{...request,checkedAt:now()})
+      return request
+    }
     const queue=explorer(temp,projectId,vv,signal)
     const before=await queue()
     if(opts.status){
@@ -139,7 +185,7 @@ export async function recommend(dir:string, g:Game, opts:Options, signal:AbortSi
     save(intent)
     const unknown=(why:string)=>{
       save({...intent,status:'unknown'})
-      return new Error(why+'推荐结果未确认，禁止重复提交。请用 recommend '+g.gameId+' --status 核对')
+      return new Error(why+'推荐结果未确认，禁止重复提交。请用 recommend '+label+' --status 核对')
     }
     let after:View
     try { after=await queue(intent) }
@@ -153,6 +199,6 @@ export async function recommend(dir:string, g:Game, opts:Options, signal:AbortSi
     save({...intent,status:'synced',queueVersion:after.version})
     return {...base,mode:'apply',status:'synced',queueVersion:after.version,externalWrites:1}
   } finally {
-    rmSync(temp,{recursive:true,force:true})
+    if(temp)rmSync(temp,{recursive:true,force:true})
   }
 }

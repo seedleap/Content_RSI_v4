@@ -17,7 +17,8 @@ class VersionConflictError(Exception):
 
 
 def load_ops_catalog():
-    return {"stagingPids": ["staging-pid"] + (["game-pid"] if mode() == "staging" else [])}
+    pid = json.loads((ROOT / "release.json").read_text())["results"][0]["projectId"]
+    return {"stagingPids": ["staging-pid"] + ([pid] if mode() == "staging" else [])}
 
 
 def validate_explore_items(items, allow_empty=False, staging_pids=()):
