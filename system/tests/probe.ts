@@ -8,6 +8,27 @@ import { pathToFileURL } from 'node:url'
 import { installBase } from '../workshop/foundation.ts'
 import { verify } from '../workshop/check.ts'
 import { repo } from '../workshop/files.ts'
+import { spellTitle } from '../release/cover.ts'
+import { testPng } from './png.ts'
+
+// The cover session runs in an empty studio with the attached live screenshots only.
+function mockCover(args:string[], prompt:string) {
+  const shots = args.filter(a => a.startsWith('--image=')).map(a => a.slice('--image='.length))
+  assert.ok(shots.length >= 1 && shots.length <= 3)
+  assert.ok(args.includes('sandbox_workspace_write.network_access=false'))
+  assert.deepEqual(readdirSync(process.cwd()), ['refs'])
+  for (const file of shots) {
+    assert.equal(dirname(file), join(process.cwd(), 'refs'))
+    const png = readFileSync(file)
+    assert.equal(png.readUInt32BE(16), 1080)
+    assert.equal(png.readUInt32BE(20), 1920)
+  }
+  for (const part of ['《Tap Together》', spellTitle('Tap Together'), 'Tap to score with friends.',
+    'Tap the counter and watch the score change', '附带 ' + shots.length + ' 张实机竖屏截图'])
+    assert.ok(prompt.includes(part), part)
+  writeFileSync('cover.png', testPng(1024, 1536))
+  return {thread:'22222222-2222-2222-2222-222222222222', text:JSON.stringify({ok:true,file:'cover.png',text:'TAP TOGETHER'})}
+}
 
 // The workflow fixture must resume the original thread for integration and repair.
 export function mockCodex(review:string) {
@@ -20,8 +41,13 @@ export function mockCodex(review:string) {
   const thread = '11111111-1111-1111-1111-111111111111'
   const project = join(work, 'loopit')
   const component = join(project, 'src/Game.tsx')
-  let phase:string
-  if (resume < 0) {
+  let phase:string, thread_id = thread, text = ''
+  if (args.some(a => a.startsWith('--image='))) {
+    phase = 'cover'
+    const drawn = mockCover(args, prompt)
+    thread_id = drawn.thread
+    text = drawn.text
+  } else if (resume < 0) {
     phase = 'create'
     assert.deepEqual(readdirSync(work), [])
     assert.equal(prompt, template('create').replace('{{review_url}}', review))
@@ -39,8 +65,8 @@ export function mockCodex(review:string) {
     }
   }
   appendFileSync(join(dirname(process.argv[1]), 'turns.log'), phase + '\n')
-  console.log(JSON.stringify({type:'thread.started',thread_id:thread}))
-  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Local fixture ' + phase}}))
+  console.log(JSON.stringify({type:'thread.started',thread_id}))
+  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:text || 'Local fixture ' + phase}}))
   console.log(JSON.stringify({type:'turn.completed'}))
 }
 
