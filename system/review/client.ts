@@ -6,6 +6,8 @@ import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
+export const watchFrames = {minimum: 0, default: 12, maximum: 16} as const
+
 // All sessions of this user share one broker socket in a private directory.
 export function reviewSocket() {
   if (process.platform === 'win32') return '\\\\.\\pipe\\content-rsi-v4-review-' + userInfo().username

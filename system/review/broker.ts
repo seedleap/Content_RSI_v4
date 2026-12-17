@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, readFileSync, rmSync, statSync, writeFileSy
 import { createServer, type Socket } from 'node:net'
 import { dirname, join } from 'node:path'
 import { Chrome, chromeEndpoint } from './cdp.ts'
-import { prepareDir } from './client.ts'
+import { prepareDir, watchFrames } from './client.ts'
 import { checkReviewUrl, ReviewWindow } from './viewer.ts'
 
 const ms = (name:string, fallback:number) => {
@@ -164,7 +164,8 @@ export class Broker {
       const {view, fresh} = await this.view(s)
       const result = await view.watch({
         start: optional(req.start) ?? (fresh ? s.position ?? 0 : undefined),
-        seconds: clamp(req.seconds, 1, 180, 60), frames: Math.round(clamp(req.frames, 0, 8, 4)),
+        seconds: clamp(req.seconds, 1, 180, 60),
+        frames: Math.round(clamp(req.frames, watchFrames.minimum, watchFrames.maximum, watchFrames.default)),
         rate: clamp(req.rate, 0.5, 2, 1), width: Math.round(clamp(req.width, 240, 1280, 640)),
       })
       s.position = result.to

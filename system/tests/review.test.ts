@@ -231,6 +231,22 @@ test('parallel sessions watch the review in separate silent windows without dist
   assert.ok(!existsSync(socket), '空闲后代理退出')
 })
 
+test('review_watch samples 12 frames by default and accepts up to 16', {skip}, async t => {
+  const v = viewer()
+  t.after(() => { v.child.stdin!.end() })
+  const {tools} = (await v.rpc('tools/list')).result
+  const frames = tools.find((tool:any) => tool.name === 'review_watch').inputSchema.properties.frames
+  assert.equal(frames.default, 12)
+  assert.equal(frames.maximum, 16)
+
+  for (const [args, count] of [[{}, 12], [{frames: 16}, 16], [{frames: 8}, 8], [{frames: 0}, 0]] as const) {
+    const segment = await v.tool('review_watch', {start: 0, seconds: 4, rate: 2, ...args})
+    assert.ok(!segment.error, segment.text)
+    assert.equal(segment.images.length, count, segment.text)
+    assert.ok(segment.images.every(jpeg))
+  }
+})
+
 test('zero linger still accepts the first client and reports an unreachable Chrome', {skip}, async () => {
   const v = viewer({CONTENT_RSI_V4_CHROME: 'ws://127.0.0.1:9/devtools/browser/none', CONTENT_RSI_V4_CHROME_LINGER_MS: '0',
     CONTENT_RSI_V4_REVIEW_SOCKET: join(root, 'u', 'broker.sock')})

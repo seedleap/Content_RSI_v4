@@ -1,7 +1,7 @@
 // MCP server for the first Codex turn. It can only show the review link that
 // make passed in, in this session's own Chrome window.
 import { createInterface } from 'node:readline'
-import { BrokerClient, ensureBroker } from './client.ts'
+import { BrokerClient, ensureBroker, watchFrames } from './client.ts'
 import type { Frame } from './viewer.ts'
 
 const url = process.env.CONTENT_RSI_V4_REVIEW_URL ?? ''
@@ -17,7 +17,7 @@ const tools = [
     inputSchema: {type: 'object', properties: {
       start: number('起始秒数，省略则接着上次', 0, 86400),
       seconds: number('本段播放秒数，默认 60，最多 180', 1, 180),
-      frames: {type: 'integer', description: '本段截取画面数，默认 4，最多 8', minimum: 0, maximum: 8},
+      frames: {type: 'integer', description: `本段截取画面数，默认 ${watchFrames.default}，最多 ${watchFrames.maximum}`, ...watchFrames},
       rate: number('播放倍速，默认 1，0.5 到 2', 0.5, 2),
     }, additionalProperties: false}},
   {name: 'review_frame', description: '暂停状态下查看一帧高清画面，可指定秒数，用于看清界面、数值和细节。',
