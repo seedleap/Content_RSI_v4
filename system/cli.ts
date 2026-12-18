@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { defaultActor, finished, resumeCheck, runTurns } from './workshop/codex.ts'
@@ -15,13 +16,15 @@ import { noRevision, revise } from './revision.ts'
 import { recommend } from './recommend/index.ts'
 import { probeReview } from './review/client.ts'
 import { login, loginPage } from './review/login.ts'
+import { blindExisting, blindStatus } from './blind/standalone.ts'
 
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   make <公开测评链接> [--local-only] [--id game_MMDD_NNNN] [--card 首发实验草稿]
        有首发实验时传 --card，第二轮才注入对应实验配置。
-       每次新建一款游戏，验收后默认公开发布到测试号和正式号。
+       每次新建一款游戏。接入后另开新会话盲玩，报告交原会话自行决定是否优化，
+       验收后默认公开发布到测试号和正式号。
        首个核心操作未经回放证实时只做本地成品，不自动公开。
        --local-only 仅做本地成品。--id 指定未使用的新编号。
   revise <编号> --card 文件 | --plain | --restore | --restore-from 改版编号    准备实验、普通改版或恢复指定改版前的版本
@@ -29,6 +32,10 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   revise <编号> --status | --check | --cancel | --publish   --publish 实际提交原双号
   resume <编号>   制作中断后按原会话、原工作区和已完成阶段续作，沿用原发布模式
   check <编号>    按原编号复验接入完成但未签收的作品，不重做，不发布
+  blind <编号> [--status]
+       已签收作品单独盲玩：新会话只看画面、竖屏触控，报告交原制作会话自行决定是否优化。
+       在同作改版副本上进行，有改动按 revise --check 验收，不发布。中断后再次运行续办。
+       --status 只读最近一次盲玩
   status <编号>   查本机制作记录与两端最近回执
   play <编号>     启动本地试玩，按 Ctrl+C 停止
   publish <编号>  公开发布已验收成品或核对上次未决任务。首发前按实机画面让 AI 绘制封面并固定
@@ -73,13 +80,25 @@ function acceptance(g:Game) {
   return {evidence,tool,self,unverified}
 }
 
+// 制作中的盲玩：报告、原会话的答复，以及它是否改动了作品。
+function blindOf(dir:string, g:Game) {
+  const b = g.blind
+  if (!b) return undefined
+  const file = (name:string) => {
+    const path = join(dir,'runs',b.runId,name)
+    return existsSync(path) ? path : undefined
+  }
+  return {status:b.status,thread:b.thread,frames:b.frames,touches:b.touches,changed:b.changed,problem:b.problem,
+    report:file('blind.md'),reply:file('reply.md')}
+}
+
 // Read receipts separately from the local build. A partial release must never
 // turn a good build into a failed production, or an old receipt into a new one.
 function summary(dir:string, g:Game) {
   const {gameId,status,current,problem,threadId} = g
   const play = current ? 'npm run -s v4 -- play '+gameId : undefined
   const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,
-    problem,play,resume:hint(dir,g),acceptance:acceptance(g),...launchPaths(dir,g)}
+    problem,play,resume:hint(dir,g),acceptance:acceptance(g),blind:blindOf(dir,g),...launchPaths(dir,g)}
   try {
     const staging = latest(dir,'staging'), prod = latest(dir,'prod')
     const both = [staging,prod]
@@ -113,13 +132,15 @@ function failure(dir:string, g:Game, e:unknown) {
 }
 
 function print(row:{gameId:string,status?:string,url?:string,problem?:string,play?:string,resume?:string,
-  publication?:string,releases?:ReturnType<typeof summary>['releases'],repairs?:number,cover?:{file:string},acceptance?:ReturnType<typeof acceptance>}) {
+  publication?:string,releases?:ReturnType<typeof summary>['releases'],repairs?:number,cover?:{file:string},acceptance?:ReturnType<typeof acceptance>,
+  blind?:ReturnType<typeof blindOf>}) {
   if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
   const {staging,prod} = row.releases ?? {}
   const result = row.url || (row.publication==='live' ? '双号已上线' :
     row.publication==='local-only' ? '本地已验收' : row.publication==='incomplete' ? '发布未完成' : row.status)
   const core = row.acceptance && (row.acceptance.evidence.core==='verified' ? '首个核心操作已回放' : '首个核心操作未证实')
-  console.log([row.gameId,result,core,
+  const blind = row.blind && (row.blind.status==='skipped' ? '未盲玩' : row.blind.changed ? '盲玩后已优化' : '已盲玩')
+  console.log([row.gameId,result,core,blind,
     staging && '测试号 '+staging.status,prod && '正式号 '+prod.status,prod?.url ?? staging?.url,
     row.problem,row.play,row.resume,row.cover && '封面 '+row.cover.file].filter(Boolean).join('  '))
 }
@@ -176,7 +197,7 @@ async function make(value:string, args:string[]) {
   installedRoomCheck()
   if(values.card!==undefined && !values.card.trim())throw new Error('缺少实验草稿路径')
   await watchable(url)
-  const g = create(root,value,defaultActor,{id,localOnly:values['local-only']===true,card:values.card})
+  const g = create(root,value,defaultActor,{id,localOnly:values['local-only']===true,card:values.card,blind:true})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
   try {
@@ -250,6 +271,34 @@ async function cover(dir:string, args:string[]) {
   })
 }
 
+// 已签收作品单独盲玩，沿用同作改版副本。只读查询不加锁，也不调用模型。
+const outcomes:Record<string,string> = {checked:'盲玩后改版已验收',unchanged:'盲玩后原会话未改动',failed:'盲玩后改版验收未通过',
+  skipped:'未能盲玩',abandoned:'盲玩已作废',pending:'盲玩未完成'}
+function printBlind(row:ReturnType<typeof blindStatus>|{gameId:string,problem:string}) {
+  if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
+  const r = row as Partial<ReturnType<typeof blindStatus>> & {gameId:string,problem?:string}
+  console.log([r.gameId,r.outcome && outcomes[r.outcome],r.report && '报告 '+r.report,r.reply && '答复 '+r.reply,
+    r.next && '获授权后公开：'+r.next,r.problem].filter(Boolean).join('  '))
+}
+async function blind(dir:string, args:string[]) {
+  if (args.length>1 || (args.length===1 && args[0]!=='--status')) throw new Error(help)
+  if (args[0]==='--status') return printBlind(blindStatus(dir))
+  recoverLock(dir)
+  await withLock(dir,async () => {
+    recoverSwitch(dir)
+    try {
+      const result = await blindExisting(dir,signal,log)
+      if (!['checked','unchanged'].includes(result.outcome) && !signal.aborted) process.exitCode = 1
+      printBlind(result)
+    } catch (e) {
+      if (!signal.aborted) process.exitCode = 1
+      let row:Parameters<typeof printBlind>[0] = {gameId:readGame(dir).gameId,problem:message(e)}
+      try { row = {...blindStatus(dir),problem:message(e)} } catch { /* no run was started */ }
+      printBlind(row)
+    }
+  })
+}
+
 async function recommendation(args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
     pid:{type:'string',multiple:true}, status:{type:'boolean'}, apply:{type:'boolean'}, vv:{type:'string'},
@@ -289,6 +338,7 @@ async function main([command,value,...args]:string[]) {
     return console.log(JSON.stringify(result))
   }
   if (command==='cover') return cover(gamePath(root,value),args)
+  if (command==='blind') return blind(gamePath(root,value),args)
   const expiredControl=command==='publish' && args.length===1 && args[0]==='--expired-control'
   if (args.length && !expiredControl || !['status','play','publish','resume','check'].includes(command)) throw new Error(help)
   const dir = gamePath(root,value)

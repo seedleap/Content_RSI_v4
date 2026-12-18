@@ -33,7 +33,8 @@ export function bind(g:Game, id?:string){
   g.threadId=id
 }
 
-export function create(root:string,link:string,actor:Actor,opts:{id?:string,title?:string,localOnly?:boolean,card?:string}={}){
+// blind 为真时接入后自动盲玩，提示词随方法记录固定。make 总是开启，旧作品没有这一步。
+export function create(root:string,link:string,actor:Actor,opts:{id?:string,title?:string,localOnly?:boolean,card?:string,blind?:boolean}={}){
   const url=reviewLink(link)
   mkdirSync(root,{recursive:true})
   const at=now(), gameId=opts.id??nextGameId(root,new Date(at))
@@ -44,7 +45,8 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,titl
   if(lstatSync(dir,{throwIfNoEntry:false}))throw new Error('该编号已存在，请换新编号')
   const temp=mkdtempSync(join(root,'.new-'))
   try{
-    const g:Game={schemaVersion:1,gameId,title,url,localOnly:opts.localOnly,createdAt:at,updatedAt:at,status:'creating',run:beginRun(temp,actor)}
+    const g:Game={schemaVersion:1,gameId,title,url,localOnly:opts.localOnly,createdAt:at,updatedAt:at,status:'creating',
+      run:beginRun(temp,actor,{blind:opts.blind})}
     if(opts.card)registerLaunch(temp,g,opts.card)
     logState(temp,g,'started')
     renameSync(temp,dir)

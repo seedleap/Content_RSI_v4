@@ -12,7 +12,7 @@ import { join, sep } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { copySource, digestSource, gamePath, repo, writeJSON } from '../workshop/files.ts'
 import { bind, create, fail, instructions, integrate, savePrototype } from '../workshop/game.ts'
-import { logState, readGame } from '../workshop/ledger.ts'
+import { logState, readGame, readMethod } from '../workshop/ledger.ts'
 import { openDraft } from '../workshop/workspace.ts'
 import { fakeReview } from './fake-review.ts'
 
@@ -142,6 +142,8 @@ for(const interrupt of ['sigint','kill'] as const){
     const before=readGame(f.dir)
     assert.equal(before.threadId,A)
     assert.equal(before.localOnly,true)
+    // make fixes blind play after integration, with the verbatim prompt, when the game is created.
+    assert.equal(readMethod(f.dir,before.run.methodId).blind,'请你从竖屏手机玩家视角试玩这个游戏，给出你的修改建议。')
     assert.equal(before.status,interrupt==='kill'?'creating':'interrupted')
     assert.ok(before.draft && !before.prototype && !before.current)
     assert.equal(existsSync(join(f.dir,'.writer')),interrupt==='kill')

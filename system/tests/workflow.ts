@@ -8,6 +8,7 @@ import { checkSharedScene } from './presence.ts'
 import { repo, digestSource } from '../workshop/files.ts'
 import { cleanEnv } from '../workshop/runtime.ts'
 import { fakeReview } from './fake-review.ts'
+import { blindReport } from './probe.ts'
 
 const root=realpathSync(mkdtempSync(join(tmpdir(),'Content_RSI_v4-workflow-')))
 const games=join(root,'games'), review='https://example.org/review'
@@ -161,7 +162,9 @@ try{
   assert.equal(game.current.digest,digestSource(join(home,'current')))
   assert.deepEqual(readdirSync(games),[gameId])
   const history=readFileSync(turns,'utf8')
-  assert.deepEqual(history.trim().split('\n'),['create kill','create','integrate drop','integrate','repair sigint','repair'])
+  // After integration a new session played the real game blind through the phone, and the
+  // original session read its report before the first check. Neither is repeated by resume.
+  assert.deepEqual(history.trim().split('\n'),['create kill','create','integrate drop','integrate','blind','reply','repair sigint','repair'])
   assert.equal(readFileSync(join(root,'interrupts'),'utf8'),'')
   // A delivered local game has nothing left to resume: no new turn, no release.
   assert.equal(cli(0,'resume',gameId).publication,'local-only')
@@ -178,10 +181,17 @@ try{
   const events=readFileSync(join(home,'runs',ledger(gameId).run.runId,'events.jsonl'),'utf8')
   // Frames seen before the crash count toward round one's viewing record.
   assert.match(events,/首轮看到测评画面 24 张，连续播放 1:00 \/ 全长 1:15/)
+  assert.match(events,/盲玩完成：看到画面 3 张，触控 1 次/)
+  assert.match(events,/原会话按盲玩反馈改动了作品，接着验收/)
+  assert.equal(game.blind.status,'played')
+  assert.equal(game.blind.thread,'33333333-3333-3333-3333-333333333333')
+  assert.equal(game.blind.changed,true)
+  assert.equal(readFileSync(game.blind.report,'utf8'),blindReport)
+  assert.match(readFileSync(join(home,'current','README.md'),'utf8'),/Blind play: the counter now explains itself\./)
   assert.match(events,/两个独立客户端同在房间/)
   assert.match(events,/首个核心操作回放通过/)
   assert.equal(readFileSync(join(home,'current','src/events.ts'),'utf8'),readFileSync(join(repo,'method/foundation/1214/src/events.ts'),'utf8'))
-  console.log('首轮崩溃、接入断线和返修中断后，按编号续作仍在同一会话完成原型、接入和一次返修。首次验收恢复底座文件、双端同房，首个核心操作未证实后返修，复验回放通过。再次续作不重做也不发布')
+  console.log('首轮崩溃、接入断线和返修中断后，按编号续作仍在同一会话完成原型、接入和一次返修。接入后新会话用竖屏触控盲玩真实游戏，报告交原会话处理后再验收。首次验收恢复底座文件、双端同房，首个核心操作未证实后返修，复验回放通过。再次续作不重做也不发布')
 
   const project=join(home,'work','loopit')
   for(const cwd of [project,join(project,'server')]){
