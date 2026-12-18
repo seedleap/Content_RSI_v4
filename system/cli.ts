@@ -16,7 +16,7 @@ import { noRevision, revise } from './revision.ts'
 import { recommend } from './recommend/index.ts'
 import { probeReview } from './review/client.ts'
 import { login, loginPage } from './review/login.ts'
-import { blindExisting, blindStatus } from './blind/standalone.ts'
+import { blindExisting, latestBlind } from './blind/standalone.ts'
 
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
@@ -32,10 +32,8 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   revise <编号> --status | --check | --cancel | --publish   --publish 实际提交原双号
   resume <编号>   制作中断后按原会话、原工作区和已完成阶段续作，沿用原发布模式
   check <编号>    按原编号复验接入完成但未签收的作品，不重做，不发布
-  blind <编号> [--status]
-       已签收作品单独盲玩：新会话只看画面、竖屏触控，报告交原制作会话自行决定是否优化。
-       在同作改版副本上进行，有改动按 revise --check 验收，不发布。中断后再次运行续办。
-       --status 只读最近一次盲玩
+  blind <编号>     已签收作品单独盲玩：在外层用 revise 准备的改版副本上另开新会话试玩，
+                  报告和试玩会话 ID 交原制作会话自行决定是否优化。不验收，不发布，中断后再次运行续办
   status <编号>   查本机制作记录与两端最近回执
   play <编号>     启动本地试玩，按 Ctrl+C 停止
   publish <编号>  公开发布已验收成品或核对上次未决任务。首发前按实机画面让 AI 绘制封面并固定
@@ -80,16 +78,17 @@ function acceptance(g:Game) {
   return {evidence,tool,self,unverified}
 }
 
-// 制作中的盲玩：报告、原会话的答复，以及它是否改动了作品。
+// 最近一次盲玩：单独盲玩优先，否则是制作中的那次。列出报告、原会话的答复和它是否改动了作品。
 function blindOf(dir:string, g:Game) {
+  const alone = latestBlind(dir)
+  if (alone) return alone
   const b = g.blind
   if (!b) return undefined
   const file = (name:string) => {
     const path = join(dir,'runs',b.runId,name)
     return existsSync(path) ? path : undefined
   }
-  return {status:b.status,thread:b.thread,frames:b.frames,touches:b.touches,changed:b.changed,problem:b.problem,
-    report:file('blind.md'),reply:file('reply.md')}
+  return {status:b.status,thread:b.thread,problem:b.problem,report:file('blind.md'),reply:file('reply.md'),changed:b.changed}
 }
 
 // Read receipts separately from the local build. A partial release must never
@@ -271,31 +270,23 @@ async function cover(dir:string, args:string[]) {
   })
 }
 
-// 已签收作品单独盲玩，沿用同作改版副本。只读查询不加锁，也不调用模型。
-const outcomes:Record<string,string> = {checked:'盲玩后改版已验收',unchanged:'盲玩后原会话未改动',failed:'盲玩后改版验收未通过',
-  skipped:'未能盲玩',abandoned:'盲玩已作废',pending:'盲玩未完成'}
-function printBlind(row:ReturnType<typeof blindStatus>|{gameId:string,problem:string}) {
-  if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
-  const r = row as Partial<ReturnType<typeof blindStatus>> & {gameId:string,problem?:string}
-  console.log([r.gameId,r.outcome && outcomes[r.outcome],r.report && '报告 '+r.report,r.reply && '答复 '+r.reply,
-    r.next && '获授权后公开：'+r.next,r.problem].filter(Boolean).join('  '))
-}
+// 已签收作品单独盲玩。改版副本由外层准备，验收和发布也由外层决定。
 async function blind(dir:string, args:string[]) {
-  if (args.length>1 || (args.length===1 && args[0]!=='--status')) throw new Error(help)
-  if (args[0]==='--status') return printBlind(blindStatus(dir))
+  if (args.length) throw new Error(help)
   recoverLock(dir)
   await withLock(dir,async () => {
     recoverSwitch(dir)
+    let row:{gameId:string,status?:string,report?:string,reply?:string,problem?:string}
     try {
-      const result = await blindExisting(dir,signal,log)
-      if (!['checked','unchanged'].includes(result.outcome) && !signal.aborted) process.exitCode = 1
-      printBlind(result)
+      row = await blindExisting(dir,signal,log)
+      if (!row.reply && !signal.aborted) process.exitCode = 1
     } catch (e) {
       if (!signal.aborted) process.exitCode = 1
-      let row:Parameters<typeof printBlind>[0] = {gameId:readGame(dir).gameId,problem:message(e)}
-      try { row = {...blindStatus(dir),problem:message(e)} } catch { /* no run was started */ }
-      printBlind(row)
+      row = {gameId:readGame(dir).gameId,...latestBlind(dir),problem:message(e)}
     }
+    if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
+    console.log([row.gameId,row.reply ? '盲玩报告已交原会话' : row.status==='skipped' ? '未能盲玩' : '盲玩未完成',row.report && '报告 '+row.report,
+      row.reply && '答复 '+row.reply,row.problem].filter(Boolean).join('  '))
   })
 }
 

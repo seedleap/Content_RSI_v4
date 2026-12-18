@@ -32,7 +32,7 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 ## 流程说明（用于先讲计划）
 
 1. **制作**　同一个制作会话看测评原视频，先做原型，封存后接入 Loopit 底座。看不到测评画面就停止。
-2. **盲玩**　接入后另开一个全新会话，只看画面、用竖屏触控试玩，报告和试玩会话 ID 交回原会话，由它自主决定是否优化。只盲玩一次。
+2. **盲玩**　接入后另开一个全新会话试玩运行中的游戏，报告和试玩会话 ID 交回原会话，由它自主决定是否优化。只盲玩一次。
 3. **验收**　工坊在临时副本检查底座固定文件、构建、官方房间检查、双端同房和首个核心操作回放。失败由原会话返修一次，仍失败就留档退出。
 4. **发布**　默认在验收通过且首个核心操作已证实后，固定一张 AI 封面，先发测试号，确认公开后再发正式号。`--local-only` 停在本地验收。
 
@@ -47,7 +47,7 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 - **编号与结果**　`status`、`publication`（`live` 双号已公开，`local-only` 本地已验收，`incomplete` 发布未完成），失败时附 `problem`。
 - **试玩方式**　`play` 字段给出的命令。
 - **验收范围**　分列 `acceptance.tool`（工坊实测）、`acceptance.self`（会话自报）和 `acceptance.unverified`（未验证）。`acceptance.evidence.core` 为 `verified` 才算证实首个核心操作。
-- **盲玩**　`blind.status`（`played` 已盲玩，`skipped` 游戏未能启动而未盲玩）、`blind.changed`（原会话是否据报告改动了作品）和 `blind.report` 报告路径。盲玩是试玩反馈，不计入验收范围。
+- **盲玩**　`blind.status`（`played` 已盲玩，`skipped` 游戏未能打开而未盲玩）、`blind.changed`（原会话是否据报告改动了作品）和 `blind.report` 报告路径。盲玩是试玩反馈，不计入验收范围。
 - **两端回执**　`releases.staging` 与 `releases.prod` 的状态、项目号和失败原因。已公开时附分享链接，有封面时附 `cover.file`。
 
 默认模式下首个核心操作未证实时，作品停在本地 `ready` 并以退出码 1 结束。如实说明未公开，建议用户试玩确认，用户要求公开后才运行 `npm run -s v4 -- publish <编号>`。

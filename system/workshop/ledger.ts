@@ -10,10 +10,7 @@ type Method = {
   actor:Actor, create:string, integrate:string, foundationHash:string, checksHash:string, blind?:string
 }
 // 本作制作中的盲玩结果。played 时报告在 runs/<runId>/blind.md，原会话的答复在 reply.md。
-export type BlindRecord = {
-  runId:string, status:'played'|'skipped', thread?:string, frames?:number, touches?:number,
-  problem?:string, changed?:boolean
-}
+export type BlindRecord = {runId:string, status:'played'|'skipped', thread?:string, problem?:string, changed?:boolean}
 export type Snapshot = {runId:string, methodId:string, digest:string}
 // 工坊自己测到的玩法证据。core 为 verified 才表示真实触控后底座在正式局记录了首个核心操作。
 export type Evidence = {core:'verified', action:string, steps:number} | {core:'unverified', problem:string}
