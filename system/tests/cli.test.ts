@@ -44,7 +44,7 @@ function sandbox(t:TestContext) {
 test('the CLI exposes its operations and rejects unsupported options before creation',t=>{
   const {cli,game}=sandbox(t)
   const usage=cli(0,'--help').stdout
-  for (const verb of ['make','resume','check','status','play','publish','cover','recommend','login','revise']) assert.match(usage,new RegExp('  '+verb+' '))
+  for (const verb of ['make','resume','check','status','play','publish','cover','recommend','login','revise','blind']) assert.match(usage,new RegExp('  '+verb+' '))
   assert.match(cli(1,'make',url,'--card',' ').stderr,/缺少实验草稿路径/)
   cli(1,'make',url,'--id',id,'--notify')
   cli(1,'make',url,'--id','../escape')
@@ -56,6 +56,9 @@ test('the CLI exposes its operations and rejects unsupported options before crea
   cli(1,'status','..')
   cli(1,'cover',id,'--redraw')
   cli(1,'cover','..','--redraw')
+  cli(1,'blind',id,'--publish')
+  cli(1,'blind',id,'--status','--status')
+  cli(1,'blind','..')
   assert.ok(!existsSync(game))
 })
 
@@ -82,8 +85,14 @@ test('the make-game skill routes dispatch through real commands and keeps AGENTS
   assert.ok(preflight && text('system/feedback.py').includes("'--first'"))
   // Fields the report relies on are the ones status prints.
   const cli_=text('system/cli.ts')
-  for (const field of ['publication','releases','acceptance','play','resume','problem'])
+  for (const field of ['publication','releases','acceptance','play','resume','problem','blind'])
     assert.ok(skill.includes('`'+field) && cli_.includes(field),field)
+  // Blind play of a signed game is routed by the iteration skill, through the real command.
+  const iteration=text('.agents/skills/loopit-content-iteration/SKILL.md')
+  const blind=[...iteration.matchAll(/`(npm run -s v4 -- blind [^`]+)`/g)].map(m=>m[1])
+  assert.ok(blind.length && blind.every(s=>s.startsWith('npm run -s v4 -- blind "$GAME"')),'迭代 Skill 应给出 blind 命令')
+  assert.match(usage,/  blind <编号> \[--status\]/)
+  assert.ok(iteration.includes('--status') && usage.includes('--status'))
 })
 
 test('make requires exactly one public URL before starting a game',t=>{

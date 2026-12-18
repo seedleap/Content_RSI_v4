@@ -5,8 +5,14 @@ import { assertDigest, copySource, readJSON, repo, sha, validGame, writeJSON } f
 import { foundationDigest } from './foundation.ts'
 
 export type Actor = { model:string, effort:string }
+// blind 是接入后盲玩的原句提示词。只有建档时启用盲玩的作品才有，旧作品续作不补做。
 type Method = {
-  actor:Actor, create:string, integrate:string, foundationHash:string, checksHash:string
+  actor:Actor, create:string, integrate:string, foundationHash:string, checksHash:string, blind?:string
+}
+// 本作制作中的盲玩结果。played 时报告在 runs/<runId>/blind.md，原会话的答复在 reply.md。
+export type BlindRecord = {
+  runId:string, status:'played'|'skipped', thread?:string, frames?:number, touches?:number,
+  problem?:string, changed?:boolean
 }
 export type Snapshot = {runId:string, methodId:string, digest:string}
 // 工坊自己测到的玩法证据。core 为 verified 才表示真实触控后底座在正式局记录了首个核心操作。
@@ -22,7 +28,8 @@ export type Game = {
     repairs:number, inputTokens:number|null, outputTokens:number|null
   },
   prototype?:Snapshot, current?:Snapshot, problem?:string, evidence?:Evidence & Legacy & {digest:string},
-  launchTrial?:{runId:string,hash:string,clientHashes:Record<string,string>}
+  launchTrial?:{runId:string,hash:string,clientHashes:Record<string,string>},
+  blind?:BlindRecord
 }
 export const now = ()=>new Date().toISOString()
 export function checkHash(){
@@ -42,11 +49,12 @@ export function heldReason(g:Game){
   if(e?.core==='verified')return
   return '首个核心操作未经工坊回放证实，未自动公开。人工试玩确认后运行 publish。'+(e?.problem??'缺少验收证据')
 }
-export function beginRun(dir:string, actor:Actor):Game['run'] {
+export function beginRun(dir:string, actor:Actor, opts:{blind?:boolean}={}):Game['run'] {
   const prompt=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8')
   const method:Method={
     actor,create:prompt('create'),integrate:prompt('integrate').trim(),
-    foundationHash:foundationDigest(),checksHash:checkHash()
+    foundationHash:foundationDigest(),checksHash:checkHash(),
+    ...(opts.blind ? {blind:prompt('blind').trim()} : {}),
   }
   writeJSON(join(dir,'method.json'),method)
   return {runId:randomUUID(),methodId:sha(JSON.stringify(method)),phase:'create',repairs:0,inputTokens:null,outputTokens:null}

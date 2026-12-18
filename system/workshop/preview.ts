@@ -15,7 +15,8 @@ async function install(dir:string, signal:AbortSignal) {
 }
 
 // Never install dependencies into an archived build. Verify the copy before executing it.
-async function launch(source:string, digest:string, signal:AbortSignal) {
+// play and blind play both run a temporary copy, so the source itself is never touched.
+export async function launch(source:string, digest:string, signal:AbortSignal) {
   signal.throwIfAborted()
   const tmp = mkdtempSync(join(tmpdir(), 'Content_RSI_v4-preview-'))
   let stop:(()=>Promise<void>)|undefined
