@@ -51,7 +51,7 @@
 
 验证：实机试听并修正声音缺失、失真及混音问题。
 
-在玩家的关键操作得到确认时，用 `@seedleap/loopit-runtime` 的 `useVibration` 提供适度的震动反馈，设备不支持时静默跳过。
+按照游戏需要，可以用 `@seedleap/loopit-runtime` 的 `useVibration` 提供适度的震动反馈
 
 ## 流畅
 
