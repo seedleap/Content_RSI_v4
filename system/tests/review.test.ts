@@ -1,29 +1,34 @@
-// Review windows in a temporary Chrome profile. A local HTTPS page behaves like a
-// pushy video site: it tries to autoplay, pauses other tabs, and moves on to
-// another work at the end. The real desktop Chrome and its login are never used.
+// The workshop's own Chrome on a temporary profile. A local HTTPS page behaves like a
+// pushy video site: it tries to autoplay, pauses other windows, and moves on to
+// another work at the end. The user's everyday Chrome and its login are never used.
+// A wrapper stands in for Chrome: it maps the fixture host, keeps even the login window
+// headless and opens a debugging port, so the test can look inside the broker's Chrome.
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { createReadStream, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { createReadStream, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:https'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { after, before, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { Chrome, chromeEndpoint } from '../review/cdp.ts'
-import { endReview } from '../review/client.ts'
+import { Chrome } from '../review/cdp.ts'
+import { endReview, probeReview, reviewSocket } from '../review/client.ts'
+import { login } from '../review/login.ts'
 import { viewed } from '../review/record.ts'
 
 const binary = process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
   : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'].find(existsSync) ?? ''
 const skip = (!existsSync(binary) || process.platform === 'win32') && '需要本机 Chrome'
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'v4-review-')))
-const socket = join(root, 's', 'broker.sock')
+const profile = join(root, 'profile'), wrapper = join(root, 'chrome')
+const socket = reviewSocket(profile)
 const host = 'review.example.test'
-let browser:ChildProcess|undefined, server:ReturnType<typeof createServer>|undefined
-let endpoint = '', review = '', observer:Chrome
+let server:ReturnType<typeof createServer>|undefined
+let site = '', review = '', observer:Chrome|undefined, observed = ''
 const servers:ChildProcess[] = []
+const env = process.env
 
 const page = `<!doctype html><meta charset=utf-8><title>测试测评</title><meta name=description content="一段用于验证的测评">
 <video id=v src="/clip.mp4" playsinline style="width:320px"><track kind=subtitles srclang=zh src="/clip.vtt" default></video>
@@ -40,8 +45,8 @@ v.addEventListener('ended', () => { location.href = '/other/' })
 v.muted = location.search === '?muted'
 v.play().catch(() => {})
 </script>`
-// The user's own tab on the same site, outside this system.
-const mine = `<!doctype html><title>我的标签页</title><script>
+// Another window on the same site in the same workshop browser, such as another production's.
+const mine = `<!doctype html><title>其他窗口</title><script>
 window.heard = 0
 const channel = new BroadcastChannel('player')
 channel.onmessage = () => heard++
@@ -65,42 +70,65 @@ before(async () => {
       return createReadStream(clip, {start, end}).pipe(res)
     }
     if (req.url === '/clip.vtt') return res.writeHead(200, {'content-type': 'text/vtt'}).end(vtt)
+    if (req.url === '/black.mp4') return res.writeHead(200, {'content-type': 'video/mp4'}).end(readFileSync(join(import.meta.dirname, 'fixtures/black.mp4')))
+    const remote = req.url === '/cross-black/' ? 'black' : req.url === '/cross-video/' ? 'clip' : undefined
+    if (remote) return res.writeHead(200, {'content-type': 'text/html'}).end(
+      `<video src="https://media.example.test:${port}/${remote}.mp4" playsinline></video>`)
     res.writeHead(200, {'content-type': 'text/html; charset=utf-8'}).end(req.url?.startsWith('/review/') ? page
-      : req.url?.startsWith('/mine/') ? mine : '<title>其他作品</title>')
+      : req.url?.startsWith('/mine/') ? mine
+      : req.url?.startsWith('/black/') ? '<!doctype html><title>黑屏</title><video src="/black.mp4" playsinline></video>'
+      : '<title>其他作品</title>')
   })
   await new Promise<void>(ok => server!.listen(0, '127.0.0.1', ok))
   const port = (server.address() as {port:number}).port
-  review = `https://${host}:${port}/review/`
-  const profile = join(root, 'profile')
-  // Keep the fixture off the speakers without changing the player's media state.
-  browser = spawn(binary, ['--headless=new', '--mute-audio', '--user-data-dir=' + profile, '--remote-debugging-port=0', '--no-first-run',
-    '--no-default-browser-check', '--use-mock-keychain', '--password-store=basic', '--ignore-certificate-errors',
-    '--host-resolver-rules=MAP ' + host + ' 127.0.0.1', 'about:blank'], {stdio: 'ignore'})
-  const file = join(profile, 'DevToolsActivePort')
-  for (let i = 0; i < 150 && !existsSync(file); i++) await sleep(100)
-  const [p, path] = readFileSync(file, 'utf8').trim().split('\n')
-  endpoint = 'ws://127.0.0.1:' + p + path
-  observer = await Chrome.connect(endpoint, 10000)
+  site = `https://${host}:${port}`
+  review = site + '/review/'
+  // Only this temporary test profile should use fake credential stores.
+  writeFileSync(wrapper, `#!/bin/sh
+for arg do
+  case "$arg" in --use-mock-keychain|--password-store=basic) exit 2 ;; esac
+done
+exec ${JSON.stringify(binary)} --headless=new --ignore-certificate-errors --use-mock-keychain --password-store=basic ` +
+    `"--host-resolver-rules=MAP ${host} 127.0.0.1, MAP media.example.test 127.0.0.1" --remote-debugging-port=0 "$@"\n`, {mode: 0o700})
+  // Brokers started from this process by probe and login use the same Chrome.
+  process.env = {...env, CONTENT_RSI_V4_REVIEW_CHROME: wrapper, CONTENT_RSI_V4_REVIEW_LINGER_MS: '1500'}
 })
 
 after(async () => {
+  process.env = env
   for (const child of servers) child.kill()
-  observer?.close()
-  if (browser && browser.exitCode === null) await new Promise(ok => { browser!.once('exit', ok); browser!.kill() })
+  await observer?.close()
   server?.close()
-  for (let i = 0; i < 40 && existsSync(socket); i++) await sleep(100)
+  for (let i = 0; i < 60 && existsSync(socket); i++) await sleep(100)
+  rmSync(dirname(socket), {recursive: true, force: true})
   rmSync(root, {recursive: true, force: true})
 })
 
+// The broker's current Chrome, found by the port file it writes into the profile.
+async function observe() {
+  for (let i = 0; i < 100; i++) {
+    try {
+      const [port, path] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').trim().split('\n')
+      const url = 'ws://127.0.0.1:' + port + path
+      if (observer?.open && observed === url) return observer
+      await observer?.close()
+      observer = await Chrome.connect(url, 2000)
+      observed = url
+      return observer
+    } catch { await sleep(100) }
+  }
+  throw new Error('工坊浏览器没有启动')
+}
+
 type Content = {type:string, text?:string, data?:string}
-function viewer(env:Record<string, string> = {}) {
+function viewer(extra:Record<string, string> = {}) {
   const session = randomUUID()
   const record = join(root, session + '.jsonl')
   const child = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../review/mcp.ts')], {
     stdio: ['pipe', 'pipe', 'inherit'],
-    env: {PATH: process.env.PATH ?? '', HOME: root, TMPDIR: root, CONTENT_RSI_V4_CHROME: endpoint,
+    env: {PATH: env.PATH ?? '', HOME: root, TMPDIR: root, CONTENT_RSI_V4_REVIEW_CHROME: wrapper, CONTENT_RSI_V4_REVIEW_PROFILE: profile,
       CONTENT_RSI_V4_REVIEW_URL: review, CONTENT_RSI_V4_REVIEW_SESSION: session, CONTENT_RSI_V4_REVIEW_SOCKET: socket,
-      CONTENT_RSI_V4_REVIEW_RECORD: record, CONTENT_RSI_V4_CHROME_LINGER_MS: '1500', ...env},
+      CONTENT_RSI_V4_REVIEW_RECORD: record, CONTENT_RSI_V4_REVIEW_LINGER_MS: '1500', ...extra},
   })
   servers.push(child)
   let next = 1
@@ -124,6 +152,7 @@ function viewer(env:Record<string, string> = {}) {
   return {session, record, child, rpc, tool}
 }
 async function windows() {
+  const observer = await observe()
   const {targetInfos} = await observer.send('Target.getTargets')
   const pages = targetInfos.filter((t:any) => t.type === 'page' && t.url.startsWith('https://' + host) && !t.url.includes('/mine/'))
   // A target that is closing can still be listed. Skip it once its window is gone.
@@ -135,6 +164,7 @@ async function windows() {
 }
 // Read the native media state from an isolated world, where the page cannot patch prototypes.
 async function inspect(targetId:string) {
+  const observer = await observe()
   const {sessionId} = await observer.send('Target.attachToTarget', {targetId, flatten: true})
   try {
     const {frameTree} = await observer.send('Page.getFrameTree', {}, sessionId)
@@ -151,6 +181,8 @@ async function inspect(targetId:string) {
         try { return ctx.destination instanceof AudioDestinationNode } finally { ctx.close() }
       })()`),
       volumeEvents: await read('volumeEvents'),
+      userAgent: await read('navigator.userAgent'),
+      webdriver: await read('navigator.webdriver'),
       heard: await read('window.heard'),
       saved: await read('localStorage.getItem("player-volume")', executionContextId),
       seen: await read('localStorage.getItem("player-volume")'),
@@ -160,7 +192,7 @@ async function inspect(targetId:string) {
 }
 const jpeg = (data:string) => Buffer.from(data, 'base64').subarray(0, 2).toString('hex') === 'ffd8'
 
-test('parallel review windows open on first use, respect each player’s audio settings and keep playback independent', {skip}, async () => {
+test('parallel productions share the headless workshop Chrome, each in its own window with independent playback', {skip}, async () => {
   const a = viewer(), b = viewer({CONTENT_RSI_V4_REVIEW_URL: review + '?muted'})
   for (const v of [a, b]) {
     const init = await v.rpc('initialize', {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'test', version: '1'}})
@@ -168,8 +200,8 @@ test('parallel review windows open on first use, respect each player’s audio s
     const names = (await v.rpc('tools/list')).result.tools.map((t:any) => t.name)
     assert.deepEqual(names, ['review_watch', 'review_frame'])
   }
-  assert.equal((await windows()).length, 0, '调用观看工具之前不开窗')
-  // No open call: the first look at the review opens the window and introduces it once.
+  assert.ok(!existsSync(socket), '调用观看工具之前不启动浏览器')
+  // No open call: the first look at the review starts Chrome, opens the window and introduces it once.
   const opened = await Promise.all([a.tool('review_frame'), b.tool('review_frame')])
   for (const o of opened) {
     assert.ok(!o.error, o.text)
@@ -182,12 +214,13 @@ test('parallel review windows open on first use, respect each player’s audio s
   const open = await windows()
   assert.equal(open.length, 2)
   assert.notEqual(open[0].windowId, open[1].windowId, '每个会话独立开窗')
+  const observer = await observe()
   const {targetId: user} = await observer.send('Target.createTarget', {url: review.replace('/review/', '/mine/'), newWindow: true})
   const {sessionId: userSession} = await observer.send('Target.attachToTarget', {targetId: user, flatten: true})
   const inUser = async (expression:string) => (await observer.send('Runtime.evaluate', {expression, returnByValue: true}, userSession)).result.value
   for (let i = 0; i < 50 && await inUser('typeof speak') !== 'function'; i++) await sleep(100)
 
-  // Both play at once while the site pauses itself, and the user's own tab broadcasts.
+  // Both play at once while the site pauses itself, and another window on the site broadcasts.
   const watching = Promise.all([
     a.tool('review_watch', {start: 0, seconds: 3, frames: 3}),
     b.tool('review_watch', {start: 6.5, seconds: 3, frames: 2, rate: 1.5}),
@@ -217,12 +250,13 @@ test('parallel review windows open on first use, respect each player’s audio s
     assert.equal(state.pageMuted, state.nativeMuted, '页面看到真实的静音状态')
     assert.equal(state.volumeEvents, Number(muted), '仅播放器主动静音时触发音量事件')
     assert.equal(state.nativeOutput, true, 'Web Audio 直接使用原生输出节点')
-    assert.equal(state.heard, 0, '测评窗口收不到其他标签页的消息')
+    assert.equal(state.heard, 0, '测评窗口收不到其他窗口的消息')
     assert.equal(state.seen, '0', '页面内的存储照常可用')
-    assert.equal(state.saved, null, '页面写入不进入用户资料')
+    assert.equal(state.saved, '0', '站点存储保存在工坊资料，网站的登录续期得以保留')
+    assert.doesNotMatch(state.userAgent, /Headless/, '页面看到普通 Chrome')
+    assert.equal(state.webdriver, false)
   }
-  assert.equal(await inUser('heard'), 0, '用户自己的标签页没有被测评窗口打扰')
-  assert.equal(await inUser('localStorage.getItem("player-volume")'), null)
+  assert.equal(await inUser('heard'), 0, '其他窗口没有被测评窗口打扰')
   await observer.send('Target.closeTarget', {targetId: user})
 
   const frame = await a.tool('review_frame', {at: 5})
@@ -263,8 +297,9 @@ test('parallel review windows open on first use, respect each player’s audio s
   assert.ok(seen.played > 2 && seen.played <= 3.2, String(seen.played))
   assert.match(seen.error!, /观看已结束/)
   assert.equal(viewed(b.record)!.frames, 1 + 2 + 1)
-  for (let i = 0; i < 60 && existsSync(socket); i++) await sleep(100)
+  for (let i = 0; i < 80 && existsSync(socket); i++) await sleep(100)
   assert.ok(!existsSync(socket), '空闲后代理退出')
+  assert.ok(!existsSync(join(profile, 'SingletonLock')), 'Chrome 随代理正常关闭，释放资料目录')
 })
 
 test('review_watch samples 12 frames by default and accepts up to 16', {skip}, async t => {
@@ -325,35 +360,103 @@ test('review_frame captures a paused sequence on the video timeline and stops at
     assert.ok((await v.tool('review_frame', args)).error)
 })
 
-test('zero linger still accepts the first client and reports an unreachable Chrome', {skip}, async () => {
-  const v = viewer({CONTENT_RSI_V4_CHROME: 'ws://127.0.0.1:9/devtools/browser/none', CONTENT_RSI_V4_CHROME_LINGER_MS: '0',
-    CONTENT_RSI_V4_REVIEW_SOCKET: join(root, 'u', 'broker.sock')})
+// Before any model is called, make plays a few seconds and looks at frames across the review.
+test('a probe plays the review and checks its pictures, and stops on a black or missing video', {skip}, async () => {
+  const seen = await probeReview(review, {profile})
+  assert.equal(seen.title, '测试测评')
+  assert.equal(seen.duration, 12)
+  assert.equal(seen.frames, 4)
+  assert.equal(seen.login, undefined, '只有 B 站核对登录')
+  await assert.rejects(probeReview(site + '/black/', {profile}), /画面全黑或没有内容/)
+  await assert.rejects(probeReview(site + '/other/', {profile, ready: 2000}), /没有出现可播放的视频：其他作品/)
+  assert.equal((await windows()).length, 0, '试看结束即关闭窗口')
+})
+
+test('probe inspects screenshots when cross-origin video cannot be read via canvas', {skip}, async () => {
+  const [good, black] = await Promise.allSettled([
+    probeReview(site + '/cross-video/', {profile}),
+    probeReview(site + '/cross-black/', {profile}),
+  ])
+  assert.equal(good.status, 'fulfilled')
+  assert.equal(good.value.frames, 4)
+  assert.equal(black.status, 'rejected')
+  assert.match(black.reason.message, /画面全黑或没有内容/)
+})
+
+test('cancelling a stalled probe promptly closes just that window', {skip}, async t => {
+  const watcher = viewer()
+  const controller = new AbortController()
+  t.after(async () => {
+    controller.abort()
+    const gone = new Promise(ok => watcher.child.once('exit', ok))
+    watcher.child.stdin!.end()
+    await gone
+  })
+  assert.equal((await watcher.tool('review_frame')).images.length, 1)
+  const waiting = probeReview(site + '/other/', {profile, signal: controller.signal, ready: 15000})
+  const closed = assert.rejects(waiting, /观看代理连接已断开|已取消|abort/i)
+  for (let i = 0; i < 50 && (await windows()).length !== 2; i++) await sleep(100)
+  assert.equal((await windows()).length, 2)
+  controller.abort()
+  for (let i = 0; i < 50 && (await windows()).length !== 1; i++) await sleep(100)
+  assert.equal((await windows()).length, 1)
+  await closed
+  assert.equal((await watcher.tool('review_frame', {at: 1})).images.length, 1)
+})
+
+// login is the only manual step. It needs the profile to itself, so a broker in use refuses
+// and an idle one steps aside. The login then serves headless productions.
+test('login takes over the workshop profile only when no production is watching and keeps the login', {skip}, async () => {
+  const signal = new AbortController().signal, logs:string[] = []
+  const v = viewer()
+  assert.ok(!(await v.tool('review_frame')).error)
+  await assert.rejects(login(site + '/mine/', signal, () => {}, profile), /有 1 个制作会话正在使用工坊浏览器/)
+  const gone = new Promise(ok => v.child.once('exit', ok))
+  v.child.stdin!.end()
+  await gone
+  await sleep(200)
+  const done = login(site + '/mine/', signal, s => logs.push(s), profile)
+  for (let i = 0; i < 100 && !logs.some(l => /请在打开的工坊浏览器窗口中登录/.test(l)); i++) await sleep(100)
+  assert.ok(logs.includes('已关闭空闲的工坊浏览器'), logs.join('\n'))
+  const expires = Date.now() / 1000 + 86400
+  await (await observe()).send('Storage.setCookies', {cookies: ['SESSDATA', 'DedeUserID'].map(name =>
+    ({name, value: 'fixture', domain: '.bilibili.com', path: '/', secure: true, expires}))})
+  assert.deepEqual(await done, {profile, bilibili: true})
+  assert.ok(logs.includes('B 站登录成功'))
+  assert.ok(!existsSync(join(profile, 'SingletonLock')))
+
+  // The cookies are in the profile for the next headless Chrome. One Chrome per profile at a time.
+  const chrome = await Chrome.launch(profile, {headless: true})
+  const {cookies} = await chrome.send('Storage.getCookies')
+  assert.deepEqual(cookies.filter((c:any) => c.domain === '.bilibili.com').map((c:any) => c.name).sort(), ['DedeUserID', 'SESSDATA'])
+  await assert.rejects(Chrome.launch(profile, {headless: true}), /资料目录正被另一个 Chrome 使用/)
+  await chrome.close()
+
+  // Already logged in: the window stays until the person closes it.
+  logs.length = 0
+  const again = login(site + '/mine/', signal, s => logs.push(s), profile)
+  for (let i = 0; i < 100 && !logs.length; i++) await sleep(100)
+  assert.match(logs[0], /B 站已登录/)
+  const observer = await observe()
+  for (const t of (await observer.send('Target.getTargets')).targetInfos)
+    if (t.type === 'page') await observer.send('Target.closeTarget', {targetId: t.targetId})
+  assert.deepEqual(await again, {profile, bilibili: true})
+})
+
+test('a missing Chrome is reported to the session and recorded', {skip}, async () => {
+  const other = join(root, 'other-profile')
+  const v = viewer({CONTENT_RSI_V4_REVIEW_CHROME: join(root, 'no-chrome'), CONTENT_RSI_V4_REVIEW_LINGER_MS: '0',
+    CONTENT_RSI_V4_REVIEW_PROFILE: other, CONTENT_RSI_V4_REVIEW_SOCKET: reviewSocket(other)})
   const r = await v.tool('review_watch')
   assert.ok(r.error)
-  assert.match(r.text, /chrome:\/\/inspect\/#remote-debugging/)
+  assert.match(r.text, /未找到 Google Chrome.*CONTENT_RSI_V4_REVIEW_CHROME/)
   assert.equal(r.images.length, 0)
   v.child.stdin!.end()
   // No frame reached the session, and the record says why.
   const seen = viewed(v.record)!
   assert.equal(seen.calls, 1)
   assert.equal(seen.frames, 0)
-  assert.match(seen.error!, /chrome:\/\/inspect\/#remote-debugging/)
-})
-
-test('Chrome discovery only accepts a local debugging connection', async t => {
-  const env = process.env
-  process.env = {...env, CONTENT_RSI_V4_CHROME: 'http://localhost:9222'}
-  t.after(() => { process.env = env })
-  let webSocketDebuggerUrl = 'ws://example.org/devtools/browser/not-local'
-  t.mock.method(globalThis, 'fetch', async (url:URL, init:RequestInit) => {
-    assert.equal(url.href, 'http://localhost:9222/json/version')
-    assert.equal(init.redirect, 'error')
-    return Response.json({webSocketDebuggerUrl})
-  })
-  await assert.rejects(chromeEndpoint(), /只能指向本机/)
-  webSocketDebuggerUrl = 'ws://127.0.0.1:9222/devtools/browser/local'
-  assert.equal(await chromeEndpoint(), webSocketDebuggerUrl)
-  // Nothing listening: say where to turn debugging on, not just that a fetch failed.
-  t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('fetch failed') })
-  await assert.rejects(chromeEndpoint(), /无法从 http:\/\/localhost:9222 读取 Chrome 调试连接.*chrome:\/\/inspect\/#remote-debugging/)
+  assert.match(seen.error!, /未找到 Google Chrome/)
+  for (let i = 0; i < 40 && existsSync(reviewSocket(other)); i++) await sleep(100)
+  rmSync(dirname(reviewSocket(other)), {recursive: true, force: true})
 })

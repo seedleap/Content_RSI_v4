@@ -230,8 +230,8 @@ const blind=(seen?:Parameters<typeof noteViewing>[1])=>async(req:Request)=>{
 test('a first round without review frames never produces a game, even with an index.html',async t=>{
   for(const [seen,reason] of [
     [undefined,/测评无法观看：首轮没有拿到测评视频画面，会话没有调用观看工具/],
-    [{tool:'review_watch',error:'未找到已开启远程调试的桌面 Chrome。请在本机 Chrome 打开 chrome://inspect/#remote-debugging'},
-      /测评无法观看：首轮没有拿到测评视频画面，观看工具报告：未找到已开启远程调试的桌面 Chrome.*remote-debugging/],
+    [{tool:'review_watch',error:'测评页面没有出现可播放的视频：视频去哪了呢？'},
+      /测评无法观看：首轮没有拿到测评视频画面，观看工具报告：测评页面没有出现可播放的视频：视频去哪了呢？/],
     [{tool:'review_watch',frames:0,from:0,to:60,duration:95},/测评无法观看：首轮没有拿到测评视频画面$/],
   ] as const){
     const {dir,g}=setup(t)

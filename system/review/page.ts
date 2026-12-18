@@ -1,5 +1,6 @@
 // Installed before any page script, and only in the review windows this system opens.
-// Each window controls playback independently. Chrome and the player handle audio.
+// Each window controls playback independently, even next to other productions' windows
+// in the same workshop browser. Chrome mutes the whole browser, so players keep their own setting.
 function install(key:string) {
   const host = globalThis as any
   const KEY = Symbol.for(key)
@@ -8,7 +9,7 @@ function install(key:string) {
   const rate = Object.getOwnPropertyDescriptor(P, 'playbackRate')!
   const play = P.play, pause = P.pause
   const pendingRateChanges = new WeakMap<Element, number>()
-  const s = {el: null as any, intent: 'paused', external: 0, hidden: 0}
+  const s = {el: null as any, intent: 'paused', external: 0}
   const native = (el:unknown):el is HTMLMediaElement => el instanceof HTMLMediaElement
   const media = (el:unknown):el is any => native(el) || (el instanceof Element && el.localName === 'bwp-video')
   const on = (type:string, fn:(el:any, e:Event)=>void, target:EventTarget = window) =>
@@ -21,7 +22,7 @@ function install(key:string) {
       e.stopImmediatePropagation()
     }
   })
-  // Another tab, a media key or the page itself must not change this window's playback.
+  // Another window or the page itself must not change this window's playback.
   on('play', el => {
     if (el !== s.el || s.intent !== 'paused') return
     s.external++
@@ -29,7 +30,6 @@ function install(key:string) {
   })
   on('pause', el => {
     if (el !== s.el || s.intent !== 'playing' || el.ended) return
-    if (document.visibilityState === 'hidden') { s.hidden++; return }
     s.external++
     setTimeout(() => { if (s.intent === 'playing' && el.paused) play.call(el).catch(() => {}) })
   })
@@ -39,20 +39,15 @@ function install(key:string) {
     s.intent = 'paused'
     e.stopImmediatePropagation()
   })
-  document.addEventListener('visibilitychange', () => {
-    const el = s.el
-    if (el && document.visibilityState === 'visible' && s.intent === 'playing' && el.paused && !el.ended)
-      play.call(el).catch(() => {})
-  }, true)
   try {
     const session = navigator.mediaSession
     session.setActionHandler = () => {}
     Object.defineProperty(session, 'metadata', {configurable: true, get: () => null, set() {}})
   } catch { /* no media session */ }
   host.open = () => null
-  // Cross-tab messages and site storage stay inside this window. Other sessions and the
-  // user's own tabs never hear about this playback, and the site's saved settings
-  // (volume, quality, autoplay, history position) in the user's profile are left as they were.
+  // Cross-window messages stay inside this window, so parallel productions never pause each
+  // other. Site storage itself is saved as usual: the workshop profile keeps the sites'
+  // login refresh data there, and player settings stay away from the user's own Chrome.
   if (typeof host.BroadcastChannel === 'function') host.BroadcastChannel = class extends EventTarget {
     name:string
     onmessage = null
@@ -62,36 +57,6 @@ function install(key:string) {
     close() {}
   }
   window.addEventListener('storage', e => e.stopImmediatePropagation(), true)
-  try {
-    const real = host.localStorage as Storage
-    const shadow = new Map<string, string|null>()
-    const keys = () => {
-      const all = new Set<string>()
-      for (let i = 0; i < real.length; i++) { const k = real.key(i); if (k !== null && !shadow.has(k)) all.add(k) }
-      for (const [k, v] of shadow) if (v !== null) all.add(k)
-      return [...all]
-    }
-    const store:Record<string, Function> = {
-      getItem: (k:unknown) => { const key = String(k); return shadow.has(key) ? shadow.get(key) : real.getItem(key) },
-      setItem: (k:unknown, v:unknown) => { shadow.set(String(k), String(v)) },
-      removeItem: (k:unknown) => { shadow.set(String(k), null) },
-      clear: () => { for (const k of keys()) shadow.set(k, null) },
-      key: (i:number) => keys()[i] ?? null,
-    }
-    const view = new Proxy(real, {
-      get: (t, p) => typeof p === 'symbol' ? Reflect.get(t, p, t) : p === 'length' ? keys().length
-        : Object.hasOwn(store, p) ? store[p] : store.getItem(p) ?? undefined,
-      set: (_t, p, v) => { store.setItem(p, v); return true },
-      deleteProperty: (_t, p) => { store.removeItem(p); return true },
-      has: (_t, p) => p === 'length' || Object.hasOwn(store, p) || store.getItem(p) !== null,
-      ownKeys: () => keys(),
-      getOwnPropertyDescriptor: (_t, p) => {
-        const value = typeof p === 'string' ? store.getItem(p) : null
-        return value === null ? undefined : {value, writable: true, enumerable: true, configurable: true}
-      },
-    })
-    Object.defineProperty(host, 'localStorage', {configurable: true, enumerable: true, get: () => view})
-  } catch { /* storage blocked for this site */ }
 
   function pick() {
     const list = [...document.querySelectorAll<any>('video,bwp-video')].filter(el => el.isConnected)
@@ -113,8 +78,7 @@ function install(key:string) {
     if (!el) return null
     return {time: +el.currentTime || 0, duration: Number.isFinite(el.duration) ? el.duration : 0,
       paused: !!el.paused, ended: !!el.ended, ready: el.readyState ?? 0, rate: el.playbackRate ?? 1,
-      width: el.videoWidth ?? 0, height: el.videoHeight ?? 0, visible: document.visibilityState === 'visible',
-      external: s.external, hidden: s.hidden, href: location.href, title: document.title}
+      width: el.videoWidth ?? 0, height: el.videoHeight ?? 0, external: s.external, href: location.href, title: document.title}
   }
   const api = {
     status,
@@ -199,8 +163,26 @@ function install(key:string) {
   Object.defineProperty(host, KEY, {value: api})
 }
 
+// Check only the probe's final JPEGs, including screenshots from cross-origin players.
+// Runs in an isolated world so page scripts never receive the captured pixels.
+export async function hasPicture(images:string[]) {
+  const ctx = new OffscreenCanvas(16, 9).getContext('2d', {willReadFrequently: true})!
+  for (const data of images) {
+    const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0))
+    const bitmap = await createImageBitmap(new Blob([bytes], {type: 'image/jpeg'}))
+    try { ctx.drawImage(bitmap, 0, 0, 16, 9) } finally { bitmap.close() }
+    const px = ctx.getImageData(0, 0, 16, 9).data
+    const values:number[] = []
+    for (let i = 0; i < px.length; i += 4) values.push(0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2])
+    const mean = values.reduce((a, b) => a + b, 0) / values.length
+    const spread = Math.sqrt(values.reduce((a, b) => a + (b - mean) ** 2, 0) / values.length)
+    if (spread >= 2) return true
+  }
+  return false
+}
+
 export const pageKey = 'content-rsi-v4.review'
 export const guardSource = `(${install.toString()})(${JSON.stringify(pageKey)})`
 export type PageStatus = {time:number, duration:number, paused:boolean, ended:boolean, ready:number, rate:number,
-  width:number, height:number, visible:boolean, external:number, hidden:number, href:string, title:string}
+  width:number, height:number, external:number, href:string, title:string}
 export type Cue = {from:number, to:number, text:string}

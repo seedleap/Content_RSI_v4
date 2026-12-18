@@ -1,11 +1,13 @@
-// One background process keeps one remote debugging connection to the desktop
-// Chrome, because Chrome asks the user to approve every new connection. Each
-// writing turn gets its own window through it. There is no session limit. A window
-// opens on the first watch or frame request and closes when idle or when the turn ends.
+// One background process per workshop profile runs the workshop's own headless Chrome.
+// Only one Chrome can hold a profile, so every production shares it: a login, or a
+// site refreshing its cookies, reaches all of them at once and Chrome saves it. Each
+// writing turn gets its own window. There is no session limit. A window opens on the
+// first look at the review and closes when idle or when the turn ends. Chrome starts
+// on demand, needs no approval, and closes when nothing has used it for a while.
 import { appendFileSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
 import { dirname, join } from 'node:path'
-import { Chrome, chromeEndpoint } from './cdp.ts'
+import { Chrome } from './cdp.ts'
 import { frameCount, frameInterval, prepareDir, watchFrames, watchRate } from './client.ts'
 import { checkReviewUrl, ReviewWindow } from './viewer.ts'
 
@@ -13,29 +15,30 @@ const ms = (name:string, fallback:number) => {
   const value = Number(process.env[name] ?? fallback)
   return Number.isSafeInteger(value) && value >= 0 ? value : fallback
 }
-const LINGER = ms('CONTENT_RSI_V4_CHROME_LINGER_MS', 2 * 60 * 60 * 1000)
+const LINGER = ms('CONTENT_RSI_V4_REVIEW_LINGER_MS', 5 * 60 * 1000)
 const IDLE = ms('CONTENT_RSI_V4_REVIEW_IDLE_MS', 10 * 60 * 1000)
-const WAIT = ms('CONTENT_RSI_V4_CHROME_WAIT_MS', 3 * 60 * 1000)
 const clamp = (v:unknown, lo:number, hi:number, fallback:number) =>
   typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback
 const optional = (v:unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined
 
 type Session = {
   token:string, url:string, clients:Set<Socket>, ended?:boolean, view?:ReviewWindow, opening?:Promise<ReviewWindow>,
-  queue:Promise<unknown>, idle?:NodeJS.Timeout, position?:number, slot?:number,
+  queue:Promise<unknown>, idle?:NodeJS.Timeout, position?:number,
 }
 type Request = {id:number, op:string, [key:string]:unknown}
 
 export class Broker {
   private chrome?:Chrome
-  private connecting?:Promise<Chrome>
+  private launching?:Promise<Chrome>
   private sessions = new Map<string, Session>()
   private clients = new Set<Socket>()
   private exitTimer?:NodeJS.Timeout
   private bound = new WeakMap<Socket, Session>()
+  private closing = false
   private dir:string
+  private profile:string
   private onExit:()=>void
-  constructor(dir:string, onExit:()=>void) { this.dir = dir; this.onExit = onExit }
+  constructor(dir:string, profile:string, onExit:()=>void) { this.dir = dir; this.profile = profile; this.onExit = onExit }
 
   log(text:string) {
     try {
@@ -45,60 +48,36 @@ export class Broker {
     } catch { /* logging is best effort */ }
   }
 
-  private connect() {
+  private browser() {
     if (this.chrome?.open) return Promise.resolve(this.chrome)
-    this.connecting ??= (async () => {
+    this.launching ??= (async () => {
       try {
-        const chrome = await Chrome.connect(await chromeEndpoint(), WAIT)
+        const chrome = await Chrome.launch(this.profile, {headless: true})
         this.chrome = chrome
-        this.log('connected')
+        this.log('chrome started')
         void chrome.closed.then(() => {
           if (this.chrome === chrome) this.chrome = undefined
-          this.log('disconnected')
+          this.log('chrome exited')
           for (const s of this.sessions.values()) s.view?.dispose()
           this.schedule()
         })
-        await this.sweep(chrome)
         return chrome
-      } finally { this.connecting = undefined }
+      } finally { this.launching = undefined }
     })()
-    return this.connecting
-  }
-
-  // Windows left by a crashed broker are closed on the next connection.
-  private registry() { return join(this.dir, 'windows.json') }
-  private remember() {
-    const ids = [...this.sessions.values()].flatMap(s => s.view && !s.view.gone ? [s.view.targetId] : [])
-    try { writeFileSync(this.registry(), JSON.stringify(ids), {mode: 0o600}) } catch { /* best effort */ }
-  }
-  private async sweep(chrome:Chrome) {
-    let ids:unknown = []
-    try { ids = JSON.parse(readFileSync(this.registry(), 'utf8')) } catch { /* nothing recorded */ }
-    const live = new Set([...this.sessions.values()].flatMap(s => s.view ? [s.view.targetId] : []))
-    for (const id of Array.isArray(ids) ? ids : [])
-      if (typeof id === 'string' && !live.has(id)) await chrome.send('Target.closeTarget', {targetId: id}).catch(() => {})
-    this.remember()
+    return this.launching
   }
 
   private async view(s:Session) {
     if (s.ended) throw new Error('本次制作的观看已结束')
     if (s.view && !s.view.gone) return {view: s.view, fresh: false}
-    if (!s.opening) {
-      // Reserve a screen slot before any await, so windows opened together never stack exactly.
-      const used = new Set([...this.sessions.values()].flatMap(o => o !== s && (o.opening || o.view) ? [o.slot] : []))
-      s.slot = 0
-      while (used.has(s.slot) && s.slot < 11) s.slot++
-    }
     s.opening ??= (async () => {
       try {
-        const chrome = await this.connect()
-        const view:ReviewWindow = await ReviewWindow.open(chrome, s.url, s.slot ?? 0, () => {
+        const chrome = await this.browser()
+        const view:ReviewWindow = await ReviewWindow.open(chrome, s.url, () => {
           if (s.view === view) s.view = undefined
-          this.remember()
           this.schedule()
         })
         s.view = view
-        this.remember()
         this.log('window opened')
         return view
       } finally { s.opening = undefined }
@@ -113,7 +92,6 @@ export class Broker {
     s.view = undefined
     s.position = await view.page<{time:number}>('status').then(r => r?.time, () => undefined) ?? s.position
     await view.close()
-    this.remember()
     this.log('window closed: ' + why)
     this.schedule()
     return true
@@ -131,6 +109,14 @@ export class Broker {
 
   private async handle(socket:Socket, req:Request):Promise<unknown> {
     if (req.op === 'ping') return {pid: process.pid}
+    if (this.closing) throw new Error('工坊浏览器正在关闭，请稍后重试')
+    // login needs the profile to itself. Only a broker no production is using steps aside.
+    if (req.op === 'quit') {
+      const busy = [...this.sessions.values()].filter(s => s.clients.size).length
+      if (busy) throw new Error('有 ' + busy + ' 个制作会话正在使用工坊浏览器，请等它们结束后再登录')
+      setImmediate(() => void this.shutdown())
+      return {quit: true}
+    }
     if (req.op === 'end') {
       const s = this.sessions.get(String(req.session))
       if (!s) return {closed: false}
@@ -163,6 +149,10 @@ export class Broker {
       })
       s.position = result.to
       return {...result, info: req.info ? await view.info().catch(() => undefined) : undefined}
+    })
+    if (req.op === 'probe') return this.run(s, async () => {
+      const {view} = await this.view(s)
+      return view.probe(Math.round(clamp(req.ready, 1000, 120000, 60000)))
     })
     if (req.op === 'frame') return this.run(s, async () => {
       const {count = frameCount.default, interval = frameInterval.default} = req
@@ -205,10 +195,13 @@ export class Broker {
       const s = this.bound.get(socket)
       if (s) {
         s.clients.delete(socket)
-        // The production session is gone. Close its window even if it never said so.
+        // Abort an in-flight probe immediately when its CLI disconnects. Other windows stay open.
         if (!s.clients.size) {
           this.sessions.delete(s.token)
-          void this.run(s, () => this.closeView(s, 'session disconnected'))
+          s.ended = true
+          clearTimeout(s.idle)
+          if (s.view) void s.view.close()
+          else if (s.opening) void s.opening.then(view => view.close()).catch(() => {})
         }
       }
       this.schedule()
@@ -224,8 +217,11 @@ export class Broker {
   }
 
   async shutdown() {
+    if (this.closing) return
+    this.closing = true
     for (const s of this.sessions.values()) await this.closeView(s, 'shutdown').catch(() => {})
-    this.chrome?.close()
+    await this.launching?.catch(() => {})
+    await this.chrome?.close()
     this.log('exit')
     this.onExit()
   }
@@ -234,7 +230,8 @@ export class Broker {
   start() { this.schedule(15000) }
 }
 
-async function main(socket:string) {
+async function main(socket:string, profile:string) {
+  if (!socket || !profile) throw new Error('usage: broker.ts <socket> <profile>')
   const dir = dirname(socket)
   prepareDir(dir)
   const lock = join(dir, 'broker.pid')
@@ -252,7 +249,7 @@ async function main(socket:string) {
   }
   if (process.platform !== 'win32') rmSync(socket, {force: true})
   const server = createServer(s => broker.accept(s))
-  const broker = new Broker(dir, () => { server.close(); cleanup(); process.exit(0) })
+  const broker = new Broker(dir, profile, () => { server.close(); cleanup(); process.exit(0) })
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.once(sig, () => void broker.shutdown())
   process.on('uncaughtException', e => { broker.log('error ' + e.message) })
   process.on('unhandledRejection', e => { broker.log('error ' + String((e as Error)?.message ?? e)) })
@@ -262,4 +259,4 @@ async function main(socket:string) {
   broker.start()
 }
 
-if (process.argv[1] && import.meta.filename === process.argv[1]) void main(process.argv[2]).catch(() => process.exit(1))
+if (process.argv[1] && import.meta.filename === process.argv[1]) void main(process.argv[2], process.argv[3]).catch(() => process.exit(1))

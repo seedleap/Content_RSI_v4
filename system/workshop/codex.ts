@@ -5,6 +5,7 @@ import { bind, check, fail, instructions, integrate, savePrototype, type Verifie
 import { type Actor, type Game, logState } from './ledger.ts'
 import { type Report, cleanEnv, environmentFailure, run, safeLine } from './runtime.ts'
 import { openDraft } from './workspace.ts'
+import { reviewProfile } from '../review/cdp.ts'
 import { endReview, reviewSocket } from '../review/client.ts'
 import { viewed } from '../review/record.ts'
 
@@ -27,16 +28,17 @@ const dispatch = {
 export type Phase = keyof typeof dispatch
 // record is the game's viewing log. The viewer appends one line per call to it.
 export type Viewer={url:string, record:string}
-type Review=Viewer & {session:string, socket:string}
+type Review=Viewer & {session:string, socket:string, profile:string}
 const viewer='content_rsi_review'
-// Each writing turn gets a viewer bound to this production's link, in a window of its own.
+// Each writing turn gets a viewer bound to this production's link, in its own window
+// of the workshop browser, which every production shares.
 function reviewServer(review:Review){
   const env:Record<string,string>={CONTENT_RSI_V4_REVIEW_URL:review.url,CONTENT_RSI_V4_REVIEW_SESSION:review.session,
-    CONTENT_RSI_V4_REVIEW_SOCKET:review.socket,CONTENT_RSI_V4_REVIEW_RECORD:review.record}
-  for(const key of ['CONTENT_RSI_V4_CHROME','CONTENT_RSI_V4_CHROME_WAIT_MS','CONTENT_RSI_V4_CHROME_LINGER_MS','CONTENT_RSI_V4_REVIEW_IDLE_MS'])
+    CONTENT_RSI_V4_REVIEW_SOCKET:review.socket,CONTENT_RSI_V4_REVIEW_PROFILE:review.profile,CONTENT_RSI_V4_REVIEW_RECORD:review.record}
+  for(const key of ['CONTENT_RSI_V4_REVIEW_CHROME','CONTENT_RSI_V4_REVIEW_LINGER_MS','CONTENT_RSI_V4_REVIEW_IDLE_MS'])
     if(process.env[key])env[key]=process.env[key]!
   const key=(name:string)=>'mcp_servers.'+viewer+'.'+name
-  // A 180 s segment at 0.25x can use the full 1,380 s broker budget including Chrome startup.
+  // A 180 s segment at 0.25x can use the 1,200 s broker budget including Chrome startup.
   return ['-c',key('command')+'='+JSON.stringify(process.execPath),
     '-c',key('args')+'='+JSON.stringify(['--experimental-strip-types','--no-warnings',join(import.meta.dirname,'../review/mcp.ts')]),
     '-c',key('env')+'={'+Object.entries(env).map(([k,v])=>k+'='+JSON.stringify(v)).join(',')+'}',
@@ -75,7 +77,8 @@ export async function invoke(req:Request){
   let id='', result='', error='', completed=false
   let tokens:{input_tokens:number,output_tokens:number}|undefined
   const phase=req.phase??(req.thread?'integrate':'create')
-  const review=req.review && phase!=='cover' ? {...req.review,session:randomUUID(),socket:reviewSocket()} : undefined
+  const profile=reviewProfile()
+  const review=req.review && phase!=='cover' ? {...req.review,session:randomUUID(),profile,socket:reviewSocket(profile)} : undefined
   try{
     // spawn sets the exact working directory. Resolve -C there instead of
     // passing the environment-derived workspace path through argv as well.

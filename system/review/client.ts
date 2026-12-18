@@ -1,26 +1,23 @@
 import { spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync } from 'node:fs'
 import { connect, type Socket } from 'node:net'
-import { tmpdir, userInfo } from 'node:os'
+import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { reviewProfile } from './cdp.ts'
 
 export const watchFrames = {minimum: 0, default: 12, maximum: 16} as const
 export const watchRate = {minimum: 0.25, default: 1, maximum: 2} as const
 export const frameCount = {minimum: 1, default: 1, maximum: 16} as const
 export const frameInterval = {minimum: 0.001, default: 0.1} as const
 
-// Each protocol change gets its own broker. Older brokers keep serving the sessions
-// that started them, and new sessions share one that opens windows on demand.
-export function reviewSocket() {
-  if (process.platform === 'win32') return '\\\\.\\pipe\\content-rsi-v4-review-v4-' + userInfo().username
-  let base = tmpdir()
-  try { base = realpathSync(base) } catch { /* use as is */ }
-  const path = join(base, 'Content_RSI_v4-review-v4', 'broker.sock')
-  if (path.length <= 100) return path
-  // Unix socket paths are short. Fall back to a per-user private directory in /tmp.
-  const tag = createHash('sha256').update(path).digest('hex').slice(0, 10)
+// One broker per workshop profile. The address depends only on the profile, so make,
+// login and every writing turn reach the same one whatever their temporary directory.
+// Unix socket paths are short, so it lives in a private per-user directory in /tmp.
+export function reviewSocket(profile = reviewProfile()) {
+  const tag = createHash('sha256').update(profile).digest('hex').slice(0, 12)
+  if (process.platform === 'win32') return '\\\\.\\pipe\\content-rsi-v4-review-' + userInfo().username + '-' + tag
   return join('/tmp', 'Content_RSI_v4-review-' + process.getuid!() + '-' + tag, 'broker.sock')
 }
 
@@ -64,9 +61,9 @@ export class BrokerClient {
       this.pending.clear()
     })
   }
-  static open(path:string, timeout = 3000) {
+  static open(path:string, timeout = 3000, signal?:AbortSignal) {
     return new Promise<BrokerClient>((ok, fail) => {
-      const socket = connect(path)
+      const socket = connect({path, signal})
       const timer = setTimeout(() => { socket.destroy(); fail(new Error('观看代理无响应')) }, timeout)
       socket.once('connect', () => { clearTimeout(timer); ok(new BrokerClient(socket)) })
       socket.once('error', e => { clearTimeout(timer); fail(e) })
@@ -85,17 +82,18 @@ export class BrokerClient {
 }
 
 // Start the shared broker on first use. A concurrent start keeps exactly one.
-export async function ensureBroker(path:string) {
-  try { return await BrokerClient.open(path) } catch { /* start it below */ }
+export async function ensureBroker(path:string, profile:string, signal?:AbortSignal) {
+  signal?.throwIfAborted()
+  try { return await BrokerClient.open(path, 3000, signal) } catch { signal?.throwIfAborted() }
   const dir = join(path, '..')
   prepareDir(dir)
-  const child = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, 'broker.ts'), path], {
+  const child = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, 'broker.ts'), path, profile], {
     detached: true, stdio: 'ignore', env: process.env, windowsHide: true,
   })
   child.unref()
   for (let i = 0; i < 100; i++) {
-    await sleep(100)
-    try { return await BrokerClient.open(path) } catch { /* not listening yet */ }
+    await sleep(100, undefined, {signal})
+    try { return await BrokerClient.open(path, 3000, signal) } catch { signal?.throwIfAborted() }
   }
   throw new Error('无法启动观看代理')
 }
@@ -109,4 +107,32 @@ export async function endReview(path:string, session:string) {
     return (await client.request<{closed:boolean}>('end', {session}, 15000)).closed
   } catch { return false }
   finally { client?.close() }
+}
+
+export type Probe = {title?:string, duration:number, frames:number, subtitles?:string[], login?:boolean}
+// Before any model is called: open the review in the workshop browser, play a few seconds and
+// look at frames across it. Rejects with the reason when the review cannot be watched.
+export async function probeReview(url:string, opts:{profile?:string, ready?:number, signal?:AbortSignal} = {}) {
+  const profile = opts.profile ?? reviewProfile()
+  const client = await ensureBroker(reviewSocket(profile), profile, opts.signal)
+  const session = randomUUID()
+  try {
+    await client.request('hello', {session, url}, 10000)
+    return await client.request<Probe>('probe', {ready: opts.ready}, 240000)
+  } finally {
+    if (!opts.signal?.aborted) await client.request('end', {session}, 15000).catch(() => {})
+    client.close()
+  }
+}
+
+// login needs the profile to itself: an idle broker closes its Chrome and exits, a busy one refuses.
+export async function stopBroker(path:string) {
+  let client:BrokerClient
+  try { client = await BrokerClient.open(path) } catch { return false }
+  try { await client.request('quit', {}, 30000) } finally { client.close() }
+  for (let i = 0; i < 300; i++) {
+    try { (await BrokerClient.open(path, 1000)).close() } catch { return true }
+    await sleep(100)
+  }
+  throw new Error('工坊浏览器没有按时关闭，请稍后重试')
 }
