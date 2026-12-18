@@ -16,6 +16,12 @@ export function checkReviewUrl(raw:string) {
 
 export type Frame = {time:number, data:string, width:number, height:number}
 type Subtitle = {lan:string, name:string, url:string}
+// Play counts and watch history belong to real viewers. A review window answers Bilibili's
+// play report and watch heartbeat itself, so machine viewing is neither counted nor written
+// into the account's history. When Bilibili refuses these reports (412), its player resends
+// them thousands of times a second, which fills the connections every window shares.
+const reports = ['*://api.bilibili.com/x/click-interface/web/heartbeat*', '*://api.bilibili.com/x/click-interface/click/web/h5*']
+const answered = Buffer.from(JSON.stringify({code: 0, message: '0', ttl: 1})).toString('base64')
 const call = (name:string, args:unknown[]) =>
   `globalThis[Symbol.for(${JSON.stringify(pageKey)})].${name}(${args.map(a => JSON.stringify(a)).join(',')})`
 
@@ -25,6 +31,8 @@ export class ReviewWindow {
   private identity?:string
   private mainFrame?:string
   private returns = 0
+  // Times the site reloaded this same review, such as Bilibili moving to /zh-Hans/ after opening.
+  reloads = 0
   private subtitles:Subtitle[] = []
   private loaded = new Map<string, Cue[]>()
   private bodies = new Set<string>()
@@ -60,30 +68,37 @@ export class ReviewWindow {
     this.stops.push(
       chrome.on('Target.detachedFromTarget', ({sessionId}) => { if (sessionId === session) this.dispose() }),
       chrome.on('Target.targetDestroyed', ({targetId}) => { if (targetId === this.targetId) this.dispose() }),
-      chrome.on('Page.frameNavigated', ({frame}) => { if (!frame.parentId) { this.mainFrame = frame.id; this.check(frame.url) } }, session),
-      chrome.on('Page.navigatedWithinDocument', ({frameId, url}) => { if (frameId === this.mainFrame) this.check(url) }, session),
+      chrome.on('Page.frameNavigated', ({frame}) => { if (!frame.parentId) { this.mainFrame = frame.id; this.check(frame.url, true) } }, session),
+      chrome.on('Page.navigatedWithinDocument', ({frameId, url}) => { if (frameId === this.mainFrame) this.check(url, false) }, session),
       chrome.on('Network.responseReceived', ({requestId, response}) => {
         if (/\/x\/player\/(?:wbi\/)?v2\b|subtitle/i.test(String(response?.url))) this.bodies.add(requestId)
       }, session),
       chrome.on('Network.loadingFinished', ({requestId}) => {
         if (this.bodies.delete(requestId)) void this.collect(requestId)
       }, session),
+      chrome.on('Fetch.requestPaused', ({requestId, request}) => {
+        const origin = request.headers?.Origin ?? request.headers?.origin
+        const headers = [{name: 'Content-Type', value: 'application/json; charset=utf-8'}, {name: 'Cache-Control', value: 'no-store'},
+          ...(origin ? [{name: 'Access-Control-Allow-Origin', value: origin}, {name: 'Access-Control-Allow-Credentials', value: 'true'}] : [])]
+        void chrome.send('Fetch.fulfillRequest', {requestId, responseCode: 200, responseHeaders: headers, body: answered}, session).catch(() => {})
+      }, session),
     )
     if (chrome.userAgent) await chrome.send('Emulation.setUserAgentOverride', {userAgent: chrome.userAgent}, session)
     await chrome.send('Page.enable', {}, session)
     await chrome.send('Network.enable', {}, session)
+    await chrome.send('Fetch.enable', {patterns: reports.map(urlPattern => ({urlPattern, requestStage: 'Request'}))}, session)
     await chrome.send('Page.addScriptToEvaluateOnNewDocument', {source: guardSource}, session)
     await chrome.send('Page.navigate', {url: this.url}, session)
   }
 
   // The first committed document sets the review's identity, so a site's own
   // redirect is accepted. Later moves to other content are taken back.
-  private check(url:string) {
+  private check(url:string, reload:boolean) {
     if (!/^https?:/.test(url)) return
     let id:string
     try { id = reviewIdentity(url) } catch { return }
     if (!this.identity) { this.identity = id; return }
-    if (id === this.identity) return
+    if (id === this.identity) { if (reload) this.reloads++; return }
     this.strayed++
     if (++this.returns <= 3) void this.chrome.send('Page.navigate', {url: this.url}, this.session).catch(() => {})
   }
@@ -119,10 +134,13 @@ export class ReviewWindow {
     return r.result.value as T
   }
 
-  private assertOnReview(strayed = this.strayed) {
+  // A look covers one document of the review. A move elsewhere or a reload ends it.
+  private mark() { return {strayed: this.strayed, reloads: this.reloads} }
+  private assertOnReview(since = this.mark()) {
     if (this.gone) throw new Error('测评窗口已关闭')
     if (this.returns > 3) throw new Error('测评页面多次跳转到其他内容，已停止观看')
-    if (this.strayed !== strayed) throw new Error('测评页面曾跳转到其他内容，已返回原测评，请重新观看此段')
+    if (this.strayed !== since.strayed) throw new Error('测评页面曾跳转到其他内容，已返回原测评，请重新观看此段')
+    if (this.reloads !== since.reloads) throw new Error('测评页面在观看途中自行刷新，请重新观看此段')
   }
 
   // Wait for the review's own video to report its length.
@@ -135,6 +153,7 @@ export class ReviewWindow {
       if (last && last.duration > 0 && last.ready >= 1) return last
       await sleep(500)
     }
+    if (last?.hidden) throw new Error('测评窗口被浏览器判为不可见，视频没有加载')
     // The page's title often says why, such as a removed or region-locked video.
     const title = last?.title ?? await this.chrome.send('Runtime.evaluate', {expression: 'document.title', returnByValue: true},
       this.session, 5000).then(r => r.result?.value, () => undefined)
@@ -153,19 +172,19 @@ export class ReviewWindow {
   }
 
   async stills(opts:{at?:number, count:number, interval:number, width:number}) {
+    const since = this.mark()
     let status = await this.ready()
     if (!status.paused) status = await this.page<PageStatus>('stop')
     const from = opts.at ?? status.time
-    const strayed = this.strayed
     const frames:Frame[] = []
     for (let i = 0; i < opts.count; i++) {
       // Seek from the original start so rounding in the player never accumulates.
       const target = from + i * opts.interval
       if (i > 0 && target >= status.duration) break
       if (opts.at !== undefined || i > 0) status = await this.page<PageStatus>('seek', target)
-      this.assertOnReview(strayed)
+      this.assertOnReview(since)
       frames.push(await this.frame(opts.width, 0.8))
-      this.assertOnReview(strayed)
+      this.assertOnReview(since)
     }
     return {status, frames}
   }
@@ -192,20 +211,20 @@ export class ReviewWindow {
   }
 
   async watch(opts:{start?:number, seconds:number, frames:number, rate:number, width:number}) {
-    this.assertOnReview()
+    const since = this.mark()
+    this.assertOnReview(since)
     let status = await this.ready()
     if (opts.start !== undefined) status = await this.page<PageStatus>('seek', opts.start)
     const from = status.time, to = Math.min(status.duration || Infinity, from + opts.seconds)
     const marks = Array.from({length: opts.frames}, (_, i) => from + (to - from) * (i + 0.5) / opts.frames)
     const frames:Frame[] = []
     const deadline = Date.now() + (to - from) / opts.rate * 1500 + 20000
-    const strayed = this.strayed
     const notes:string[] = []
     let stalled = 0
     try {
       status = await this.page<PageStatus>('start', opts.rate)
       for (;;) {
-        this.assertOnReview(strayed)
+        this.assertOnReview(since)
         while (marks.length && status.time >= marks[0] - 0.05) {
           marks.shift()
           frames.push(await this.frame(opts.width))

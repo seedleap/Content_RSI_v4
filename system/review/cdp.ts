@@ -78,7 +78,10 @@ export class Chrome {
       // Pages see an ordinary browser, as they did in the user's own Chrome before.
       '--disable-blink-features=AutomationControlled',
       // Headless needs no screen, focus or desktop. Sound is cut at the browser, so players keep their own setting.
-      ...(opts.headless ? ['--headless=new', '--mute-audio'] : []),
+      // Headless still stacks every window on one 800x600 virtual screen and marks a covered
+      // window hidden. Chrome then holds back a hidden page's media load, and the review in a
+      // covered window never got past its title. Covered windows stay visible instead.
+      ...(opts.headless ? ['--headless=new', '--mute-audio', '--disable-backgrounding-occluded-windows'] : []),
       opts.url ?? 'about:blank']
     const child = spawn(binary, args, {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], env: cleanEnv(), windowsHide: true})
     const exited = new Promise<number|null>(ok => {
