@@ -7,10 +7,12 @@ import { Game } from './Game'
 import { useLoopitLayout } from './loopitLayout'
 import { useSession, type Session } from './useSession'
 import { useStartupTiming } from './startupTiming'
+import { MAX_RENDER_SCALE } from './renderQuality'
 
 // 每个资源使用静态 { type, id } 字面量。全工程只在这里加载一次。
 const ASSET_REFS: AssetRef[] = []
-const config = { autoStart: true }
+// Runtime 给出的 pixelRatio 与底座渲染倍率一致，不再默认封顶 2。
+const config = { autoStart: true, maxPixelRatio: MAX_RENDER_SCALE }
 const MANIFEST = buildAssetManifest({ declaration, refs: ASSET_REFS, autoPlay: [] })
 
 function Stage({ game }: { game: Session }) {
