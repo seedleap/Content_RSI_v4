@@ -40,6 +40,9 @@ const channel = new BroadcastChannel('player')
 channel.onmessage = () => { heard++; v.pause() }
 addEventListener('storage', () => { heard++; v.pause() })
 v.addEventListener('play', () => { channel.postMessage('mine'); localStorage.setItem('player-volume', '0') })
+// Like Bilibili's player, report the play. The test maps this host to a closed local port.
+v.addEventListener('play', () => fetch('https://api.bilibili.com/x/click-interface/web/heartbeat?w_aid=1', {method: 'POST', credentials: 'include'})
+  .then(r => r.json()).then(j => { window.reported = j.code }, () => { window.reported = 'failed' }), {once: true})
 v.addEventListener('playing', () => setTimeout(() => v.pause(), 700), {once: true})
 v.addEventListener('ended', () => { location.href = '/other/' })
 v.muted = location.search === '?muted'
@@ -53,6 +56,9 @@ channel.onmessage = () => heard++
 addEventListener('storage', () => heard++)
 window.speak = () => { channel.postMessage('user'); localStorage.setItem('from-user', '1') }
 </script>`
+// Reloads itself once a moment after opening, as Bilibili moves to /zh-Hans/.
+const reloading = page.replace('<script>', `<script>
+if (!sessionStorage.reloaded) { sessionStorage.reloaded = 1; setTimeout(() => location.reload(), 1500) }`)
 const vtt = 'WEBVTT\n\n00:00.000 --> 00:02.000\n第一句\n\n00:06.000 --> 00:09.000\n第二句\n'
 
 before(async () => {
@@ -76,6 +82,7 @@ before(async () => {
       `<video src="https://media.example.test:${port}/${remote}.mp4" playsinline></video>`)
     res.writeHead(200, {'content-type': 'text/html; charset=utf-8'}).end(req.url?.startsWith('/review/') ? page
       : req.url?.startsWith('/mine/') ? mine
+      : req.url?.startsWith('/reload/') ? reloading
       : req.url?.startsWith('/black/') ? '<!doctype html><title>黑屏</title><video src="/black.mp4" playsinline></video>'
       : '<title>其他作品</title>')
   })
@@ -89,7 +96,8 @@ for arg do
   case "$arg" in --use-mock-keychain|--password-store=basic) exit 2 ;; esac
 done
 exec ${JSON.stringify(binary)} --headless=new --ignore-certificate-errors --use-mock-keychain --password-store=basic ` +
-    `"--host-resolver-rules=MAP ${host} 127.0.0.1, MAP media.example.test 127.0.0.1" --remote-debugging-port=0 "$@"\n`, {mode: 0o700})
+    `"--host-resolver-rules=MAP ${host} 127.0.0.1, MAP media.example.test 127.0.0.1, MAP api.bilibili.com 127.0.0.1" ` +
+    `--remote-debugging-port=0 "$@"\n`, {mode: 0o700})
   // Brokers started from this process by probe and login use the same Chrome.
   process.env = {...env, CONTENT_RSI_V4_REVIEW_CHROME: wrapper, CONTENT_RSI_V4_REVIEW_LINGER_MS: '1500'}
 })
@@ -184,6 +192,9 @@ async function inspect(targetId:string) {
       userAgent: await read('navigator.userAgent'),
       webdriver: await read('navigator.webdriver'),
       heard: await read('window.heard'),
+      reported: await read('window.reported'),
+      visibility: await read('document.visibilityState'),
+      navigation: await read('performance.getEntriesByType("navigation")[0]?.type'),
       saved: await read('localStorage.getItem("player-volume")', executionContextId),
       seen: await read('localStorage.getItem("player-volume")'),
       href: await read('location.pathname'),
@@ -253,6 +264,7 @@ test('parallel productions share the headless workshop Chrome, each in its own w
     assert.equal(state.heard, 0, '测评窗口收不到其他窗口的消息')
     assert.equal(state.seen, '0', '页面内的存储照常可用')
     assert.equal(state.saved, '0', '站点存储保存在工坊资料，网站的登录续期得以保留')
+    assert.equal(state.reported, 0, '播放上报由窗口自行应答，不发往网站')
     assert.doesNotMatch(state.userAgent, /Headless/, '页面看到普通 Chrome')
     assert.equal(state.webdriver, false)
   }
@@ -300,6 +312,35 @@ test('parallel productions share the headless workshop Chrome, each in its own w
   for (let i = 0; i < 80 && existsSync(socket); i++) await sleep(100)
   assert.ok(!existsSync(socket), '空闲后代理退出')
   assert.ok(!existsSync(join(profile, 'SingletonLock')), 'Chrome 随代理正常关闭，释放资料目录')
+})
+
+// Headless stacks every window on one small virtual screen. Covered windows must stay
+// visible, or Chrome holds back their video and the review never gets past its title.
+test('four productions at once each keep a visible window and their video loads', {skip}, async t => {
+  const views = Array.from({length: 4}, () => viewer())
+  t.after(() => { for (const v of views) v.child.stdin!.end() })
+  for (const v of views) {
+    const r = await v.tool('review_watch', {start: 0, seconds: 1, frames: 1})
+    assert.ok(!r.error, r.text)
+    assert.equal(r.images.length, 1)
+  }
+  const open = await windows()
+  assert.equal(open.length, 4)
+  for (const w of open) assert.equal((await inspect(w.targetId)).visibility, 'visible', '叠放的窗口仍可见')
+})
+
+test('a review that reloads itself right after opening is still watched and probed', {skip}, async t => {
+  const url = site + '/reload/'
+  const v = viewer({CONTENT_RSI_V4_REVIEW_URL: url})
+  t.after(() => { v.child.stdin!.end() })
+  const r = await v.tool('review_watch', {start: 0, seconds: 3, frames: 2})
+  assert.ok(!r.error, r.text)
+  assert.match(r.text, /已看 00:00\.000–00:0[23]\.\d{3}/)
+  assert.equal(r.images.length, 2)
+  const [w] = (await windows()).filter(w => w.url.includes('/reload/'))
+  assert.equal((await inspect(w.targetId)).navigation, 'reload', '页面在观看途中自行刷新过')
+  const seen = await probeReview(url, {profile})
+  assert.equal(seen.frames, 4)
 })
 
 test('review_watch samples 12 frames by default and accepts up to 16', {skip}, async t => {

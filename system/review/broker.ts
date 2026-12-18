@@ -7,6 +7,7 @@
 import { appendFileSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
 import { dirname, join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { Chrome } from './cdp.ts'
 import { frameCount, frameInterval, prepareDir, watchFrames, watchRate } from './client.ts'
 import { checkReviewUrl, ReviewWindow } from './viewer.ts'
@@ -20,6 +21,18 @@ const IDLE = ms('CONTENT_RSI_V4_REVIEW_IDLE_MS', 10 * 60 * 1000)
 const clamp = (v:unknown, lo:number, hi:number, fallback:number) =>
   typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback
 const optional = (v:unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined
+
+// Some sites reload the same review just after it opens: Bilibili moves to /zh-Hans/ a few
+// seconds in. A look cut short by such a reload is taken once more on the reloaded page.
+// The reload's commit can arrive just after the failed call, so it gets a moment to show up.
+async function steady<T>(view:ReviewWindow, look:()=>Promise<T>) {
+  const reloads = view.reloads
+  try { return await look() } catch (e) {
+    if (!view.gone && view.reloads === reloads) await sleep(500)
+    if (view.gone || view.reloads === reloads) throw e
+    return look()
+  }
+}
 
 type Session = {
   token:string, url:string, clients:Set<Socket>, ended?:boolean, view?:ReviewWindow, opening?:Promise<ReviewWindow>,
@@ -69,7 +82,7 @@ export class Broker {
 
   private async view(s:Session) {
     if (s.ended) throw new Error('本次制作的观看已结束')
-    if (s.view && !s.view.gone) return {view: s.view, fresh: false}
+    if (s.view && !s.view.gone) return s.view
     s.opening ??= (async () => {
       try {
         const chrome = await this.browser()
@@ -82,7 +95,7 @@ export class Broker {
         return view
       } finally { s.opening = undefined }
     })()
-    return {view: await s.opening, fresh: true}
+    return s.opening
   }
 
   private async closeView(s:Session, why:string) {
@@ -138,21 +151,23 @@ export class Broker {
     }
     const s = this.bound.get(socket)
     if (!s) throw new Error('请先登记会话')
+    // Without a start, a look continues where this session last looked, or at the beginning.
     if (req.op === 'watch') return this.run(s, async () => {
-      const {view, fresh} = await this.view(s)
-      const result = await view.watch({
-        start: optional(req.start) ?? (fresh ? s.position ?? 0 : undefined),
+      const view = await this.view(s)
+      const start = optional(req.start) ?? s.position ?? 0
+      const result = await steady(view, () => view.watch({
+        start,
         seconds: clamp(req.seconds, 1, 180, 60),
         frames: Math.round(clamp(req.frames, watchFrames.minimum, watchFrames.maximum, watchFrames.default)),
         rate: clamp(req.rate, watchRate.minimum, watchRate.maximum, watchRate.default),
         width: Math.round(clamp(req.width, 240, 1280, 640)),
-      })
+      }))
       s.position = result.to
       return {...result, info: req.info ? await view.info().catch(() => undefined) : undefined}
     })
     if (req.op === 'probe') return this.run(s, async () => {
-      const {view} = await this.view(s)
-      return view.probe(Math.round(clamp(req.ready, 1000, 120000, 60000)))
+      const view = await this.view(s)
+      return steady(view, () => view.probe(Math.round(clamp(req.ready, 1000, 120000, 60000))))
     })
     if (req.op === 'frame') return this.run(s, async () => {
       const {count = frameCount.default, interval = frameInterval.default} = req
@@ -160,10 +175,9 @@ export class Broker {
         throw new Error('count 必须是 1 到 ' + frameCount.maximum + ' 之间的整数')
       if (typeof interval !== 'number' || !Number.isFinite(interval) || interval < frameInterval.minimum)
         throw new Error('interval 必须至少为 ' + frameInterval.minimum + ' 秒')
-      const {view, fresh} = await this.view(s)
-      // A newly opened window starts where this session last looked, or at the beginning.
-      const at = optional(req.at) ?? (fresh ? s.position ?? 0 : undefined)
-      const result = await view.stills({at, count, interval, width: Math.round(clamp(req.width, 240, 1600, 1280))})
+      const view = await this.view(s)
+      const at = optional(req.at) ?? s.position ?? 0
+      const result = await steady(view, () => view.stills({at, count, interval, width: Math.round(clamp(req.width, 240, 1600, 1280))}))
       s.position = result.status.time
       return {...result, info: req.info ? await view.info().catch(() => undefined) : undefined}
     })
