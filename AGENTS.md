@@ -1,17 +1,19 @@
 # Content_RSI_v4
 
-用中文沟通。主目录（`git worktree list` 第一项）固定在 `main`。真实作品的所有命令都从主目录根路径执行。
+用中文沟通。主目录（`git worktree list` 第一项）固定在 `main`，真实作品的命令都在主目录根路径执行。
 
-## 作品调度
+## Skill 入口
 
-- 制作新作、仅本地试玩、先讲制作计划或按原编号续办时，先读取 [loopit-make-game](.agents/skills/loopit-make-game/SKILL.md)，按其中的命令和报告要求执行。默认验收通过后双号公开。
-- 外层只负责调度，不看测评，不读登录凭据或 `method/`，不改作品或接管返修。不要重跑 `make` 或删除记录、绑定。换封面和写入推荐名单须用户明确要求。
+- 制作新作、仅本地试玩、讲制作计划或按原编号续办：先读 [loopit-make-game](.agents/skills/loopit-make-game/SKILL.md)。
+- 埋点、查数与缺数诊断、体验优化、提案、同作改版、实验和复盘：先读 [loopit-content-iteration](.agents/skills/loopit-content-iteration/SKILL.md)。
 
-## 上线反馈与同作改版
+## 边界
 
-- 单独处理埋点、数据查询与缺失诊断、体验优化、提案、同作改版或复盘时，先读取 [loopit-content-iteration](.agents/skills/loopit-content-iteration/SKILL.md)，按任务阶段选择指引。发现数据缺失或异常时，定位原因，在授权内修复并复查同一窗口。常规实验每项所有组合计不超过 2,000 人和 14 天。重要例外在实验卡注明关键理由、前期数据和出处。同作改版中断先查 `npm run -s revise -- <编号> --status`。`--publish` 会更新原双号，须已获相应授权。
+- 外层只调度制作，不看测评，不读登录凭据或 `method/`，不改作品或接管返修。
+- 中断按原编号续办，不重跑 `make`，不删除作品记录、回执或绑定。
+- 发布、改版发布、换封面和写入推荐名单须已获相应授权或用户明确要求。
 
 ## 仓库开发
 
-- 按[开发约定](README.md#开发约定)为每个任务创建或复用独立 Git worktree。在其中修改、测试和提交代码及文档。禁止在主目录切分支、变基或解决开发冲突。
+- 每个开发任务使用独立 Git worktree，见[开发约定](README.md#开发约定)。禁止在主目录切分支、变基或解决冲突。
 - 测试只用临时库和模拟账号，不做真实制作、上传或发布。作品源码、回执和账号资料不进 Git。
