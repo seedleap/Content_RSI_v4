@@ -10,6 +10,8 @@ import { safeLine } from './workshop/runtime.ts'
 import { autoRelease } from './release/automatic.ts'
 import { latest, type Receipt } from './release/index.ts'
 import { coverFile, readPin, replaceCover } from './release/pin.ts'
+import { launchPaths, refreshCatalog } from './trial.ts'
+import { noRevision, revise } from './revision.ts'
 import { recommend } from './recommend/index.ts'
 import { probeReview } from './review/client.ts'
 import { login, loginPage } from './review/login.ts'
@@ -17,10 +19,14 @@ import { login, loginPage } from './review/login.ts'
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
-  make <公开测评链接> [--local-only] [--id game_MMDD_NNNN]
+  make <公开测评链接> [--local-only] [--id game_MMDD_NNNN] [--card 首发实验草稿]
+       有首发实验时传 --card，第二轮才注入对应实验配置。
        每次新建一款游戏，验收后默认公开发布到测试号和正式号。
        首个核心操作未经回放证实时只做本地成品，不自动公开。
        --local-only 仅做本地成品。--id 指定未使用的新编号。
+  revise <编号> --card 文件 | --plain | --restore | --restore-from 改版编号    准备实验、普通改版或恢复指定改版前的版本
+  revise <编号> --reschedule 起点   移动未送审实验窗口并重新验收
+  revise <编号> --status | --check | --cancel | --publish   --publish 实际提交原双号
   resume <编号>   制作中断后按原会话、原工作区和已完成阶段续作，沿用原发布模式
   check <编号>    按原编号复验接入完成但未签收的作品，不重做，不发布
   status <编号>   查本机制作记录与两端最近回执
@@ -73,7 +79,7 @@ function summary(dir:string, g:Game) {
   const {gameId,status,current,problem,threadId} = g
   const play = current ? 'npm run -s v4 -- play '+gameId : undefined
   const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,
-    problem,play,resume:hint(dir,g),acceptance:acceptance(g)}
+    problem,play,resume:hint(dir,g),acceptance:acceptance(g),...launchPaths(dir,g)}
   try {
     const staging = latest(dir,'staging'), prod = latest(dir,'prod')
     const both = [staging,prod]
@@ -118,11 +124,12 @@ function print(row:{gameId:string,status?:string,url?:string,problem?:string,pla
     row.problem,row.play,row.resume,row.cover && '封面 '+row.cover.file].filter(Boolean).join('  '))
 }
 
-async function publish(dir:string, g:Game) {
+async function publish(dir:string, g:Game,expiredControl=false) {
   try {
-    await autoRelease(dir,g,signal,log)
+    await autoRelease(dir,g,signal,log,undefined,expiredControl)
     const result = summary(dir,g)
     if (result.publication!=='live') throw new Error(result.problem || '双号回执未对应当前成品，请核对原始回执')
+    if(root===join(repo,'games'))refreshCatalog(root,log)
     return result
   } catch (e) {
     if (!signal.aborted) process.exitCode = 1
@@ -154,7 +161,7 @@ async function watchable(url:string) {
 
 async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
-    'local-only':{type:'boolean'}, id:{type:'string'},
+    'local-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},
   }})
   if (positionals.length) throw new Error('make 只接受一条公开测评链接')
   const id = values.id
@@ -163,8 +170,9 @@ async function make(value:string, args:string[]) {
   // 验收工具缺失或测评看不了时，在调用模型之前停止，不新建作品。
   const url = reviewLink(value)
   installedRoomCheck()
+  if(values.card!==undefined && !values.card.trim())throw new Error('缺少实验草稿路径')
   await watchable(url)
-  const g = create(root,value,defaultActor,{id,localOnly:values['local-only']===true})
+  const g = create(root,value,defaultActor,{id,localOnly:values['local-only']===true,card:values.card})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
   try {
@@ -179,6 +187,7 @@ async function make(value:string, args:string[]) {
 async function resume(dir:string) {
   recoverLock(dir)
   await withLock(dir,async () => {
+    noRevision(dir)
     recoverSwitch(dir)
     const g = readGame(dir)
     log('续作 '+g.gameId)
@@ -199,6 +208,7 @@ async function resume(dir:string) {
 async function recheck(dir:string) {
   recoverLock(dir)
   await withLock(dir,async () => {
+    noRevision(dir)
     recoverSwitch(dir)
     const g = readGame(dir)
     if (g.current) return print(summary(dir,g))
@@ -223,6 +233,7 @@ async function cover(dir:string, args:string[]) {
     : {file:resolve(process.env.INIT_CWD || process.cwd(),args[0])}
   recoverLock(dir)
   await withLock(dir,async () => {
+    noRevision(dir)
     recoverSwitch(dir)
     const g = readGame(dir)
     try {
@@ -262,8 +273,20 @@ async function main([command,value,...args]:string[]) {
   if (command==='login') return signIn(value ? [value,...args] : [])
   if (!value || value.startsWith('-')) throw new Error(help)
   if (command==='make') return make(value,args)
+  if (command==='revise'){
+    const dir=gamePath(root,value)
+    if(args.length===1 && args[0]==='--status')return console.log(JSON.stringify(await revise(dir,args,signal,log)))
+    recoverLock(dir)
+    const result=await withLock(dir,async()=>{
+      recoverSwitch(dir)
+      return revise(dir,args,signal,log)
+    })
+    if(args[0]==='--publish' && result.phase==='done' && root===join(repo,'games'))refreshCatalog(root,log)
+    return console.log(JSON.stringify(result))
+  }
   if (command==='cover') return cover(gamePath(root,value),args)
-  if (args.length || !['status','play','publish','resume','check'].includes(command)) throw new Error(help)
+  const expiredControl=command==='publish' && args.length===1 && args[0]==='--expired-control'
+  if (args.length && !expiredControl || !['status','play','publish','resume','check'].includes(command)) throw new Error(help)
   const dir = gamePath(root,value)
   if (command==='resume') return resume(dir)
   if (command==='status') return print(summary(dir,readGame(dir)))
@@ -276,8 +299,9 @@ async function main([command,value,...args]:string[]) {
   }
   recoverLock(dir)
   await withLock(dir,async () => {
+    noRevision(dir)
     recoverSwitch(dir)
-    print(await publish(dir,readGame(dir)))
+    print(await publish(dir,readGame(dir),expiredControl))
   })
 }
 
