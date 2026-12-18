@@ -153,7 +153,11 @@ const clock = (t:number) => Math.floor(t/60)+':'+String(Math.floor(t%60)).padSta
 // 看不了就不新建作品、不续作，并给出原因。B 站未登录只提醒，游客也能观看。
 async function watchable(url:string) {
   log('试看测评')
-  const seen = await probeReview(url).catch(e => { throw new Error('测评无法观看：'+(e instanceof Error ? e.message : String(e))) })
+  const seen = await probeReview(url,{signal}).catch(e => {
+    if(signal.aborted)throw new Error('已取消试看')
+    throw new Error('测评无法观看：'+(e instanceof Error ? e.message : String(e)))
+  })
+  signal.throwIfAborted()
   log('测评可观看：'+[seen.title && '《'+seen.title+'》','全长 '+clock(seen.duration),'抽查画面 '+seen.frames+' 张',
     seen.subtitles?.length && '字幕 '+seen.subtitles.join('、')].filter(Boolean).join('，'))
   if (seen.login===false) log('B 站未登录：只能以游客身份观看，画质受限且可能没有字幕。登录请运行 npm run -s v4 -- login')

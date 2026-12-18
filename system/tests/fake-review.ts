@@ -27,6 +27,7 @@ net.createServer(c=>{
         fs.appendFileSync(answer+'.log',req.op+'\\n')
         const a=JSON.parse(fs.readFileSync(answer,'utf8'))
         reply=a.error?{id:req.id,ok:false,error:a.error}:{id:req.id,ok:true,result:a}
+        if(a.delay){setTimeout(()=>c.write(JSON.stringify(reply)+'\\n'),a.delay);continue}
       }
       c.write(JSON.stringify(reply)+'\\n')
     }
@@ -50,4 +51,3 @@ export function fakeReview(profile:string, answer:string) {
     stop() { child.kill(); rmSync(dirname(socket), {recursive: true, force: true}) },
   }
 }
-

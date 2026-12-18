@@ -80,19 +80,6 @@ function install(key:string) {
       paused: !!el.paused, ended: !!el.ended, ready: el.readyState ?? 0, rate: el.playbackRate ?? 1,
       width: el.videoWidth ?? 0, height: el.videoHeight ?? 0, external: s.external, href: location.href, title: document.title}
   }
-  // Standard deviation of brightness on a 16 by 9 thumbnail. A black or empty frame is near 0.
-  function spread(source:HTMLCanvasElement) {
-    const small = document.createElement('canvas')
-    small.width = 16
-    small.height = 9
-    const ctx = small.getContext('2d', {willReadFrequently: true})!
-    ctx.drawImage(source, 0, 0, 16, 9)
-    const px = ctx.getImageData(0, 0, 16, 9).data
-    const values:number[] = []
-    for (let i = 0; i < px.length; i += 4) values.push(0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2])
-    const mean = values.reduce((a, b) => a + b, 0) / values.length
-    return Math.sqrt(values.reduce((a, b) => a + (b - mean) ** 2, 0) / values.length)
-  }
   const api = {
     status,
     meta() {
@@ -162,8 +149,7 @@ function install(key:string) {
       try {
         const time = el.currentTime
         canvas.getContext('2d')!.drawImage(el, 0, 0, canvas.width, canvas.height)
-        return {data: canvas.toDataURL('image/jpeg', quality).split(',')[1], width: canvas.width, height: canvas.height, time,
-          spread: spread(canvas)}
+        return {data: canvas.toDataURL('image/jpeg', quality).split(',')[1], width: canvas.width, height: canvas.height, time}
       } catch { return {error: 'protected'} }
     },
     rect() {
@@ -175,6 +161,24 @@ function install(key:string) {
     },
   }
   Object.defineProperty(host, KEY, {value: api})
+}
+
+// Check only the probe's final JPEGs, including screenshots from cross-origin players.
+// Runs in an isolated world so page scripts never receive the captured pixels.
+export async function hasPicture(images:string[]) {
+  const ctx = new OffscreenCanvas(16, 9).getContext('2d', {willReadFrequently: true})!
+  for (const data of images) {
+    const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0))
+    const bitmap = await createImageBitmap(new Blob([bytes], {type: 'image/jpeg'}))
+    try { ctx.drawImage(bitmap, 0, 0, 16, 9) } finally { bitmap.close() }
+    const px = ctx.getImageData(0, 0, 16, 9).data
+    const values:number[] = []
+    for (let i = 0; i < px.length; i += 4) values.push(0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2])
+    const mean = values.reduce((a, b) => a + b, 0) / values.length
+    const spread = Math.sqrt(values.reduce((a, b) => a + (b - mean) ** 2, 0) / values.length)
+    if (spread >= 2) return true
+  }
+  return false
 }
 
 export const pageKey = 'content-rsi-v4.review'

@@ -1,5 +1,7 @@
 import { strict as assert } from 'node:assert'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -9,7 +11,7 @@ import { bind, create, reviewLink } from '../workshop/game.ts'
 import { logState } from '../workshop/ledger.ts'
 import { openDraft } from '../workshop/workspace.ts'
 import { reviewSocket } from '../review/client.ts'
-import { fakeReview } from './fake-review.ts'
+import { fakeReview, watchable } from './fake-review.ts'
 
 const id='game_1217_0001'
 const url='https://example.org/review'
@@ -42,7 +44,8 @@ function sandbox(t:TestContext) {
 test('the CLI exposes its operations and rejects unsupported options before creation',t=>{
   const {cli,game}=sandbox(t)
   const usage=cli(0,'--help').stdout
-  for (const verb of ['make','resume','check','status','play','publish','cover','recommend']) assert.match(usage,new RegExp('  '+verb+' '))
+  for (const verb of ['make','resume','check','status','play','publish','cover','recommend','login','revise']) assert.match(usage,new RegExp('  '+verb+' '))
+  assert.match(cli(1,'make',url,'--card',' ').stderr,/缺少实验草稿路径/)
   cli(1,'make',url,'--id',id,'--notify')
   cli(1,'make',url,'--id','../escape')
   cli(1,'make',url,'--local-only','false')
@@ -108,6 +111,22 @@ require('node:fs').writeFileSync(__dirname+'/called','yes')
   assert.deepEqual(readFileSync(join(game,'game.json')),before)
   assert.ok(!existsSync(join(home,'called')))
   assert.equal(review.probes(),2)
+})
+
+test('Ctrl+C during a successful but slow probe leaves no game or draft', {skip:process.platform==='win32'}, async t=>{
+  const {home,games,env,review}=sandbox(t)
+  writeFileSync(join(home,'probe.json'),JSON.stringify({...watchable,delay:5000}))
+  const child=spawn(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),'make',url,'--local-only'],{
+    cwd:home,env,stdio:'ignore',timeout:10000,killSignal:'SIGKILL',
+  })
+  t.after(()=>{if(child.exitCode===null && !child.signalCode)child.kill('SIGKILL')})
+  const done=once(child,'exit')
+  for(let i=0;i<250 && !review.probes();i++)await sleep(20)
+  assert.equal(review.probes(),1)
+  child.kill('SIGINT')
+  const [code]=await done
+  assert.equal(code,130)
+  assert.deepEqual(readdirSync(games),[])
 })
 
 // Without the stand-in, make starts the real broker, which cannot find Chrome.

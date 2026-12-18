@@ -75,8 +75,6 @@ export class Chrome {
     const binary = chromeBinary()
     mkdirSync(profile, {recursive: true, mode: 0o700})
     const args = ['--remote-debugging-pipe', '--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check',
-      // Cookies are sealed with a profile key of their own: the system keychain is never asked.
-      '--use-mock-keychain', '--password-store=basic',
       // Pages see an ordinary browser, as they did in the user's own Chrome before.
       '--disable-blink-features=AutomationControlled',
       // Headless needs no screen, focus or desktop. Sound is cut at the browser, so players keep their own setting.

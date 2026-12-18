@@ -61,9 +61,9 @@ export class BrokerClient {
       this.pending.clear()
     })
   }
-  static open(path:string, timeout = 3000) {
+  static open(path:string, timeout = 3000, signal?:AbortSignal) {
     return new Promise<BrokerClient>((ok, fail) => {
-      const socket = connect(path)
+      const socket = connect({path, signal})
       const timer = setTimeout(() => { socket.destroy(); fail(new Error('观看代理无响应')) }, timeout)
       socket.once('connect', () => { clearTimeout(timer); ok(new BrokerClient(socket)) })
       socket.once('error', e => { clearTimeout(timer); fail(e) })
@@ -82,8 +82,9 @@ export class BrokerClient {
 }
 
 // Start the shared broker on first use. A concurrent start keeps exactly one.
-export async function ensureBroker(path:string, profile:string) {
-  try { return await BrokerClient.open(path) } catch { /* start it below */ }
+export async function ensureBroker(path:string, profile:string, signal?:AbortSignal) {
+  signal?.throwIfAborted()
+  try { return await BrokerClient.open(path, 3000, signal) } catch { signal?.throwIfAborted() }
   const dir = join(path, '..')
   prepareDir(dir)
   const child = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, 'broker.ts'), path, profile], {
@@ -91,8 +92,8 @@ export async function ensureBroker(path:string, profile:string) {
   })
   child.unref()
   for (let i = 0; i < 100; i++) {
-    await sleep(100)
-    try { return await BrokerClient.open(path) } catch { /* not listening yet */ }
+    await sleep(100, undefined, {signal})
+    try { return await BrokerClient.open(path, 3000, signal) } catch { signal?.throwIfAborted() }
   }
   throw new Error('无法启动观看代理')
 }
@@ -111,15 +112,15 @@ export async function endReview(path:string, session:string) {
 export type Probe = {title?:string, duration:number, frames:number, subtitles?:string[], login?:boolean}
 // Before any model is called: open the review in the workshop browser, play a few seconds and
 // look at frames across it. Rejects with the reason when the review cannot be watched.
-export async function probeReview(url:string, opts:{profile?:string, ready?:number} = {}) {
+export async function probeReview(url:string, opts:{profile?:string, ready?:number, signal?:AbortSignal} = {}) {
   const profile = opts.profile ?? reviewProfile()
-  const client = await ensureBroker(reviewSocket(profile), profile)
+  const client = await ensureBroker(reviewSocket(profile), profile, opts.signal)
   const session = randomUUID()
   try {
     await client.request('hello', {session, url}, 10000)
     return await client.request<Probe>('probe', {ready: opts.ready}, 240000)
   } finally {
-    await client.request('end', {session}, 15000).catch(() => {})
+    if (!opts.signal?.aborted) await client.request('end', {session}, 15000).catch(() => {})
     client.close()
   }
 }

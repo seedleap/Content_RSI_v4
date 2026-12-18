@@ -71,6 +71,9 @@ before(async () => {
     }
     if (req.url === '/clip.vtt') return res.writeHead(200, {'content-type': 'text/vtt'}).end(vtt)
     if (req.url === '/black.mp4') return res.writeHead(200, {'content-type': 'video/mp4'}).end(readFileSync(join(import.meta.dirname, 'fixtures/black.mp4')))
+    const remote = req.url === '/cross-black/' ? 'black' : req.url === '/cross-video/' ? 'clip' : undefined
+    if (remote) return res.writeHead(200, {'content-type': 'text/html'}).end(
+      `<video src="https://media.example.test:${port}/${remote}.mp4" playsinline></video>`)
     res.writeHead(200, {'content-type': 'text/html; charset=utf-8'}).end(req.url?.startsWith('/review/') ? page
       : req.url?.startsWith('/mine/') ? mine
       : req.url?.startsWith('/black/') ? '<!doctype html><title>黑屏</title><video src="/black.mp4" playsinline></video>'
@@ -80,8 +83,13 @@ before(async () => {
   const port = (server.address() as {port:number}).port
   site = `https://${host}:${port}`
   review = site + '/review/'
-  writeFileSync(wrapper, `#!/bin/sh\nexec ${JSON.stringify(binary)} --headless=new --ignore-certificate-errors ` +
-    `"--host-resolver-rules=MAP ${host} 127.0.0.1" --remote-debugging-port=0 "$@"\n`, {mode: 0o700})
+  // Only this temporary test profile should use fake credential stores.
+  writeFileSync(wrapper, `#!/bin/sh
+for arg do
+  case "$arg" in --use-mock-keychain|--password-store=basic) exit 2 ;; esac
+done
+exec ${JSON.stringify(binary)} --headless=new --ignore-certificate-errors --use-mock-keychain --password-store=basic ` +
+    `"--host-resolver-rules=MAP ${host} 127.0.0.1, MAP media.example.test 127.0.0.1" --remote-debugging-port=0 "$@"\n`, {mode: 0o700})
   // Brokers started from this process by probe and login use the same Chrome.
   process.env = {...env, CONTENT_RSI_V4_REVIEW_CHROME: wrapper, CONTENT_RSI_V4_REVIEW_LINGER_MS: '1500'}
 })
@@ -362,6 +370,38 @@ test('a probe plays the review and checks its pictures, and stops on a black or 
   await assert.rejects(probeReview(site + '/black/', {profile}), /画面全黑或没有内容/)
   await assert.rejects(probeReview(site + '/other/', {profile, ready: 2000}), /没有出现可播放的视频：其他作品/)
   assert.equal((await windows()).length, 0, '试看结束即关闭窗口')
+})
+
+test('probe inspects screenshots when cross-origin video cannot be read via canvas', {skip}, async () => {
+  const [good, black] = await Promise.allSettled([
+    probeReview(site + '/cross-video/', {profile}),
+    probeReview(site + '/cross-black/', {profile}),
+  ])
+  assert.equal(good.status, 'fulfilled')
+  assert.equal(good.value.frames, 4)
+  assert.equal(black.status, 'rejected')
+  assert.match(black.reason.message, /画面全黑或没有内容/)
+})
+
+test('cancelling a stalled probe promptly closes just that window', {skip}, async t => {
+  const watcher = viewer()
+  const controller = new AbortController()
+  t.after(async () => {
+    controller.abort()
+    const gone = new Promise(ok => watcher.child.once('exit', ok))
+    watcher.child.stdin!.end()
+    await gone
+  })
+  assert.equal((await watcher.tool('review_frame')).images.length, 1)
+  const waiting = probeReview(site + '/other/', {profile, signal: controller.signal, ready: 15000})
+  const closed = assert.rejects(waiting, /观看代理连接已断开|已取消|abort/i)
+  for (let i = 0; i < 50 && (await windows()).length !== 2; i++) await sleep(100)
+  assert.equal((await windows()).length, 2)
+  controller.abort()
+  for (let i = 0; i < 50 && (await windows()).length !== 1; i++) await sleep(100)
+  assert.equal((await windows()).length, 1)
+  await closed
+  assert.equal((await watcher.tool('review_frame', {at: 1})).images.length, 1)
 })
 
 // login is the only manual step. It needs the profile to itself, so a broker in use refuses

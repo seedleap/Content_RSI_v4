@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Chrome } from './cdp.ts'
-import { guardSource, pageKey, type Cue, type PageStatus } from './page.ts'
+import { guardSource, hasPicture, pageKey, type Cue, type PageStatus } from './page.ts'
 
 export function reviewIdentity(raw:string) {
   const url = new URL(raw)
@@ -14,8 +14,7 @@ export function checkReviewUrl(raw:string) {
   return url.href
 }
 
-// spread is the frame's brightness variation, when the page could measure it. Near 0 means black or empty.
-export type Frame = {time:number, data:string, width:number, height:number, spread?:number}
+export type Frame = {time:number, data:string, width:number, height:number}
 type Subtitle = {lan:string, name:string, url:string}
 const call = (name:string, args:unknown[]) =>
   `globalThis[Symbol.for(${JSON.stringify(pageKey)})].${name}(${args.map(a => JSON.stringify(a)).join(',')})`
@@ -143,8 +142,8 @@ export class ReviewWindow {
   }
 
   async frame(width:number, quality = 0.72):Promise<Frame> {
-    const got = await this.page<{data?:string, width:number, height:number, time:number, spread?:number}>('grab', width, quality)
-    if (got?.data) return {time: got.time, data: got.data, width: got.width, height: got.height, spread: got.spread}
+    const got = await this.page<{data?:string, width:number, height:number, time:number}>('grab', width, quality)
+    if (got?.data) return {time: got.time, data: got.data, width: got.width, height: got.height}
     const r = await this.page<{x:number, y:number, width:number, height:number, time:number}|null>('rect')
     if (!r || r.width < 2 || r.height < 2) throw new Error('页面没有可截取的视频画面')
     const scale = Math.min(1, width / r.width)
@@ -240,7 +239,13 @@ export class ReviewWindow {
       throw new Error('测评视频无法连续播放' + (watched.notes.length ? '：' + watched.notes.join('；') : ''))
     const {frames} = await this.stills({at: duration * 0.5, count: 2, interval: duration * 0.3, width: 320})
     const all = [...watched.frames, ...frames]
-    if (all.every(f => f.spread !== undefined && f.spread < 2)) throw new Error('测评视频画面全黑或没有内容，可能无法解码')
+    const {executionContextId} = await this.chrome.send('Page.createIsolatedWorld', {frameId: this.mainFrame}, this.session)
+    const check = await this.chrome.send('Runtime.evaluate', {
+      contextId: executionContextId, expression: `(${hasPicture})(${JSON.stringify(all.map(f => f.data))})`,
+      awaitPromise: true, returnByValue: true,
+    }, this.session)
+    if (typeof check.result?.value !== 'boolean') throw new Error('无法检查测评视频画面，请重试')
+    if (!check.result.value) throw new Error('测评视频画面全黑或没有内容，可能无法解码')
     const info:{title?:unknown, subtitles?:string[]}|undefined = await this.info().catch(() => undefined)
     return {title: typeof info?.title === 'string' ? info.title : undefined, duration, frames: all.length,
       subtitles: info?.subtitles, login: await this.login()}

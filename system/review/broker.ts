@@ -195,10 +195,13 @@ export class Broker {
       const s = this.bound.get(socket)
       if (s) {
         s.clients.delete(socket)
-        // The production session is gone. Close its window even if it never said so.
+        // Abort an in-flight probe immediately when its CLI disconnects. Other windows stay open.
         if (!s.clients.size) {
           this.sessions.delete(s.token)
-          void this.run(s, () => this.closeView(s, 'session disconnected'))
+          s.ended = true
+          clearTimeout(s.idle)
+          if (s.view) void s.view.close()
+          else if (s.opening) void s.opening.then(view => view.close()).catch(() => {})
         }
       }
       this.schedule()
