@@ -1,9 +1,7 @@
 // Optional end-to-end check. Installs the actual foundation in a temporary
 // directory and adds a tiny input, so the untouched template cannot pass.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createInterface } from 'node:readline'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -33,44 +31,19 @@ function mockCover(args:string[], prompt:string) {
   return {thread:'22222222-2222-2222-2222-222222222222', text:JSON.stringify({ok:true,file:'cover.png',text:'TAP TOGETHER'})}
 }
 
-// The blind session: a new read-only session in an empty folder with the verbatim prompt.
-// It starts the phone exactly as Codex would from the arguments, and plays the real game.
+// The blind session: a new session in an empty folder with the verbatim prompt, told only
+// where the game runs. How it plays is its own call; this one loads the real game page.
 const blindThread = '33333333-3333-3333-3333-333333333333'
 export const blindReport = '1. 首屏只有一个数字按钮，不知道它的作用，建议加一句提示。\n2. 按钮偏小，建议放大。'
-async function mockBlind(args:string[], prompt:string, turns:string) {
-  assert.equal(args[args.indexOf('--sandbox') + 1], 'read-only')
+async function mockBlind(args:string[], prompt:string, url:string, turns:string) {
+  assert.equal(args[args.indexOf('--sandbox') + 1], 'danger-full-access')
   assert.ok(!args.includes('resume'), '盲玩必须新开会话')
-  assert.ok(!args.some(a => a.startsWith('mcp_servers.content_rsi_review.')), '盲玩会话不应看测评')
+  assert.ok(!args.some(a => a.startsWith('mcp_servers.content_rsi_')), '盲玩会话不应看测评')
   assert.equal(prompt, readFileSync(join(repo, 'method/prompts/blind.md'), 'utf8').trim())
   assert.deepEqual(readdirSync(process.cwd()), [])
-  const value = (name:string) => {
-    const arg = args.find(a => a.startsWith('mcp_servers.content_rsi_game.' + name + '='))
-    assert.ok(arg, '缺少试玩工具配置 ' + name)
-    return arg.slice(arg.indexOf('=') + 1)
-  }
-  const env = Object.fromEntries([...value('env').matchAll(/([A-Z0-9_]+)=("(?:[^"\\]|\\.)*")/g)].map(m => [m[1], JSON.parse(m[2])]))
-  const phone = spawn(JSON.parse(value('command')), JSON.parse(value('args')), {
-    env: {PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', ...env}, stdio: ['pipe', 'pipe', 'inherit']})
-  const waiting = new Map<number, (r:any) => void>()
-  createInterface({input: phone.stdout!}).on('line', line => { const m = JSON.parse(line); waiting.get(m.id)?.(m.result) })
-  let id = 0
-  const call = (name:string, input:object) => new Promise<any>(ok => {
-    waiting.set(++id, ok)
-    phone.stdin!.write(JSON.stringify({jsonrpc: '2.0', id, method: 'tools/call', params: {name, arguments: input}}) + '\n')
-  })
-  const shot = (r:any) => {
-    assert.ok(!r.isError, JSON.stringify(r.content))
-    const jpeg = Buffer.from(r.content.find((c:any) => c.type === 'image').data, 'base64')
-    assert.equal(jpeg.readUInt16BE(0), 0xffd8)
-    return jpeg
-  }
-  // The real game copy is served by the workshop. Look, tap the screen, look again.
-  shot(await call('game_look', {wait: 3}))
-  shot(await call('game_touch', {action: 'tap', x: 195, y: 422, wait: 1}))
-  shot(await call('game_look', {}))
-  const closed = new Promise(ok => phone.once('exit', ok))
-  phone.stdin!.end()
-  await closed
+  const page = await fetch(url)
+  assert.equal(page.status, 200)
+  assert.match(await page.text(), /<title>Loopit Playable Project<\/title>/)
   appendFileSync(turns, 'blind\n')
   console.log(JSON.stringify({type:'thread.started',thread_id:blindThread}))
   completeTurn(blindReport)
@@ -93,8 +66,8 @@ export function mockCodex(review:string) {
   const resume = args.indexOf('resume')
   const work = process.cwd()
   const root = dirname(process.argv[1])
-  if (args.some(a => a.startsWith('mcp_servers.content_rsi_game.')))
-    return mockBlind(args, prompt, join(root, 'turns.log'))
+  const game = args.find(a => a.startsWith('developer_instructions='))?.match(/试玩的游戏已在本机运行：(http:\/\/\S+) 。/)?.[1]
+  if (game) return mockBlind(args, prompt, game, join(root, 'turns.log'))
   assert.equal(args[args.indexOf('-C') + 1], '.')
   assert.equal(args[args.indexOf('-m') + 1], 'gpt-6.3-astra')
   assert.ok(args.includes('model_reasoning_effort="max"'))

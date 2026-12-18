@@ -193,28 +193,19 @@ test('every writing turn gets a review viewer bound to its own link, record and 
   assert.deepEqual(config(stub.call()), [])
 })
 
-test('the blind player opens a new read-only session with the phone and no review, and the revision turn resumes the original', () => {
+test('the blind tester opens a new session told only where the game runs, and the revision turn resumes the original', () => {
   const actor = { model:'fixture-only', effort:'high' }
-  const game = {url:'http://127.0.0.1:5173/', record:'/games/x/runs/r/blind.jsonl', session:'01020304-0102-0304-0506-0708091011aa'}
+  const url = 'http://127.0.0.1:5173/'
   const review = {url:'https://example.org/review', record:'/r.jsonl', session:'s', socket:'/tmp/s.sock', profile:'/p'}
-  const blind = codexArgs('/play', actor, undefined, 'blind', [], false, review, game)
+  const blind = codexArgs('/play', actor, undefined, 'blind', [], false, review, url)
   assert.ok(!blind.includes('resume'))
-  assert.equal(blind[blind.indexOf('--sandbox') + 1], 'read-only')
-  assert.ok(!blind.some(arg => arg.startsWith('mcp_servers.content_rsi_review.')), '盲玩不看测评')
-  const config = (args:string[]) => args.filter((a, i) => args[i - 1] === '-c' && a.startsWith('mcp_servers.content_rsi_game.'))
-  const env = config(blind).find(a => a.includes('.env='))!
-  for (const [key, value] of Object.entries({CONTENT_RSI_V4_BLIND_URL:game.url, CONTENT_RSI_V4_BLIND_RECORD:game.record, CONTENT_RSI_V4_BLIND_SESSION:game.session}))
-    assert.ok(env.includes(key + '=' + JSON.stringify(value)), key)
-  assert.ok(config(blind).some(a => /\.args=\[.*blind\/mcp\.ts"\]$/.test(a)))
-  assert.match(note(blind), /game_look、game_touch 和 game_reopen/)
-  assert.match(note(blind), /不要读取、搜索或打开游戏的源码/)
-  assert.doesNotMatch(note(blind), /测评|review_|loopit|底座|1214/i)
-  assert.ok(note(blind).endsWith(boundary))
-  assert.throws(() => codexArgs('/play', actor, id, 'blind'), /盲玩必须新开会话/)
-  assert.throws(() => codexArgs('/play', actor, undefined, 'blind', [], true), /盲玩必须新开会话/)
-  // Writers never get the phone.
-  for (const phase of ['integrate', 'revise'] as const)
-    assert.deepEqual(config(codexArgs('/work', actor, id, phase, [], false, review, game)), [])
+  // Like every writer it runs without a sandbox and picks its own way to play in a browser.
+  assert.equal(blind[blind.indexOf('--sandbox') + 1], 'danger-full-access')
+  assert.ok(!blind.some(arg => arg.startsWith('mcp_servers.content_rsi_')), '盲玩不看测评，也不另配试玩工具')
+  assert.equal(note(blind), '试玩的游戏已在本机运行：' + url + ' 。' + boundary)
+  assert.throws(() => codexArgs('/play', actor, id, 'blind', [], false, undefined, url), /盲玩必须新开会话/)
+  assert.throws(() => codexArgs('/play', actor, undefined, 'blind', [], true, undefined, url), /盲玩必须新开会话/)
+  assert.throws(() => codexArgs('/play', actor, undefined, 'blind'), /游戏地址/)
   const revision = codexArgs('/work', actor, id, 'revise', [], false, review)
   assert.deepEqual(revision.slice(-3), ['resume', id, '-'])
   assert.equal(revision[revision.indexOf('--sandbox') + 1], 'danger-full-access')
@@ -224,19 +215,17 @@ test('the blind player opens a new read-only session with the phone and no revie
   assert.throws(() => codexArgs('/work', actor, undefined, 'revise'), /原制作会话/)
   const sentences = ['create', 'integrate'].flatMap(name =>
     readFileSync(join(repo, 'method/prompts', name + '.md'), 'utf8').split(/[。\n]/)).map(s => s.trim()).filter(s => s.length >= 8)
-  for (const text of [note(blind), note(revision)]) for (const s of sentences) assert.ok(!text.includes(s), s)
+  for (const s of sentences) assert.ok(!note(revision).includes(s), s)
 })
 
-test('a blind turn passes its phone and time limit to the CLI and never opens the review', posix, async t => {
+test('a blind turn passes the game address and time limit to the CLI and never opens the review', posix, async t => {
   const stub = fixture(t)
   writeFileSync(join(stub.cwd, 'mock.json'), JSON.stringify({lines:[started, message('建议'), finished], code:0}))
-  const game = {url:'http://127.0.0.1:5173/', record:join(stub.cwd, '..', 'play.jsonl'), session:'01020304-0102-0304-0506-0708091011aa'}
   const reply = await invoke({ cwd:stub.cwd, actor:{model:'fixture-only',effort:'high'}, prompt:'第一行\n「空格」 $TEST & --help\n',
-    signal:new AbortController().signal, log:() => {}, onThread:() => {}, phase:'blind', game, timeout:60000,
+    signal:new AbortController().signal, log:() => {}, onThread:() => {}, phase:'blind', game:'http://127.0.0.1:5173/', timeout:60000,
     review:{url:'https://example.org/review', record:join(stub.cwd, '..', 'r.jsonl')} })
   assert.equal(reply.result, '建议')
   const args = stub.call()
-  assert.equal(args[args.indexOf('--sandbox') + 1], 'read-only')
-  assert.ok(args.some(a => a.startsWith('mcp_servers.content_rsi_game.env=')))
-  assert.ok(!args.some(a => a.startsWith('mcp_servers.content_rsi_review.')))
+  assert.match(note(args), /http:\/\/127\.0\.0\.1:5173\//)
+  assert.ok(!args.some(a => a.startsWith('mcp_servers.content_rsi_')))
 })

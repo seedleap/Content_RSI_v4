@@ -7,6 +7,7 @@
 - 保留 App、useSession、RoomNotice、continuity、prejoinPractice、RoomKit、启动脚本与 server/dev.mjs。关键资源加载后即可试玩。玩家在前台、房间已开局且本人进度可用时，App 立即把试玩的 Game 换成正式的 Game。房间、资源和埋点保留。不必等试玩演完、弹确认框或再点开始。
 - 正式局中途断线可继续练习，回座不重建 Game。RoomKit 先恢复原座位，明确失败后自动换房。失效邀请有“匹配其他房间”按钮。切后台或主动离开就停止匹配。连接、读档、重试和恢复的五语提示由底座统一处理。
 - 顶部胶囊与安全区由底座提供。背景铺满，两个安全区同级，不再整体减一行。只给短指引标 data-lp-guide，联网提示会临时隐藏它。正式局用 game.playState.notify(文案, 毫秒, 去重键) 排队显示反馈，explain(文案) 可短暂解释操作要求。可用 --lp-notice-y 和 --lp-notice-width 让出操作区。所有重要信息都有对应的本地化文字。
+- 画面清晰度由 src/renderQuality.ts 统一，保留它和 main.tsx 里最先的导入。按设备原生像素比渲染，低于 2 按 2，高于 3 按 3，区间内保留原值，WebGL 一律开抗锯齿。three.js（含 R3F 和 scene3d）与 Babylon 的像素比在引擎内固定为这个倍率，作品里的封顶、按帧率或像素预算降档都不生效，不必再写。2D 画布和其他引擎按 window.devicePixelRatio 原值设置后备尺寸，它已是这个倍率，不要再封顶。Runtime 画布辅助传 maxPixelRatio: 3。帧率不足时精简模型、阴影和后处理，不降分辨率。
 
 ## 可选的本机试玩
 

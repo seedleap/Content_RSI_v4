@@ -57,7 +57,7 @@ test('the CLI exposes its operations and rejects unsupported options before crea
   cli(1,'cover',id,'--redraw')
   cli(1,'cover','..','--redraw')
   cli(1,'blind',id,'--publish')
-  cli(1,'blind',id,'--status','--status')
+  cli(1,'blind',id,'--status')
   cli(1,'blind','..')
   assert.ok(!existsSync(game))
 })
@@ -91,8 +91,9 @@ test('the make-game skill routes dispatch through real commands and keeps AGENTS
   const iteration=text('.agents/skills/loopit-content-iteration/SKILL.md')
   const blind=[...iteration.matchAll(/`(npm run -s v4 -- blind [^`]+)`/g)].map(m=>m[1])
   assert.ok(blind.length && blind.every(s=>s.startsWith('npm run -s v4 -- blind "$GAME"')),'迭代 Skill 应给出 blind 命令')
-  assert.match(usage,/  blind <编号> \[--status\]/)
-  assert.ok(iteration.includes('--status') && usage.includes('--status'))
+  assert.match(usage,/  blind <编号> /)
+  // The outer layer prepares the revision copy first. blind itself neither checks nor publishes.
+  assert.match(iteration,/blind "\$GAME"`[^|\n]*revise[^|\n]*--plain/)
 })
 
 test('make requires exactly one public URL before starting a game',t=>{
