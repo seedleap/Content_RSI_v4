@@ -25,7 +25,7 @@ const B = 'bb000000-1234-1234-1234-123456789abc'
 const C = 'cc000000-1234-1234-1234-123456789abc'
 const actor = {model: 'test-model', effort: 'high'}
 const link = 'https://example.org/review'
-const sentence = '请你从竖屏手机玩家视角试玩这个游戏，给出你的修改建议。'
+const sentence = '请你从竖屏手机玩家视角试玩这个游戏，给出你的修改建议。核心是单人视角，补充一点多人视角即可。'
 const report = '1. 首屏不知道点哪里，建议给开始按钮加高亮。\n2. 按钮离底边太近，容易误触。'
 const signal = new AbortController().signal
 const noop = () => {}
