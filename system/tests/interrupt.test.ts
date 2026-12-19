@@ -143,7 +143,7 @@ for(const interrupt of ['sigint','kill'] as const){
     assert.equal(before.threadId,A)
     assert.equal(before.localOnly,true)
     // make fixes blind play after integration, with the verbatim prompt, when the game is created.
-    assert.equal(readMethod(f.dir,before.run.methodId).blind,'请你从竖屏手机玩家视角试玩这个游戏，给出你的修改建议。核心是单人视角，补充一点多人视角即可。')
+    assert.equal(readMethod(f.dir,before.run.methodId).blind,'请你从竖屏手机玩家视角（400*580）试玩这个游戏，给出你的修改建议。核心是单人视角，补充一点多人视角即可。')
     assert.equal(before.status,interrupt==='kill'?'creating':'interrupted')
     assert.ok(before.draft && !before.prototype && !before.current)
     assert.equal(existsSync(join(f.dir,'.writer')),interrupt==='kill')
