@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+// 只用于 writeProbe 的样例游戏：补上它的钩子和一个自写套件，实跑底座的通用自测。
+const hooks = `const score = page => page.locator('[data-probe-tap]').innerText()
+export default {
+  dom: true,
+  async loop(page, kit) {
+    const before = Number(await score(page))
+    await kit.tap(page, '[data-probe-tap]')
+    await kit.until(async () => Number(await score(page)) === before + 1, '点按后分数没有增加')
+  },
+  async practice(page, kit) {
+    await kit.tap(page, '[data-probe-tap]')
+    await page.waitForTimeout(300)
+  },
+  ledger: page => score(page),
+  async together({ a, b }, kit) {
+    await kit.tap(a, '[data-probe-tap]')
+    await kit.until(async () => (await kit.stage(b)).heads.some(h => h.name === '松果🍃'), '对方没有看到改名')
+  },
+  screens: [{ name: 'counter', open: async (page, kit) => { await kit.tap(page, '[data-probe-tap]') } }],
+}
+`
+// 通用套件之外的玩法检查由作品自己写。这里用多指接口、里程碑事件和宿主语言代表这类检查。
+const own = `export default async function pair(kit) {
+  const page = await kit.enter(await kit.phone({ locale: 'id-ID' }))
+  const box = await page.locator('[data-probe-tap]').boundingBox()
+  const touch = await kit.fingers(page)
+  await touch.start({ id: 1, x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) })
+  await touch.end()
+  await touch.close()
+  // 样例按分数变化上报，两次点按之间要等第一次结算回来。
+  const first = await kit.until(async () => (await kit.events(page, 'first_core_action'))[0], '多指接口的点按没有计分')
+  kit.assert.equal(first.element_id, 'tap')
+  await kit.tap(page, '[data-probe-tap]')
+  await kit.until(async () => (await kit.events(page, 'round_or_milestone')).length === 1, '第二次得分没有记录里程碑')
+  kit.assert.equal((await kit.stage(page)).lang, 'id-ID')
+  kit.note('自写套件可用')
+}
+`
+
+export function checkQa(project:string, env:Record<string, string|undefined>) {
+  const game = join(project, 'src/Game.tsx')
+  const start = (extra:Record<string, string>, ...suites:string[]) => spawnSync(process.execPath, ['qa/run.mjs', ...suites], {
+    cwd:project, encoding:'utf8', timeout:600000,
+    env:{...env, ...extra, LP_QA_BROWSER:env.CONTENT_RSI_V4_BROWSER || 'chrome'} as NodeJS.ProcessEnv,
+  })
+  const run = (...suites:string[]) => start({}, ...suites)
+  const lines = (text:string) => text.trim().split('\n')
+
+  // 新接入的底座不写任何钩子也能跑完通用检查，结论里写明哪些步骤没有核对。
+  const bare = run('room', 'offline')
+  assert.equal(bare.status, 0, bare.stdout + bare.stderr)
+  assert.match(lines(bare.stdout)[0], /^room 通过（\d+ 秒） 未提供 together，没有核对同房互动$/)
+  assert.match(lines(bare.stdout)[1], /^offline 通过.*未提供 practice.*未提供 loop.*未提供 ledger/)
+
+  writeFileSync(join(project, 'qa/game.mjs'), hooks)
+  mkdirSync(join(project, 'qa/own'))
+  writeFileSync(join(project, 'qa/own/pair.mjs'), own)
+  const all = run()
+  assert.equal(all.status, 0, all.stdout + all.stderr)
+  const report = lines(all.stdout)
+  assert.equal(report.length, 7, all.stdout)
+  assert.match(report[0], /^core 通过（\d+ 秒） 1 步触控后记录首个核心操作 tap$/)
+  assert.match(report[1], /^room 通过（\d+ 秒）$/)
+  assert.match(report[2], /^full 通过（\d+ 秒） 可见昵称 8\/8$/)
+  assert.match(report[3], /^offline 通过（\d+ 秒）$/)
+  assert.match(report[4], /^layout 通过（\d+ 秒） 拼图 \.screenshots\/qa\/layout-\*\.jpg/)
+  assert.match(report[5], /^pair 通过（\d+ 秒） 自写套件可用$/)
+  assert.equal(report[6], '自测合计：6 通过，0 未通过，0 跳过')
+  for (const name of ['layout-320', 'layout-390', 'layout-430', 'layout-counter', 'core-ready', 'room-a', 'full-8', 'offline-back'])
+    assert.ok(existsSync(join(project, '.screenshots/qa', name + '.jpg')), name)
+  assert.match(readFileSync(join(project, '.screenshots/qa/core.log'), 'utf8'), /^本机房间 http:\/\/127\.0\.0\.1:\d+\/$/m)
+
+  // 改坏的作品要给出能直接定位的一行，而不是只说失败。
+  const source = readFileSync(game, 'utf8')
+  try {
+    writeFileSync(game, source.replace('score === 1) game.firstAction', 'score === -1) game.firstAction')
+      .replace('}}>{score}</button>', '}}>{score} 分</button>'))
+    const broken = start({LP_QA_LANGUAGES:'en-US'}, 'core', 'layout')
+    assert.equal(broken.status, 1, broken.stdout + broken.stderr)
+    const failed = lines(broken.stdout)
+    assert.match(failed[0], /^core 未通过：按标记真实触控 8 步后，正式局仍未记录 first_core_action。明细 \.screenshots\/qa\/core\.log，截图 \.screenshots\/qa\/core-fail-1\.jpg$/)
+    assert.match(failed[1], /^layout 未通过：\d+ 处布局或语言问题，拼图 \.screenshots\/qa\/layout-\*\.jpg：layout-320-card en-US：出现中文：分/)
+    assert.equal(failed[2], '自测合计：0 通过，2 未通过，0 跳过')
+    assert.match(readFileSync(join(project, '.screenshots/qa/core.log'), 'utf8'), /手机 1 \{"mode":"live"/)
+  } finally { writeFileSync(game, source) }
+
+  // 确实不适用的套件写明原因后跳过，不算失败。
+  writeFileSync(join(project, 'qa/game.mjs'), "export default { skip: { full: '样例只测跳过' } }\n")
+  const skipped = run('full')
+  assert.equal(skipped.status, 0, skipped.stdout + skipped.stderr)
+  assert.deepEqual(lines(skipped.stdout), ['full 跳过：样例只测跳过', '自测合计：0 通过，0 未通过，1 跳过'])
+  console.log('底座通用自测在样例上通过：就绪与首操、双端同房、满房分房、断线练习和五语三档布局，自写套件、失败定位和跳过也按约定输出')
+}

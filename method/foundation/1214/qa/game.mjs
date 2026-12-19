@@ -1,0 +1,28 @@
+// 本作的自测钩子。全部可选：留空时只跑与玩法无关的通用检查。
+// page 是一台已进入游戏的手机，kit 的用法见 INTEGRATION.md 的“本机自测套件”。
+// 通用套件覆盖不到的玩法（拖牌、长按、双指、帧率等）写成 qa/own/<名字>.mjs，由 pnpm qa <名字> 运行。
+export default {
+  // 房间名与 server/shared/protocol.ts 的 ROOM_NAME 不同才需要写。
+  // room: 'game',
+
+  // 正式局里完成一次核心循环，如出战、结算再回到可操作状态。full 和 offline 会调用。
+  // async loop(page, kit) {},
+
+  // 练习中（未入座或断线）做同样的操作。offline 用它确认练习不记账、不记首操。
+  // async practice(page, kit) {},
+
+  // 返回本人正式进度的可比较快照，如金币加等级的字符串。offline 核对断线前后一致。
+  // async ledger(page, kit) { return '' },
+
+  // 两台同房手机之间的一次互动：a 做了什么，b 应当看到什么。room 会调用。
+  // async together({ a, b }, kit) {},
+
+  // 首屏之外要核对五种语言的界面。layout 在 320×568 逐个打开、截图再关闭。
+  // screens: [{ name: 'shop', open: async (page, kit) => {}, close: async (page, kit) => {} }],
+
+  // 界面由 DOM 绘制时开启，layout 会额外检查所有按钮在屏内、可点且文字不溢出。
+  // dom: true,
+
+  // 确实不适用的通用套件写明原因后跳过，例如 { full: '单人房间' }。
+  // skip: {},
+}

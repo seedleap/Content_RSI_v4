@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { checkSharedScene } from './presence.ts'
+import { checkQa } from './qa.ts'
 import { repo, digestSource } from '../workshop/files.ts'
 import { cleanEnv } from '../workshop/runtime.ts'
 import { fakeReview } from './fake-review.ts'
@@ -232,6 +233,8 @@ try{
   assert.equal(digestSource(join(home,'current')),game.current.digest)
   assert.equal(digestSource(join(home,'prototype')),original)
   console.log('实机截图、模拟绘制封面和模拟双号发布通过，封面只画一次，断网后查原任务再发正式号，重复执行未重发、未重做')
+  // 放在最后：封面截图要在新副本启动后立刻进行，前面不插入耗时步骤。
+  checkQa(project,env)
 }finally{
   viewer?.stop()
   rmSync(root,{recursive:true,force:true})
