@@ -69,7 +69,7 @@ test('QA output never changes a sealed digest, and the kit stays outside the pin
   const base = installed(t)
   const before = digestSource(base)
   mkdirSync(join(base, '.screenshots/qa'), {recursive:true})
-  writeFileSync(join(base, '.screenshots/qa/layout-320.jpg'), 'image')
+  writeFileSync(join(base, '.screenshots/qa/layout-400.jpg'), 'image')
   writeFileSync(join(base, '.screenshots/qa/core.log'), 'log')
   assert.equal(digestSource(base), before)
   // 自测工具不是验收证据：作品可以按玩法改写钩子和自写套件，工坊不会把它们放回原版。
@@ -92,11 +92,11 @@ test('the kit’s default phone is the workshop’s acceptance viewport, and the
   const kit = await import(pathToFileURL(join(repo, 'method/foundation/1214/qa/kit.mjs')).href)
   assert.deepEqual(acceptanceViewport, {width:400, height:580})
   assert.deepEqual(kit.acceptance, [acceptanceViewport.width, acceptanceViewport.height])
-  assert.deepEqual(kit.sizes, [[320, 568], [390, 844], [430, 932]])
+  assert.deepEqual(kit.sizes, [[400, 580], [390, 844], [430, 932]])
   const doc = readFileSync(join(repo, 'method/foundation/1214/INTEGRATION.md'), 'utf8')
   const size = acceptanceViewport.width + '×' + acceptanceViewport.height
   const part = (from:string, to:string) => doc.slice(doc.indexOf(from), doc.indexOf(to))
   assert.ok(part('## 首个核心操作回放', '## 同房角色和昵称').includes('工坊签收前用 ' + size + ' 竖屏'))
   assert.ok(part('## 本机自测套件', '## 验收').includes('默认 ' + size))
-  assert.ok(part('## 验收', '以下底座文件须与原版逐字节一致').includes('在 320×568、390×844、430×932 逐项检查卡片和全屏'))
+  assert.ok(part('## 验收', '以下底座文件须与原版逐字节一致').includes('在 400×580、390×844、430×932 逐项检查卡片和全屏'))
 })

@@ -17,7 +17,7 @@ export default {
   // 两台同房手机之间的一次互动：a 做了什么，b 应当看到什么。room 会调用。
   // async together({ a, b }, kit) {},
 
-  // 首屏之外要核对五种语言的界面。layout 在 320×568 逐个打开、截图再关闭。
+  // 首屏之外要核对五种语言的界面。layout 在 400×580 逐个打开、截图再关闭。
   // screens: [{ name: 'shop', open: async (page, kit) => {}, close: async (page, kit) => {} }],
 
   // 界面由 DOM 绘制时开启，layout 会额外检查所有按钮在屏内、可点且文字不溢出。

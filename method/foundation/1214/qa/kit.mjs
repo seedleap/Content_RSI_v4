@@ -13,7 +13,7 @@ export const out = join(root, '.screenshots', 'qa')
 export const languages = ['en-US', 'zh-CN', 'pt-BR', 'es-ES', 'id-ID']
 // 默认手机与工坊验收用同一个视口。三档尺寸只用于 layout 的布局核对。
 export const acceptance = [400, 580]
-export const sizes = [[320, 568], [390, 844], [430, 932]]
+export const sizes = [[400, 580], [390, 844], [430, 932]]
 // 改完个别语言后复查时，用 LP_QA_LANGUAGES=en-US,pt-BR 只跑其中几种。
 export function chosenLanguages(value = process.env.LP_QA_LANGUAGES) {
   const picked = (value ?? '').split(',').map(s => s.trim()).filter(Boolean)

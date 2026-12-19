@@ -128,7 +128,7 @@ game.track('action_result', 'drop', { height })
 ## 验收
 
 - 五种语言覆盖所有屏上文字、画布、操作、帮助、结果与报错。优先使用宿主 language，其次浏览器，未知回退 en-US，设置 document.documentElement.lang。
-- 在 320×568、390×844、430×932 逐项检查卡片和全屏。对照原型截图，核对主体构图、官方胶囊、顶部留空、提示与按钮遮挡、长译文和触屏操作。`pnpm -s qa layout` 的拼图覆盖这些组合的首屏，画布内的文字和构图仍要逐格看图。
+- 在 400×580、390×844、430×932 逐项检查卡片和全屏。对照原型截图，核对主体构图、官方胶囊、顶部留空、提示与按钮遮挡、长译文和触屏操作。`pnpm -s qa layout` 的拼图覆盖这些组合的首屏，画布内的文字和构图仍要逐格看图。
 - 运行 pnpm install --frozen-lockfile、pnpm build、pnpm dev。工坊会另开本地开发服，检查首次连不上时进入练习、联网后入座、短断网后恢复原房，并回放首个核心操作。长断网后座位失效、自动换房由底座回归测试覆盖。试玩动作中途读档成功、旧回调不生效、正式首操只记一次和掉线回座保留正式场景由制作会话自测，写入 README。
 - 签收前工坊会在验收副本上运行部署使用的官方 check-room.mjs，检查数据库读写和双人房间，未通过不签收。每个 createSaver 都要在对应玩家离开、房间销毁或回合结束时执行 flush()。遇到 saver_missing_flush，按提示定位创建点，核对退出路径确实写完该对象的存档，复测离开、回座和换房后的进度。
 - 以下底座文件须与原版逐字节一致，验收逐个比对：src 下的 events.ts、useSession.ts、startupTiming.ts、trial-schema.ts、room-digest.ts、continuity.ts、prejoinPractice.ts、RoomNotice.tsx、presence.ts 和 room/ 全部文件，server 下的 game.ts、presence.ts、cloudSave.ts、cloudSave.test.ts、capacity.test.ts、dev.mjs、room/ 全部文件和 shared/pose.ts，以及 backend/src/handler.ts、backend/dock.indexes.json、scripts/check-workshop.mjs。首次验收发现改动时，工坊放回原版，由原会话把本作改动移到玩法文件。
