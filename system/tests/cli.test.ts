@@ -44,13 +44,18 @@ function sandbox(t:TestContext) {
 test('the CLI exposes its operations and rejects unsupported options before creation',t=>{
   const {cli,game}=sandbox(t)
   const usage=cli(0,'--help').stdout
-  for (const verb of ['make','resume','check','status','play','publish','cover','recommend','login','revise','blind']) assert.match(usage,new RegExp('  '+verb+' '))
+  for (const verb of ['make','resume','wait','check','status','play','publish','cover','recommend','login','revise','blind']) assert.match(usage,new RegExp('  '+verb+' '))
   assert.match(cli(1,'make',url,'--card',' ').stderr,/缺少实验草稿路径/)
   cli(1,'make',url,'--id',id,'--notify')
   cli(1,'make',url,'--id','../escape')
   cli(1,'make',url,'--local-only','false')
   cli(1,'publish',id,'--target','prod')
   cli(1,'resume',id,'--local-only')
+  cli(1,'resume',id,'--detach','--local-only')
+  cli(1,'make',url,'--id',id,'--detach','extra')
+  cli(1,'wait',id)
+  cli(1,'wait','..')
+  cli(1,'wait','--after','1')
   cli(1,'resume','..')
   cli(1,'check',id,'--publish')
   cli(1,'status','..')
@@ -75,17 +80,21 @@ test('the make-game skill routes dispatch through real commands and keeps AGENTS
   // Every dispatched command and option must still exist, so the skill cannot drift from the CLI.
   const spans=[...skill.matchAll(/`([^`\n]+)`/g)].map(m=>m[1])
   const commands=spans.filter(s=>s.startsWith('npm run -s v4 -- '))
-  for (const verb of ['make','resume','check','status','play','publish','login'])
+  for (const verb of ['make','resume','wait','check','status','play','publish','login'])
     assert.ok(commands.some(s=>s.split(' ')[5]===verb),verb)
   for (const s of commands) assert.match(usage,new RegExp('  '+s.split(' ')[5]+' '),s)
   const options=spans.filter(s=>!s.startsWith('python3 ')).flatMap(s=>s.match(/--[a-z][a-z-]*/g)??[])
   assert.ok(options.includes('--local-only') && options.includes('--card'))
+  // Dispatch runs in the background and the skill waits milestone by milestone.
+  for (const option of ['--detach','--after','--timeout']) assert.ok(options.includes(option),option)
+  assert.ok(commands.some(s=>/^npm run -s v4 -- make .* --detach$/.test(s)) && commands.some(s=>/^npm run -s v4 -- resume <编号> --detach$/.test(s)))
+  assert.ok(commands.includes('npm run -s v4 -- wait <编号> --after <序号>'))
   for (const option of options) assert.ok(usage.includes(option),option)
   const preflight=spans.find(s=>s.startsWith('python3 system/feedback.py plan --first --card '))
   assert.ok(preflight && text('system/feedback.py').includes("'--first'"))
   // Fields the report relies on are the ones status prints.
   const cli_=text('system/cli.ts')
-  for (const field of ['publication','releases','acceptance','play','resume','problem','blind'])
+  for (const field of ['publication','releases','acceptance','play','resume','problem','blind','seq','milestones','running','result','background'])
     assert.ok(skill.includes('`'+field) && cli_.includes(field),field)
   // Blind play of a signed game is routed by the iteration skill, through the real command.
   const iteration=text('.agents/skills/loopit-content-iteration/SKILL.md')
