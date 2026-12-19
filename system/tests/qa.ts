@@ -71,7 +71,7 @@ export function checkQa(project:string, env:Record<string, string|undefined>) {
   assert.match(report[4], /^layout 通过（\d+ 秒） 拼图 \.screenshots\/qa\/layout-\*\.jpg/)
   assert.match(report[5], /^pair 通过（\d+ 秒） 自写套件可用$/)
   assert.equal(report[6], '自测合计：6 通过，0 未通过，0 跳过')
-  for (const name of ['layout-320', 'layout-390', 'layout-430', 'layout-counter', 'core-ready', 'room-a', 'full-8', 'offline-back'])
+  for (const name of ['layout-400', 'layout-390', 'layout-430', 'layout-counter', 'core-ready', 'room-a', 'full-8', 'offline-back'])
     assert.ok(existsSync(join(project, '.screenshots/qa', name + '.jpg')), name)
   assert.match(readFileSync(join(project, '.screenshots/qa/core.log'), 'utf8'), /^本机房间 http:\/\/127\.0\.0\.1:\d+\/$/m)
 
@@ -84,7 +84,7 @@ export function checkQa(project:string, env:Record<string, string|undefined>) {
     assert.equal(broken.status, 1, broken.stdout + broken.stderr)
     const failed = lines(broken.stdout)
     assert.match(failed[0], /^core 未通过：按标记真实触控 8 步后，正式局仍未记录 first_core_action。明细 \.screenshots\/qa\/core\.log，截图 \.screenshots\/qa\/core-fail-1\.jpg$/)
-    assert.match(failed[1], /^layout 未通过：\d+ 处布局或语言问题，拼图 \.screenshots\/qa\/layout-\*\.jpg：layout-320-card en-US：出现中文：分/)
+    assert.match(failed[1], /^layout 未通过：\d+ 处布局或语言问题，拼图 \.screenshots\/qa\/layout-\*\.jpg：layout-400-card en-US：出现中文：分/)
     assert.equal(failed[2], '自测合计：0 通过，2 未通过，0 跳过')
     assert.match(readFileSync(join(project, '.screenshots/qa/core.log'), 'utf8'), /手机 1 \{"mode":"live"/)
   } finally { writeFileSync(game, source) }

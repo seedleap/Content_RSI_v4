@@ -44,7 +44,7 @@ async function reconnect(page:Page, link:Link, offlineMs:number, timeout?:number
 
 // 只断开这个临时开发服的游戏连接，页面、Vite 和本机网络保持在线。
 async function firstJoin(browser:Browser, url:string, link:Link) {
-  const page = await browser.newPage({locale:'zh-CN', viewport:{width:390,height:844}, isMobile:true, hasTouch:true})
+  const page = await browser.newPage({locale:'zh-CN', viewport:{width:400,height:580}, isMobile:true, hasTouch:true})
   const errors:string[] = []
   page.on('pageerror', e => errors.push(e.message))
   try {
@@ -106,7 +106,7 @@ export async function checkSharedScene(cwd:string, home:string) {
         assert.ok(id)
         return {page,id}
       }
-      const {page:a,id:first} = await join(390,844)
+      const {page:a,id:first} = await join(400,580)
       const score = (page:Page, value:number) => page.locator('[data-probe-tap]')
         .filter({hasText:new RegExp('^'+value+'$')}).waitFor({state:'visible',timeout:8000})
       const one = {id:first, name:'Player 1', x:.14, y:.4}

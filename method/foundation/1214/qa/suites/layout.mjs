@@ -60,7 +60,7 @@ export default async function layout(kit) {
       }
       await kit.fullscreen(page, false)
     }
-    await page.setViewportSize({ width: 320, height: 568 })
+    await page.setViewportSize({ width: kit.sizes[0][0], height: kit.sizes[0][1] })
     for (const screen of screens) {
       await screen.open(page, kit)
       await record(page, 'layout-' + screen.name, language, language)
