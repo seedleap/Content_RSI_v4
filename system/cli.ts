@@ -1,10 +1,13 @@
-import { existsSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { spawn } from 'node:child_process'
+import { closeSync, existsSync, openSync, readFileSync, statSync } from 'node:fs'
+import { basename, join, resolve } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { defaultActor, finished, resumeCheck, runTurns } from './workshop/codex.ts'
 import { gamePath, newGameId, recoverLock, repo, withLock } from './workshop/files.ts'
 import { create, reviewLink } from './workshop/game.ts'
 import { evidenceOf, heldReason, readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
+import { background, forgetBackground, noteBackground, progress, stopping, writer, type Background } from './workshop/progress.ts'
 import { canResume, resumeTurns } from './workshop/resume.ts'
 import { installedRoomCheck } from './workshop/roomCheck.ts'
 import { safeLine } from './workshop/runtime.ts'
@@ -21,16 +24,21 @@ import { blindExisting, latestBlind } from './blind/standalone.ts'
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
-  make <公开测评链接> [--local-only] [--id game_MMDD_NNNN] [--card 首发实验草稿]
+  make <公开测评链接> [--local-only] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--detach]
        有首发实验时传 --card，第二轮才注入对应实验配置。
        每次新建一款游戏。接入后另开新会话盲玩，报告交原会话自行决定是否优化，
        验收后默认公开发布到测试号和正式号。
        首个核心操作未经回放证实时只做本地成品，不自动公开。
        --local-only 仅做本地成品。--id 指定未使用的新编号。
+       --detach 建档后转入后台制作，立即返回编号、进程号和序号，之后用 wait 等待。
   revise <编号> --card 文件 | --plain | --restore | --restore-from 改版编号    准备实验、普通改版或恢复指定改版前的版本
   revise <编号> --reschedule 起点   移动未送审实验窗口并重新验收
   revise <编号> --status | --check | --cancel | --publish   --publish 实际提交原双号
-  resume <编号>   制作中断后按原会话、原工作区和已完成阶段续作，沿用原发布模式
+  resume <编号> [--detach]
+       制作中断后按原会话、原工作区和已完成阶段续作，沿用原发布模式。--detach 转入后台续作
+  wait <编号> [--after 序号] [--timeout 分钟]
+       只读等待：有新的关键节点或本作的操作结束时返回，期间不输出。--after 传上次返回的序号，
+       省略时从头列出。--timeout 到点仍无新节点就返回，可照原样再等
   check <编号>    按原编号复验接入完成但未签收的作品，不重做，不发布
   blind <编号>     已签收作品单独盲玩：在外层用 revise 准备的改版副本上另开新会话试玩，
                   报告和试玩会话 ID 交原制作会话自行决定是否优化。不验收，不发布，中断后再次运行续办
@@ -130,9 +138,11 @@ function failure(dir:string, g:Game, e:unknown) {
   return {gameId:g.gameId,status,repairs:g.run.repairs,localOnly:g.localOnly!==false,problem:message(e),resume:hint(dir,g)}
 }
 
+let printed:{status?:string,problem?:string}|undefined
 function print(row:{gameId:string,status?:string,url?:string,problem?:string,play?:string,resume?:string,
   publication?:string,releases?:ReturnType<typeof summary>['releases'],repairs?:number,cover?:{file:string},acceptance?:ReturnType<typeof acceptance>,
   blind?:ReturnType<typeof blindOf>}) {
+  printed = {status:row.status,problem:row.problem}
   if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
   const {staging,prod} = row.releases ?? {}
   const result = row.url || (row.publication==='live' ? '双号已上线' :
@@ -185,7 +195,7 @@ async function watchable(url:string) {
 
 async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
-    'local-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},
+    'local-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},detach:{type:'boolean'},
   }})
   if (positionals.length) throw new Error('make 只接受一条公开测评链接')
   const id = values.id
@@ -199,10 +209,83 @@ async function make(value:string, args:string[]) {
   const g = create(root,value,defaultActor,{id,localOnly:values['local-only']===true,card:values.card,blind:true})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
+  if (values.detach) return detach(dir,'make')
+  await begin(dir,g)
+}
+// 新建档的作品从首轮做到签收，默认模式接着发布。
+async function begin(dir:string, g:Game) {
   try {
     print(await withLock(dir,async () => finish(dir,await runTurns(dir,g,signal,log))))
   } catch (e) {
     print(failure(dir,g,e))
+  }
+}
+
+// make 和 resume 的 --detach：把余下的制作交给脱离本终端的后台进程，自己立即返回。
+// 后台进程自成会话，调用方退出、终端关闭或所在进程组被结束都不影响它，输出追加到本作的 detached.log。
+// 停止用 kill -TERM <进程号>，本作记为 interrupted，之后照常 resume。
+async function detach(dir:string, kind:'make'|'resume') {
+  const gameId = basename(dir), file = join(dir,'detached.log')
+  const from = existsSync(file) ? statSync(file).size : 0
+  // 序号取在启动之前，后台进程写下的任何节点都排在它之后。
+  const {seq} = progress(dir)
+  forgetBackground(dir)
+  const out = openSync(file,'a',0o600)
+  let code:number|undefined
+  let child
+  try {
+    child = spawn(process.execPath,[...process.execArgv,process.argv[1],'__work',kind,gameId],
+      {detached:true,stdio:['ignore',out,out],windowsHide:true})
+  } finally { closeSync(out) }
+  child.once('exit',(status,killed) => { code = killed ? 1 : status ?? 1 })
+  child.once('error',() => { code = 1 })
+  // 等它拿到本作的写锁再返回，之后 wait 和 status 才能据此判断制作是否还在进行。
+  for (const end = Date.now()+30000; code===undefined && writer(dir)!==child.pid && Date.now()<end;) await sleep(50)
+  child.unref()
+  const running = code===undefined
+  let problem:string|undefined
+  if (code) {
+    process.exitCode = 1
+    problem = background(dir)?.problem ?? safeLine(readFileSync(file,'utf8').slice(from).trim().split('\n').at(-1) || '后台进程没有启动')
+  }
+  const row = {gameId,detached:true,running,pid:child.pid,seq,log:file,wait:'npm run -s v4 -- wait '+gameId+' --after '+seq,problem}
+  if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
+  console.log([gameId,running ? '已转入后台，进程 '+child.pid : code ? '后台进程已退出' : '后台操作已结束',problem,'日志 '+file,row.wait].filter(Boolean).join('  '))
+}
+
+// 只读等待。不占写锁，不读制作日志，期间不输出。有新的关键节点、本作的操作结束或到了 --timeout 才返回。
+// 返回的 seq 传给下一次的 --after，两次调用之间发生的节点不会漏。操作结束时附上与 status 相同的结果。
+async function wait(dir:string, args:string[]) {
+  const {values,positionals} = parseArgs({args,allowPositionals:true,options:{after:{type:'string'},timeout:{type:'string'}}})
+  if (positionals.length) throw new Error(help)
+  const after = values.after===undefined ? 0 : /^\d+$/.test(values.after) ? Number(values.after) : NaN
+  const minutes = values.timeout===undefined ? Infinity : Number(values.timeout)
+  if (!(minutes>0)) throw new Error('--timeout 需要大于 0 的分钟数')
+  const deadline = Date.now()+minutes*60000
+  for (;;) {
+    // 先看写锁再读记录：进程刚结束时，它最后写下的节点也在这次返回里。
+    let running = writer(dir)!==undefined
+    let seen = progress(dir,after)
+    if (seen.milestones.length || !running || Date.now()>=deadline) {
+      // 停止类节点写下后，进程要么马上结束，要么紧接着进入返修。稍等一下，把结局放进同一次返回。
+      for (const end = Date.now()+5000; running && stopping.includes(seen.milestones.at(-1)?.action ?? '') && Date.now()<end;) {
+        await sleep(100)
+        const seq = seen.seq
+        running = writer(dir)!==undefined
+        seen = progress(dir,after)
+        if (seen.seq!==seq) break
+      }
+      const row = {gameId:basename(dir),...seen,running,...(running ? {} : {result:summary(dir,readGame(dir)),background:background(dir)})}
+      if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
+      for (const m of row.milestones) console.log('#'+m.seq+'  '+m.text+(m.problem ? '：'+m.problem : '')+'（第 '+m.minutes+' 分钟）')
+      if (row.result) {
+        if (row.background?.problem && row.background.problem!==row.result.problem) console.log('后台'+(row.background.kind==='make' ? '制作' : '续作')+'：'+row.background.problem)
+        return print(row.result)
+      }
+      return console.log(row.gameId+'  仍在进行  npm run -s v4 -- wait '+row.gameId+' --after '+row.seq)
+    }
+    await sleep(1000,undefined,{signal}).catch(() => {})
+    if (signal.aborted) return
   }
 }
 
@@ -330,6 +413,30 @@ async function main([command,value,...args]:string[]) {
   }
   if (command==='cover') return cover(gamePath(root,value),args)
   if (command==='blind') return blind(gamePath(root,value),args)
+  if (command==='wait') return wait(gamePath(root,value),args)
+  // --detach 启动的后台进程：make 建档后的制作，或与前台相同的续作。
+  if (command==='__work' && args.length===1 && (value==='make' || value==='resume')) {
+    const dir = gamePath(root,args[0])
+    const note:Background = {kind:value,pid:process.pid,startedAt:new Date().toISOString()}
+    log(note.startedAt+' 后台'+(value==='make' ? '制作 ' : '续作 ')+args[0]+'，进程 '+process.pid)
+    noteBackground(dir,note)
+    // 结果连同没有进制作记录的原因留给 wait。
+    let refusal:string|undefined
+    try { await (value==='make' ? begin(dir,readGame(dir)) : resume(dir)) }
+    catch (e) { refusal = message(e); throw e }
+    finally {
+      noteBackground(dir,{...note,endedAt:new Date().toISOString(),exitCode:refusal ? 1 : Number(process.exitCode ?? 0),
+        status:printed?.status,problem:refusal ?? printed?.problem})
+    }
+    return
+  }
+  if (command==='resume' && args.length===1 && args[0]==='--detach') {
+    const dir = gamePath(root,value)
+    // 原操作仍在运行或档案有误时当场报出，不留给后台。
+    recoverLock(dir)
+    readGame(dir)
+    return detach(dir,'resume')
+  }
   const expiredControl=command==='publish' && args.length===1 && args[0]==='--expired-control'
   if (args.length && !expiredControl || !['status','play','publish','resume','check'].includes(command)) throw new Error(help)
   const dir = gamePath(root,value)
