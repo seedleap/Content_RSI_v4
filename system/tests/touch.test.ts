@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { chromium } from 'playwright'
 import { advanceLocal } from '../../method/foundation/1214/src/prejoinPractice.ts'
-import { replayCore, watchCore } from '../workshop/touch.ts'
+import { acceptanceViewport, replayCore, watchCore } from '../workshop/touch.ts'
 import { cleanEnv } from '../workshop/runtime.ts'
 
 test('local movement advances every display frame without changing speed', () => {
@@ -31,7 +31,7 @@ test('core replay follows the marked path with real touches until the first core
   t.after(() => browser.close())
   const report = (id: string) => `window.postToNative('a_loopit_project_event',{event_type:'first_core_action',element_id:'${id}',element_type:'game',raw:'{}'})`
   async function replay(body: string, limit?: number) {
-    const page = await browser.newPage({ viewport:{width:390,height:844}, isMobile:true, hasTouch:true })
+    const page = await browser.newPage({ viewport:acceptanceViewport, isMobile:true, hasTouch:true })
     try {
       const seen = await watchCore(page)
       await page.route('http://replay.test/', route => route.fulfill({contentType:'text/html', body:

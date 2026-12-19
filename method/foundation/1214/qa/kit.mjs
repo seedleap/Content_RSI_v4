@@ -11,6 +11,8 @@ export const root = dirname(dirname(fileURLToPath(import.meta.url)))
 // 封存和签收都不收 .screenshots，截图、拼图和日志只留在工作副本。
 export const out = join(root, '.screenshots', 'qa')
 export const languages = ['en-US', 'zh-CN', 'pt-BR', 'es-ES', 'id-ID']
+// 默认手机与工坊验收用同一个视口。三档尺寸只用于 layout 的布局核对。
+export const acceptance = [400, 580]
 export const sizes = [[320, 568], [390, 844], [430, 932]]
 // 改完个别语言后复查时，用 LP_QA_LANGUAGES=en-US,pt-BR 只跑其中几种。
 export function chosenLanguages(value = process.env.LP_QA_LANGUAGES) {
@@ -132,8 +134,8 @@ export async function open(name, hooks = {}) {
     pages: () => [...pages].filter(page => !page.isClosed()),
     errors: page => problems.get(page) ?? [],
 
-    // 一台独立的竖屏手机。language 是宿主语言，默认与浏览器语言相同。
-    async phone({ width = 390, height = 844, locale = 'en-US', language = locale } = {}) {
+    // 一台独立的竖屏手机，默认是工坊的验收视口。language 是宿主语言，默认与浏览器语言相同。
+    async phone({ width = acceptance[0], height = acceptance[1], locale = 'en-US', language = locale } = {}) {
       const context = await browser.newContext({ viewport: { width, height }, isMobile: true, hasTouch: true, locale })
       await context.addInitScript(setup, language)
       const page = await context.newPage()

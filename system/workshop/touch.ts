@@ -81,7 +81,10 @@ export async function replayCore(page: Page, seen: () => Promise<string[]>, log:
   }
 }
 
-const phone = { locale:'zh-CN', viewport:{width:390,height:844}, isMobile:true, hasTouch:true }
+// 默认验收视口：两台手机进房和首个核心操作回放都用它，底座自测套件的默认手机与此一致。
+// 三档竖屏布局（320×568、390×844、430×932）由制作会话另行核对，不在这里。
+export const acceptanceViewport = { width:400, height:580 }
+const phone = { locale:'zh-CN', viewport:acceptanceViewport, isMobile:true, hasTouch:true }
 // 发布截封面读的是同一个就绪登记。未就绪的作品在平台上会停在加载页。
 function gameReady() {
   const stage = document.querySelector<HTMLElement>('[data-game-stage][data-control-mode="live"]')

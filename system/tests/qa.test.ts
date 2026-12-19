@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { test, type TestContext } from 'node:test'
 import { digestSource, repo } from '../workshop/files.ts'
 import { installBase, pinnedFiles } from '../workshop/foundation.ts'
+import { acceptanceViewport } from '../workshop/touch.ts'
 
 // 底座自带的通用自测套件。这里只核对不需要浏览器的部分，套件本身在 test:workflow 里对样例实跑。
 const generic = ['core', 'room', 'full', 'offline', 'layout']
@@ -85,4 +86,17 @@ test('a language filter keeps the fixed order and refuses anything outside the f
   assert.equal(kit.sheetColumns(10, 5), 5)
   assert.equal(kit.sheetColumns(3, 5), 3)
   assert.equal(kit.sheetColumns(4), 4)
+})
+
+test('the kit’s default phone is the workshop’s acceptance viewport, and the three layout sizes stay', async () => {
+  const kit = await import(pathToFileURL(join(repo, 'method/foundation/1214/qa/kit.mjs')).href)
+  assert.deepEqual(acceptanceViewport, {width:400, height:580})
+  assert.deepEqual(kit.acceptance, [acceptanceViewport.width, acceptanceViewport.height])
+  assert.deepEqual(kit.sizes, [[320, 568], [390, 844], [430, 932]])
+  const doc = readFileSync(join(repo, 'method/foundation/1214/INTEGRATION.md'), 'utf8')
+  const size = acceptanceViewport.width + '×' + acceptanceViewport.height
+  const part = (from:string, to:string) => doc.slice(doc.indexOf(from), doc.indexOf(to))
+  assert.ok(part('## 首个核心操作回放', '## 同房角色和昵称').includes('工坊签收前用 ' + size + ' 竖屏'))
+  assert.ok(part('## 本机自测套件', '## 验收').includes('默认 ' + size))
+  assert.ok(part('## 验收', '以下底座文件须与原版逐字节一致').includes('在 320×568、390×844、430×932 逐项检查卡片和全屏'))
 })
