@@ -34,8 +34,9 @@ export function checkHash(){
 }
 // 已被当前验收取代的旧方法。按它们建档、尚未签收的作品改用当前验收续作和复验。
 // e4e932f1 是 main 在 e1c63e5 至 f9ec566 之间的验收方法，底座与当前相同。当前验收只保留
-// 其中影响上线的几项。更早的方法搭配旧底座，仍由底座摘要拒绝。
-const superseded=new Set(['31ff6e5392f515daf570e766792d48897658a1c96f11b73a934be69f650ea6e1','caa6d813f8f77e858da9f7d0937e5ee0b19e5c991d55e8a46978b21a01d538e3','e4e932f1a64465097176768b2efb7b94df19fbf7c0bf10e79d55caa18824e931'])
+// 其中影响上线的几项。更早的方法搭配旧底座，仍由底座摘要拒绝。4ac94cca 是 1530c88 的验收，
+// 检查项与当前相同，当前只是给返修附上官方房间检查的报错摘录。
+const superseded=new Set(['4ac94cca760730d9f1727043fe42db5f1b3f65b38dc8f0ec9c75c805658b4244','31ff6e5392f515daf570e766792d48897658a1c96f11b73a934be69f650ea6e1','caa6d813f8f77e858da9f7d0937e5ee0b19e5c991d55e8a46978b21a01d538e3','e4e932f1a64465097176768b2efb7b94df19fbf7c0bf10e79d55caa18824e931'])
 export const knownChecks=(hash:string)=>hash===checkHash() || superseded.has(hash)
 export function evidenceOf(g:Game){
   return g.current && g.evidence?.digest===g.current.digest ? g.evidence : undefined

@@ -39,7 +39,7 @@ const fs = require('node:fs')
 const mock = JSON.parse(fs.readFileSync('mock.json','utf8'))
 fs.writeFileSync('call.json', JSON.stringify({
   args:process.argv.slice(2), cwd:process.cwd(), prompt:fs.readFileSync(0,'utf8'),
-  home:process.env.HOME, path:process.env.PATH, keys:Object.keys(process.env)
+  home:process.env.HOME, path:process.env.PATH, keys:Object.keys(process.env), room:process.env.LOOPIT_ROOM_CHECK
 }))
 for (const line of mock.lines) console.log(typeof line === 'string' ? line : JSON.stringify(line))
 if (mock.stderr) console.error(mock.stderr)
@@ -191,6 +191,35 @@ test('every writing turn gets a review viewer bound to its own link, record and 
   assert.deepEqual(config(cover.args), [])
   await stub.run([started, finished])
   assert.deepEqual(config(stub.call()), [])
+})
+
+test('integration and revision turns run the official room check before delivery, round one never hears of it', posix, async t => {
+  const stub = fixture(t)
+  const script = join(stub.cwd, '..', 'check-room.mjs')
+  writeFileSync(script, '')
+  process.env.CONTENT_RSI_V4_ROOM_CHECK = script
+  const turn = [started, message('ok'), finished]
+  await stub.run(turn, id)
+  const recorded = () => JSON.parse(readFileSync(join(stub.cwd, 'call.json'), 'utf8'))
+  const integration = note(stub.call())
+  assert.equal(recorded().room, realpathSync(script))
+  assert.match(integration, /只修改 loopit\/ 内的文件。交付前用 CI=true node "\$LOOPIT_ROOM_CHECK" --workspace <loopit\/ 的绝对路径> 直接运行.*TWO-PLAYER CHECK PASSED/)
+  assert.ok(integration.endsWith(boundary))
+  await stub.run(turn)
+  assert.doesNotMatch(note(stub.call()), /LOOPIT_ROOM_CHECK|房间检查/)
+  assert.ok(!recorded().keys.includes('LOOPIT_ROOM_CHECK'))
+  // Without the toolkit the turn still runs. The workshop check stops the build instead.
+  delete process.env.CONTENT_RSI_V4_ROOM_CHECK
+  process.env.CONTENT_RSI_V4_LOOPIT_BIN = join(stub.cwd, 'missing')
+  await stub.run(turn, id)
+  assert.doesNotMatch(note(stub.call()), /LOOPIT_ROOM_CHECK/)
+  assert.ok(!recorded().keys.includes('LOOPIT_ROOM_CHECK'))
+  const actor = { model:'fixture-only', effort:'high' }
+  const revision = note(codexArgs('/work', actor, id, 'revise', [], false, undefined, undefined, true))
+  assert.match(revision, /--workspace <当前目录的绝对路径>/)
+  assert.ok(revision.endsWith(boundary))
+  for (const phase of ['cover', 'create'] as const)
+    assert.doesNotMatch(note(codexArgs('/x', actor, phase==='cover'?id:undefined, phase, [], false, undefined, undefined, true)), /LOOPIT_ROOM_CHECK/)
 })
 
 test('the blind tester opens a new session told only where the game runs, and the revision turn resumes the original', () => {

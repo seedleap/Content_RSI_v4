@@ -11,6 +11,7 @@ import { copySource, digestSource, gamePath, newGameId, nextGameId, repo, validG
 import { assertPinned } from '../workshop/foundation.ts'
 import { checkHash, evidenceOf, heldReason, readGame, readMethod, recoverSwitch, type Evidence } from '../workshop/ledger.ts'
 import { SetupError } from '../workshop/runtime.ts'
+import { RoomCheckError } from '../workshop/roomCheck.ts'
 import { noteViewing } from '../review/record.ts'
 
 const a='ab000000-1234-1234-1234-123456789abc'
@@ -281,6 +282,28 @@ test('one automatic repair at most, with both failures recorded',async t=>{
   assert.equal(readGame(dir).run.repairs,1)
   assert.ok(!existsSync(join(dir,'current')))
   await assert.rejects(runTurns(dir,readGame(dir),signal,noop,author,passed),/重复执行/)
+})
+test('a failed room check hands its redacted excerpt to the repair, other failures do not',async t=>{
+  const excerpt='TypeError: boom\n  at Game.onJoin (server/game.ts:3:35)\n    > 3 | this.players.get(id).seat = 1'
+  const {dir,g,author,ledger}=setup(t)
+  const prompts:string[]=[]
+  let n=0
+  const done=await runTurns(dir,g,signal,noop,async req=>{prompts.push(req.prompt);return author(req)},async()=>{
+    if(n++===0)throw new RoomCheckError('Loopit 官方房间检查未通过。[room_check_failed] 复查',excerpt)
+    return verified
+  })
+  assert.equal(done.run.repairs,1)
+  assert.equal(prompts.length,3)
+  assert.ok(prompts[2].endsWith('[room_check_failed] 复查\n\n官方房间检查的报错摘录（已脱敏，路径相对 loopit/）：\n'+excerpt))
+  assert.equal(readFileSync(join(dir,'runs',g.run.runId,'repair-detail.md'),'utf8'),excerpt+'\n')
+  assert.match(ledger(),/报错摘录已随返修说明交给原会话/)
+  const other=setup(t), seen:string[]=[]
+  await runTurns(other.dir,other.g,signal,noop,async req=>{seen.push(req.prompt);return other.author(req)},async()=>{
+    if(seen.length===2)throw Error('build failed')
+    return verified
+  })
+  assert.doesNotMatch(seen[2],/报错摘录/)
+  assert.ok(!existsSync(join(other.dir,'runs',other.g.run.runId,'repair-detail.md')))
 })
 test('a repaired build is checked from scratch and archived once',async t=>{
   const {dir,g,author,events}=setup(t)
