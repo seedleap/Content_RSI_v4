@@ -162,18 +162,20 @@ test('a first round that started with the viewer keeps the record rule after a s
   assert.equal(readGame(dir).status,'blocked')
 })
 
-// main between e1c63e5 and f9ec566: the same foundation with the stricter acceptance.
-function superseded(dir:string,g:Game){
-  const old={...readMethod(dir,g.run.methodId),checksHash:'e4e932f1a64465097176768b2efb7b94df19fbf7c0bf10e79d55caa18824e931'}
+const stricterChecks='e4e932f1a64465097176768b2efb7b94df19fbf7c0bf10e79d55caa18824e931'
+const beforeRoomDiagnostics='70e30005df4b50f9e2781d8d97a60f5e5dff2a62b2298d3773ddbeabca707e9e'
+function superseded(dir:string,g:Game,checksHash=stricterChecks){
+  const old={...readMethod(dir,g.run.methodId),checksHash}
   assert.notEqual(old.checksHash,checkHash())
   writeJSON(join(dir,'method.json'),old)
   g.run.methodId=sha(JSON.stringify(old))
   logState(dir,g,'started')
   return old
 }
-test('a production recorded under the superseded acceptance continues under the current one',async t=>{
+for(const hash of [stricterChecks,beforeRoomDiagnostics])
+test(`a production recorded under ${hash.slice(0,8)} continues under the current acceptance`,async t=>{
   const {dir,g,author}=setup(t)
-  const old=superseded(dir,g)
+  const old=superseded(dir,g,hash)
   await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
     if(req.thread)throw Error('integration dropped')
     return author(req)

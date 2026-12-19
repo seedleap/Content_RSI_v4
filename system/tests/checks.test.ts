@@ -6,7 +6,7 @@ import { test, type TestContext } from 'node:test'
 import { audit, verify } from '../workshop/check.ts'
 import { installBase, pinnedFiles, restorePinned } from '../workshop/foundation.ts'
 import { repo } from '../workshop/files.ts'
-import { installedRoomCheck, roomIssues, verifyRoom } from '../workshop/roomCheck.ts'
+import { RoomCheckError, installedRoomCheck, roomIssues, verifyRoom } from '../workshop/roomCheck.ts'
 import { SetupError, environmentFailure, run, safeLine } from '../workshop/runtime.ts'
 import { writeProbe } from './probe.ts'
 
@@ -177,6 +177,47 @@ process.exit(1)`)
   writeFileSync(join(work, 'check-room.mjs'), "console.log('TWO-PLAYER CHECK PASSED')")
   process.env.CONTENT_RSI_V4_ROOM_CHECK = join(work, 'check-room.mjs')
   await assert.rejects(verifyRoom(work, signal, () => {}), SetupError)
+})
+
+test('a failed room check hands the repair redacted errors, game stack frames and source lines', async t => {
+  const { dir, work, use } = roomTool(t)
+  const signal = new AbortController().signal
+  mkdirSync(join(work, 'server'))
+  writeFileSync(join(work, 'server/game.ts'), 'export class Game {\n  onJoin(client) {\n    this.players.get(client.id).seat = 1\n  }\n}\n')
+  writeFileSync(join(work, 'vite.config.ts'), 'export default {}\n')
+  const root = realpathSync(work)
+  use('stack', `const root = ${JSON.stringify(root)}
+console.error("TypeError: Cannot set properties of undefined (setting 'seat') token=private-value")
+console.error('    at Game.onJoin (' + root + '/server/game.ts:3:35)')
+console.error('    at Room._onJoin (' + root + '/node_modules/@colyseus/core/build/Room.js:500:12)')
+console.error('    at file://' + ${JSON.stringify(dir)} + '/toolkit/vite.config.ts:9:1')
+console.error('    at process.processTicksAndRejections (node:internal/process/task_queues:95:5)')
+console.error('    at Game.onJoin (' + root + '/server/game.ts:3:35)')
+console.error('Error: client B could not read /Users/someone/.loopit/profile.json')
+console.log('seat ready')
+console.log('TWO-PLAYER CHECK FAILED')
+process.exit(1)`)
+  const failed = await verifyRoom(work, signal, () => {}).catch(e => e)
+  assert.ok(failed instanceof RoomCheckError)
+  assert.match(failed.message, /^Loopit 官方房间检查未通过。\[room_check_failed\]/)
+  assert.equal(failed.detail, [
+    "TypeError: Cannot set properties of undefined (setting 'seat') token [已隐藏]",
+    '  at Game.onJoin (server/game.ts:3:35)',
+    '    > 3 | this.players.get(client.id).seat = 1',
+    'Error: client B could not read …/profile.json',
+    'TWO-PLAYER CHECK FAILED',
+    '  （省略 3 条依赖或运行时内部的调用）',
+  ].join('\n'))
+  for (const hidden of [root, dir, '/Users/someone', 'private-value', 'node_modules', 'seat ready'])
+    assert.ok(!failed.detail.includes(hidden), hidden)
+
+  // Rule findings keep their summary and also hand over the located source line.
+  use('rule', `console.error('[room_set_interval] server/game.ts:2 setInterval in room')
+console.log('TWO-PLAYER CHECK FAILED')
+process.exit(1)`)
+  const rule = await verifyRoom(work, signal, () => {}).catch(e => e)
+  assert.match(rule.message, /\[room_set_interval\] server\/game\.ts:2 /)
+  assert.match(rule.detail, /^\[room_set_interval\] server\/game\.ts:2 setInterval in room\n    > 2 \| onJoin\(client\) \{/)
 })
 
 test('the room check comes from the toolkit or an absolute override, and missing tools are setup errors', t => {
