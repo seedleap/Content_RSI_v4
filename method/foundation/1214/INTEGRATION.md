@@ -5,7 +5,7 @@
 ## 底座已负责的部分
 
 - 保留 App、useSession、RoomNotice、continuity、prejoinPractice、RoomKit、启动脚本与 server/dev.mjs。关键资源加载后即可试玩。玩家在前台、房间已开局且本人进度可用时，App 立即把试玩的 Game 换成正式的 Game。房间、资源和埋点保留。不必等试玩演完、弹确认框或再点开始。
-- 正式局中途断线可继续练习，回座不重建 Game。RoomKit 先恢复原座位，明确失败后自动换房。失效邀请有“匹配其他房间”按钮。切后台或主动离开就停止匹配。连接、读档、重试和恢复的五语提示由底座统一处理。
+- 正式局中途断线可继续练习，回座不重建 Game。断线后底座自动重连，玩家只看到“重连中”：SDK 先恢复原座位，座位失效后底座在前台按原请求重新进入，回到原房还是进了新房间都不另作提示。朋友的邀请进不去时有“匹配其他房间”按钮。同一标签页刷新或重开时先回自己上一间房，回不去就直接匹配。切后台或主动离开就停止重连。连接、读档、重试和恢复的五语提示由底座统一处理。
 - 顶部胶囊与安全区由底座提供。背景铺满，两个安全区同级，不再整体减一行。只给短指引标 data-lp-guide，联网提示会临时隐藏它。正式局用 game.playState.notify(文案, 毫秒, 去重键) 排队显示反馈，explain(文案) 可短暂解释操作要求。可用 --lp-notice-y 和 --lp-notice-width 让出操作区。所有重要信息都有对应的本地化文字。
 - 画面清晰度由 src/renderQuality.ts 统一，保留它和 main.tsx 里最先的导入。按设备原生像素比渲染，低于 2 按 2，高于 3 按 3，区间内保留原值，WebGL 一律开抗锯齿。three.js（含 R3F 和 scene3d）与 Babylon 的像素比在引擎内固定为这个倍率，作品里的封顶、按帧率或像素预算降档都不生效，不必再写。2D 画布和其他引擎按 window.devicePixelRatio 原值设置后备尺寸，它已是这个倍率，不要再封顶。Runtime 画布辅助传 maxPixelRatio: 3。帧率不足时精简模型、阴影和后处理，不降分辨率。
 
@@ -129,6 +129,7 @@ game.track('action_result', 'drop', { height })
 
 - 五种语言覆盖所有屏上文字、画布、操作、帮助、结果与报错。优先使用宿主 language，其次浏览器，未知回退 en-US，设置 document.documentElement.lang。
 - 在 400×580、390×844、430×932 逐项检查卡片和全屏。对照原型截图，核对主体构图、官方胶囊、顶部留空、提示与按钮遮挡、长译文和触屏操作。`pnpm -s qa layout` 的拼图覆盖这些组合的首屏，画布内的文字和构图仍要逐格看图。
-- 运行 pnpm install --frozen-lockfile、pnpm build、pnpm dev。工坊会另开本地开发服，检查首次连不上时进入练习、联网后入座、短断网后恢复原房，并回放首个核心操作。长断网后座位失效、自动换房由底座回归测试覆盖。试玩动作中途读档成功、旧回调不生效、正式首操只记一次和掉线回座保留正式场景由制作会话自测，写入 README。
+- 运行 pnpm install --frozen-lockfile、pnpm build、pnpm dev。工坊会另开本地开发服，核对两台手机同房并回放首个核心操作。首次连不上时进入练习、短断网后恢复原房、长断网后自动重连进新房间由底座回归测试覆盖，本作的断线表现用 `pnpm -s qa offline` 自测。试玩动作中途读档成功、旧回调不生效、正式首操只记一次和掉线回座保留正式场景由制作会话自测，写入 README。
+- pnpm dev 每次启动都换网页端口和房间端口，以终端打印的地址为准。服务端规则不会热更新，改完要重启，再用新打印的地址重新打开页面。页面一直停在“重连中”，通常是开发服已经停止或页面还是旧地址，不是玩法问题。
 - 签收前工坊会在验收副本上运行部署使用的官方 check-room.mjs，检查数据库读写和双人房间，未通过不签收。每个 createSaver 都要在对应玩家离开、房间销毁或回合结束时执行 flush()。遇到 saver_missing_flush，按提示定位创建点，核对退出路径确实写完该对象的存档，复测离开、回座和换房后的进度。
 - 以下底座文件须与原版逐字节一致，验收逐个比对：src 下的 events.ts、useSession.ts、startupTiming.ts、trial-schema.ts、room-digest.ts、continuity.ts、prejoinPractice.ts、RoomNotice.tsx、presence.ts 和 room/ 全部文件，server 下的 game.ts、presence.ts、cloudSave.ts、cloudSave.test.ts、capacity.test.ts、dev.mjs、room/ 全部文件和 shared/pose.ts，以及 backend/src/handler.ts、backend/dock.indexes.json、scripts/check-workshop.mjs。首次验收发现改动时，工坊放回原版，由原会话把本作改动移到玩法文件。

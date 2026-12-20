@@ -1,7 +1,7 @@
 // 仅正式局跟踪跨帧动作及待确认回执，不保存输入和存档。
 export type Attempt = 'idle' | 'live' | 'practice' | 'sent' | 'settled'
 export type Progress = 'loading' | 'retrying' | 'failed' | 'ready'
-export type Link = 'joining' | 'reconnecting' | 'matching' | 'offline' | 'invite' | undefined
+export type Link = 'joining' | 'reconnecting' | 'offline' | 'invite' | undefined
 export const retryDelay = (failures: number) => Math.min(15000, 1200 * 2 ** Math.min(4, failures))
 export type Message = { text: string; ms: number; key: string }
 
