@@ -81,7 +81,8 @@ def binding(name,allow_legacy=False,*,publishing=False):
     require(g.get('gameId')==name and g.get('status')=='ready' and isinstance(g.get('current'),dict),'作品尚未签收')
     prod=read(d/'releases/prod.json','prod 回执')
     receipts=[('prod',prod)]
-    if publishing:
+    stage=None
+    if publishing and (d/'releases/staging.json').exists():
         stage=read(d/'releases/staging.json','staging 回执')
         receipts.append(('staging',stage))
     for target,r in receipts:
@@ -91,7 +92,7 @@ def binding(name,allow_legacy=False,*,publishing=False):
         require(all(r.get(k) and g['current'].get(k)==r[k] for k in ('runId','methodId','digest')),
                 target+' 与当前成品不一致')
     pid(prod['projectId'])
-    if publishing:
+    if publishing and stage is not None:
         require(prod['profile']!=stage['profile'] and prod['projectId']!=pid(stage['projectId'])
                 and prod.get('coverDigest') and prod.get('coverDigest')==stage.get('coverDigest')
                 and prod.get('listingDigest')==stage.get('listingDigest'),'两端回执冲突')
