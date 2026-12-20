@@ -7,13 +7,14 @@ import { autoRelease } from './release/automatic.ts'
 import { latest, type Receipt } from './release/index.ts'
 import { check, checkBundle } from './release/loopit.ts'
 import { readPin } from './release/pin.ts'
+import { publicationRev } from './release/revs.ts'
 import { verify } from './workshop/check.ts'
 import { assertDigest, copySource, digestSource, readJSON, repo, sha, writeJSON } from './workshop/files.ts'
 import { logState, readGame, type Evidence, type Game, type Snapshot } from './workshop/ledger.ts'
 import { cleanEnv, run, safeLine, type Report } from './workshop/runtime.ts'
 import { verifyPlay } from './workshop/touch.ts'
 
-import { preflight, reschedule, bindCard, prepareCard, verifyClient, experiments, groups, type Card } from './trial.ts'
+import { preflight, reschedule, bindCard, checkKit, prepareCard, verifyClient, experiments, groups, type Card } from './trial.ts'
 type State = {
   id:string, phase:'editing'|'checked'|'publishing'|'switching'|'done'|'cancelled',
   retired?:string[], manualCore?:string, base:Snapshot, staging:Receipt, prod:Receipt, next?:Snapshot, evidence?:Evidence, cardHash?:string, clientHashes?:Record<string,string>
@@ -187,6 +188,8 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
     }
     const plan=v.card?bindCard(dir,v.card,r.id,r.base.digest):undefined
     if(plan)check(plan.card.project===prod.projectId && plan.card.baseRelease===prod.releaseId,'正式项目或基线回执已变更')
+    // 缺私有分流客户端时在复制副本前停止，不留下半成品。
+    if(plan)checkKit()
     mkdirSync(dirname(work),{recursive:true})
     copySource(source,work)
     // 在候选内同步已知旧底座，恢复时也必须满足现行固定文件检查。归档原件始终不变。
@@ -277,7 +280,9 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
       assertDigest(work,digest)
       r.next={...r.base,runId:r.id,digest}
       if(c){
-        writeJSON(file,{...c,publication:'v3_'+digest+'_'+r.id.replaceAll('-','')})
+        const publication=publicationRev(digest,r.id)
+        check(publication,'候选摘要或改版编号无效，无法生成发布标记')
+        writeJSON(file,{...c,publication})
         r.cardHash=sha(readFileSync(file))
       }
       save('checked')

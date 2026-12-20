@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { CommandFailure } from './diagnostics.ts'
+import type { ReleaseTags } from './revs.ts'
 
 export type Target = 'staging' | 'prod'
 export type Json = Record<string, any>
@@ -61,7 +62,7 @@ export function inspectSource(source:string) {
 // 仅传入必要环境。Loopit 自行读取显式账号，构建过程不传递 Loopit 授权。
 const exec=promisify(execFile)
 export function commands(home:string, temp:string, signal?:AbortSignal, binary=process.env.CONTENT_RSI_V4_LOOPIT_BIN,
-  tags?:{VITE_RSI_CREATIVE_REV:string,VITE_RSI_PUBLICATION_REV:string}) {
+  tags?:ReleaseTags) {
   if(binary!==undefined) check(isAbsolute(binary),'CONTENT_RSI_V4_LOOPIT_BIN 必须是可执行文件的绝对路径')
   const env={...tags,PATH:process.env.PATH, LANG:process.env.LANG, HOME:temp, CI:'true', TMPDIR:process.env.TMPDIR}
   async function run(cwd:string, tool:'pnpm'|'loopit', args:string[]) {

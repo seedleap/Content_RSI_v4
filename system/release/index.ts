@@ -10,6 +10,7 @@ import type { Snapshot } from '../workshop/ledger.ts'
 import type { Report } from '../workshop/runtime.ts'
 import { assertDigest, copySource, readJSON, writeJSON } from '../workshop/files.ts'
 import { check, checkBundle, commands, dockBound, id, parse, project, verifyReceipt, type BuildSource, type Target } from './loopit.ts'
+import { releaseTags } from './revs.ts'
 
 export type Product = Snapshot & {
   gameId:string; dir:string; candidate?:string; listing:Listing; listingDigest:string; cover:Buffer; coverDigest:string
@@ -114,10 +115,7 @@ export async function publishTarget(product:Product, target:Target, account:{hom
     throw new Error(state.step+' 阶段未确认，禁止自动重发。'+(diagnosticOf(e) ? (e as Error).message : '请先核对平台记录。'))
   }
   try {
-    const creative='v3_'+digest
-    const publicationRev=creative+'_'+runId.replaceAll('-','').toLowerCase()
-    const tags=/^[a-f0-9]{32}$/.test(runId.replaceAll('-','').toLowerCase()) ?
-      {VITE_RSI_CREATIVE_REV:creative,VITE_RSI_PUBLICATION_REV:publicationRev} : undefined
+    const tags=releaseTags(digest,runId)
     const {build,call}=tools(home,temp,signal,binary,tags)
     if(prev && same && prev.taskId)return await confirm(prev,call)
     mkdirSync(source)
