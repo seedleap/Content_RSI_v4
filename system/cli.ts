@@ -111,15 +111,16 @@ function summary(dir:string, g:Game) {
     const both = [staging,prod]
     if (both.some(r => r && (r.gameId!==gameId || (r.status==='live' && (!r.taskId || !r.projectId)))))
       throw new Error('回执与当前作品不符或缺少项目、任务信息')
-    if (prod && (!staging || prod.profile===staging.profile || prod.projectId===staging.projectId))
+    if (prod && staging && (prod.profile===staging.profile || prod.projectId===staging.projectId))
       throw new Error('两端账号或项目记录冲突，请核对原始回执')
     // Both accounts must carry the pinned cover. Older games keep their first screenshot.
     const pin = readPin(dir,gameId)
-    const coverDigest = pin?.digest ?? staging?.coverDigest
+    const coverDigest = pin?.digest ?? staging?.coverDigest ?? prod?.coverDigest
     const cover = pin && {digest:pin.digest,source:pin.source,file:coverFile(dir,pin.digest)}
-    const live = current && both.every(r => r?.status==='live' && r.step==='release-status'
+    const active = prod && !staging ? [prod] : both
+    const live = current && active.every(r => r?.status==='live' && r.step==='release-status'
       && r.digest===current.digest && r.runId===current.runId && r.methodId===current.methodId
-      && r.coverDigest===coverDigest)
+      && (r.coverDigest??undefined)===coverDigest)
     const publication = live ? 'live' : staging || prod ? 'incomplete' : current ? 'local-only' : undefined
     return {...info,cover,publication,releases:{staging:receipt(staging),prod:receipt(prod)}}
   } catch (e) {
@@ -145,7 +146,7 @@ function print(row:{gameId:string,status?:string,url?:string,problem?:string,pla
   printed = {status:row.status,problem:row.problem}
   if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
   const {staging,prod} = row.releases ?? {}
-  const result = row.url || (row.publication==='live' ? '双号已上线' :
+  const result = row.url || (row.publication==='live' ? (staging ? '双号已上线' : '正式号已上线') :
     row.publication==='local-only' ? '本地已验收' : row.publication==='incomplete' ? '发布未完成' : row.status)
   const core = row.acceptance && (row.acceptance.evidence.core==='verified' ? '首个核心操作已回放' : '首个核心操作未证实')
   const blind = row.blind && (row.blind.status==='skipped' ? '未盲玩' : row.blind.changed ? '盲玩后已优化' : '已盲玩')

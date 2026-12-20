@@ -48,9 +48,12 @@ export function dockBound(source:string, projectId:string, functionUrl:string) {
       binding.formal?.functionUrl===functionUrl
   } catch { return false }
 }
-export function inspectSource(source:string) {
+export function inspectSource(source:string, options?:{singleProd?:boolean}) {
   check(!existsSync(join(source,'.loopit/local')), '隔离工作区不应带有原项目绑定')
-  for (const path of ['package.json','pnpm-lock.yaml','server/package.json','server/pnpm-lock.yaml','public/colyseus.json']) {
+  const required = options?.singleProd
+    ? ['package.json','pnpm-lock.yaml']
+    : ['package.json','pnpm-lock.yaml','server/package.json','server/pnpm-lock.yaml','public/colyseus.json']
+  for (const path of required) {
     regular(join(source,path),path)
   }
   const file = join(source,'README.md')
@@ -62,7 +65,7 @@ export function inspectSource(source:string) {
 // 仅传入必要环境。Loopit 自行读取显式账号，构建过程不传递 Loopit 授权。
 const exec=promisify(execFile)
 export function commands(home:string, temp:string, signal?:AbortSignal, binary=process.env.CONTENT_RSI_V4_LOOPIT_BIN,
-  tags?:ReleaseTags) {
+  tags?:ReleaseTags, options?:{optionalServer?:boolean}) {
   if(binary!==undefined) check(isAbsolute(binary),'CONTENT_RSI_V4_LOOPIT_BIN 必须是可执行文件的绝对路径')
   const env={...tags,PATH:process.env.PATH, LANG:process.env.LANG, HOME:temp, CI:'true', TMPDIR:process.env.TMPDIR}
   async function run(cwd:string, tool:'pnpm'|'loopit', args:string[]) {
@@ -93,7 +96,9 @@ export function commands(home:string, temp:string, signal?:AbortSignal, binary=p
   }
   return {
     async build(cwd:string) {
-      for(const folder of [cwd,join(cwd,'server')]) {
+      const folders=options?.optionalServer && !existsSync(join(cwd,'server/package.json'))
+        ? [cwd] : [cwd,join(cwd,'server')]
+      for(const folder of folders) {
         await run(folder,'pnpm',['install','--prefer-offline','--frozen-lockfile','--prod=false'])
       }
       await run(cwd,'pnpm',['run','build'])
