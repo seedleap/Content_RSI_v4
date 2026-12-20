@@ -16,6 +16,8 @@ import { latest, type Receipt } from './release/index.ts'
 import { coverFile, readPin, replaceCover } from './release/pin.ts'
 import { launchPaths, refreshCatalog } from './trial.ts'
 import { noRevision, revise } from './revision.ts'
+import { adoptCommand } from './adopt.ts'
+import { validGame } from './workshop/files.ts'
 import { recommend } from './recommend/index.ts'
 import { probeReview } from './review/client.ts'
 import { login, loginPage } from './review/login.ts'
@@ -33,7 +35,10 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        --detach 建档后转入后台制作，立即返回编号、进程号和序号，之后用 wait 等待。
   revise <编号> --card 文件 | --plain | --restore | --restore-from 改版编号    准备实验、普通改版或恢复指定改版前的版本
   revise <编号> --reschedule 起点   移动未送审实验窗口并重新验收
-  revise <编号> --status | --check | --cancel | --publish   --publish 实际提交原双号
+  revise <编号> --status | --check | --cancel | --publish   --publish 实际提交原双号（已接管老作品只更新原正式号）
+  adopt <编号> --register --project <PID> --account <别名> --title <标题> [--task <任务号>] [--from <源码目录>] [--pause-reason <原因>]
+  adopt <编号> --status | --enable-publish | --pause <原因>
+       登记或管理迁入的老作品身份卡（不要求测试号，默认保留线上原封面和简介）
   resume <编号> [--detach]
        制作中断后按原会话、原工作区和已完成阶段续作，沿用原发布模式。--detach 转入后台续作
   wait <编号> [--after 序号] [--timeout 分钟]
@@ -400,6 +405,17 @@ async function main([command,value,...args]:string[]) {
   if (command==='login') return signIn(value ? [value,...args] : [])
   if (!value || value.startsWith('-')) throw new Error(help)
   if (command==='make') return make(value,args)
+  if (command==='adopt'){
+    if (!validGame.test(value)) throw new Error('游戏编号无效，请使用 game_MMDD_0001 至 game_MMDD_9999 或已有编号')
+    const dir = resolve(root,value)
+    if(args.length===1 && args[0]==='--status')return console.log(JSON.stringify(adoptCommand(dir,args)))
+    if(args.includes('--register')){
+      const { mkdirSync } = await import('node:fs')
+      mkdirSync(dir,{recursive:true,mode:0o700})
+    }
+    recoverLock(dir)
+    return console.log(JSON.stringify(await withLock(dir,async()=>adoptCommand(dir,args))))
+  }
   if (command==='revise'){
     const dir=gamePath(root,value)
     if(args.length===1 && args[0]==='--status')return console.log(JSON.stringify(await revise(dir,args,signal,log)))

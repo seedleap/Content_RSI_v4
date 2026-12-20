@@ -71,6 +71,26 @@ export function recommendationAccounts() {
   return {homes,binary}
 }
 
+// 单正式号模式：按已登记的正式号别名和目录摘要定位账号，不要求测试号存在。
+export function resolveOfficialAccount(accountId:string, expectedProfile?:string) {
+  id(accountId,'正式号别名')
+  const {profiles,custom,binary}=accountPaths()
+  if(binary!==undefined){
+    check(isAbsolute(binary),'CONTENT_RSI_V4_LOOPIT_BIN 必须是可执行文件的绝对路径')
+    accessSync(binary,constants.X_OK)
+  }
+  if(custom){
+    const prod={...explicit('CONTENT_RSI_V4_PROD_HOME'),accountId}
+    check(!expectedProfile || prod.profile===expectedProfile,'指定的正式号与登记账号不符')
+    return {prod,binary}
+  }
+  const pool=officialPool(profiles)
+  const picked=pool.find(x=>x.accountId===accountId && (!expectedProfile || x.profile===expectedProfile))
+  check(picked,'原正式号已停用、移除或目录变化，停止发布，不更换账号')
+  regular(join(picked.home,'credentials.json'),'正式号登录文件')
+  return {prod:picked,binary}
+}
+
 export function configureAccounts(dir:string) {
   const {profiles,custom,binary}=accountPaths()
   const folder=join(dir,'releases'), file=join(folder,'official.json')

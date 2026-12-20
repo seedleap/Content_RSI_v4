@@ -14,6 +14,7 @@ import { logState, readGame, type Evidence, type Game, type Snapshot } from './w
 import { cleanEnv, run, safeLine, type Report } from './workshop/runtime.ts'
 import { verifyPlay } from './workshop/touch.ts'
 
+import { isAdopted, reviseAdopted } from './adopt.ts'
 import { preflight, reschedule, bindCard, checkKit, prepareCard, verifyClient, experiments, groups, type Card } from './trial.ts'
 type State = {
   id:string, phase:'editing'|'checked'|'publishing'|'switching'|'done'|'cancelled',
@@ -148,6 +149,8 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
   check(retire===undefined || ((v.plain||v.restore||v['restore-from']) && retire.trim()),'--retire 仅用于普通改版或回退')
   check(manual===undefined || (v.check && manual.trim()),'--core-evidence 和 --check 一起使用，并说明实测操作与证据位置')
   check(Object.keys(opts).length===1,'revise 只接受 --card 文件、--plain、--restore、--restore-from 改版编号、--reschedule 时间、--check、--publish、--status 或 --cancel')
+  if(isAdopted(dir))
+    return await reviseAdopted(dir,v,signal,log)
   if(existsSync(join(dir,'legacy-revision.json')) || (existsSync(join(dir,'origin/record.json')) &&
       !existsSync(join(dir,'releases')) && !existsSync(join(dir,'releases.jsonl'))))
     return await reviseLegacy(dir,v,signal,log)
