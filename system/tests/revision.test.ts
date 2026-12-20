@@ -11,10 +11,14 @@ import { readGame, type Game, type Evidence } from '../workshop/ledger.ts'
 import { commands, project } from '../release/loopit.ts'
 import { latest, publishTarget } from '../release/index.ts'
 import { noRevision, revise } from '../revision.ts'
-import { launchCard, confirmLaunch, launchPaths, checkLaunch, refreshCatalog } from '../trial.ts'
+import { launchCard, confirmLaunch, launchPaths, checkLaunch, refreshCatalog, kit, kitDir } from '../trial.ts'
 import { create, bind, instructions, savePrototype, integrate } from '../workshop/game.ts'
 import { openDraft } from '../workshop/workspace.ts'
 import { createGameEvents, validTrack } from '../../method/foundation/1214/src/events.ts'
+
+// 分流客户端是私有组件。本机未放置时跳过需要真实客户端的用例，放置方法见 README。
+const privateKit=Object.keys(kit).every(name=>existsSync(join(kitDir,name)))
+const needsKit={skip:!privateKit && '本机未放置私有分流客户端 .Content_RSI_v4/trial-kit/'}
 
 test('普通首发只在第二轮给一页说明，实验说明由仓库显式路由',()=>{
   const text=(path:string)=>readFileSync(join(repo,path),'utf8').replaceAll('\r\n','\n').trim()
@@ -51,8 +55,7 @@ test('通用事件不按字段数量或整包字节数拒绝，敏感字段及�
   assert.ok(game.milestone('round_end','round_2'))
 })
 
-test('首发实验只在接入轮提供，签收后凭双端流程的正式回执认领原卡',
-  {skip:!process.env.LOOPIT_TRIAL_SOURCE},async t=>{
+test('首发实验只在接入轮提供，签收后凭双端流程的正式回执认领原卡',needsKit,async t=>{
   const root=realpathSync(mkdtempSync(join(tmpdir(),'first-test-')))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   for(const trial of [false,true]){
@@ -133,8 +136,7 @@ function setup(){
     run:(...args:string[])=>revise(dir,args,new AbortController().signal,()=>{},deps)}
 }
 
-test('已发布的标准实验可同包接续或明确停止，原属不清时不覆盖',
-  {skip:!process.env.LOOPIT_TRIAL_SOURCE},async t=>{
+test('已发布的标准实验可同包接续或明确停止，原属不清时不覆盖',needsKit,async t=>{
   const {dir,run,remove,cur}=setup()
   t.after(remove)
   const f=join(dir,'input.json')
@@ -467,8 +469,7 @@ test('计划冻结后，任一端基线换单即停',async t=>{
   assert.deepEqual(calls,[])
 })
 
-test('原生底座按人和房间多组、不同权重及并行实绘，过期不分配',
-  {skip:!process.env.LOOPIT_TRIAL_SOURCE},async t=>{
+test('原生底座按人和房间多组、不同权重及并行实绘，过期不分配',needsKit,async t=>{
   for(const unit of ['user','room'])for(const multi of [false,true]){
     const {dir,run,cur,remove}=setup()
     t.after(remove)

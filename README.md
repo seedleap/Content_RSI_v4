@@ -151,9 +151,21 @@ python3 system/feedback.py data "$GAME" --hours 24 --event cycle_complete --fiel
 
 ### 首发随包实验
 
-未提供实验计划时，普通制作流程不分组。已有首发草稿时，先用 `python3 system/feedback.py plan --first --card "$DRAFT"` 只读检查。要制作本地候选时运行 `npm run -s v4 -- make '<公开测评链接>' --local-only --card "$DRAFT"`。不加 `--local-only` 时沿用原有双端公开流程。需要配置下文的 `LOOPIT_TRIAL_SOURCE`。
+未提供实验计划时，普通制作流程不分组。已有首发草稿时，先用 `python3 system/feedback.py plan --first --card "$DRAFT"` 只读检查。要制作本地候选时运行 `npm run -s v4 -- make '<公开测评链接>' --local-only --card "$DRAFT"`。不加 `--local-only` 时沿用原有双端公开流程。需要先按下文放置[私有分流客户端](#私有分流客户端)。
 
 首轮原型仍只收到创作要求和链接。第二轮附带实施所需的实验条件。未指定开始时间时，从创建所在整点开始计时，制作与审核用时也计入。首发后使用正式回执绑定 PID 与发布标记。没有实际公开回执时，卡片只用于本地接入，不能据此做线上归因。试玩时一并核对业务事件，详见[上线前统一验收](.agents/skills/loopit-content-iteration/references/05-改版与发布.md)。
+
+### 私有分流客户端
+
+实验分流使用运营方提供的已核 `trial-client.ts` 和 `trial-state.ts`。它们是私有组件，不进本公开仓库，也不读取 V3 目录或环境变量。在执行命令的仓库根目录放置一份：
+
+```sh
+mkdir -p .Content_RSI_v4/trial-kit && chmod 700 .Content_RSI_v4/trial-kit
+cp <运营方提供的两份文件> .Content_RSI_v4/trial-kit/
+chmod 600 .Content_RSI_v4/trial-kit/*.ts
+```
+
+`.Content_RSI_v4/` 已被 Git 忽略。真实作品在主目录执行，放在主目录即可；开发目录需要跑实验用例时另放一份，未放置时这些用例会注明原因并跳过。使用前按 `system/trial.ts` 中固定的摘要逐个校验，缺件或内容不符时在生成任何副本前停止。校验通过的文件经固定适配后只复制到私有作品副本，生成结果与历史批次逐字节相同。更换客户端须由运营方提供新文件，同时在仓库更新摘要，已登记的批次仍按各自记录的摘要复核。
 
 ### 沿用原项目改版
 
@@ -163,7 +175,7 @@ python3 system/feedback.py data "$GAME" --hours 24 --event cycle_complete --fiel
 
 对于仅有 `origin/record.json` 与旧工坊登记或回拉核验记录的旧作，`python3 system/feedback.py identify "$GAME"`、查询与 `plan` 可直接使用原编号。旧作 `--plain` 仅生成普通本地副本，`--card` 额外生成 `src/experiment-plan.ts` 供已有分流接口使用。`--check` 执行原工程测试、构建和标记检查。特殊验收可定义 `check:iteration` 脚本生成同样可验证的产物，真实分支另行试玩。旧档不能调用本入口发布。参阅[旧作适配](.agents/skills/loopit-content-iteration/references/06-旧作与实验埋点.md)。
 
-`$GAME` 为已有作品编号，`$DRAFT` 为作品库外或私有作品档案中的[实验卡示例](.agents/skills/loopit-content-iteration/assets/实验卡.json)。标准底座的实验改版需要 `LOOPIT_TRIAL_SOURCE` 指向运营方提供的分流客户端目录，包含已核接口的 `trial-client.ts` 和 `trial-state.ts`，只复制到私有作品副本。普通更新无需此依赖。草稿预检允许只登记样本计划。生成实验代码前用带时区的截止整点 `endsAt` 或时长 `maxDays` 确定干预期限。`maxUnits` 是分析样本上限，不能跨设备关闭分流。选一条准备命令即可。
+`$GAME` 为已有作品编号，`$DRAFT` 为作品库外或私有作品档案中的[实验卡示例](.agents/skills/loopit-content-iteration/assets/实验卡.json)。标准底座的实验改版使用本机的[私有分流客户端](#私有分流客户端)，普通更新无需此依赖。草稿预检允许只登记样本计划。生成实验代码前用带时区的截止整点 `endsAt` 或时长 `maxDays` 确定干预期限。`maxUnits` 是分析样本上限，不能跨设备关闭分流。选一条准备命令即可。
 
 ```sh
 npm run -s revise -- "$GAME" --card "$DRAFT"
@@ -188,7 +200,7 @@ npm run -s revise -- "$GAME" --status
 npm run -s revise -- "$GAME" --publish
 ```
 
-同一作品的历史实验使用 `python3 system/feedback.py history "$GAME" --id "$ID"` 按需查找。程序返回每次生成卡的批次、版本和可访问的材料路径。基线与提案依据写在卡内，代码差量和画面留在该轮 `evidence/`。按 `project + id + epoch` 区分不同批次，另核发布标记。
+同一作品的历史实验使用 `python3 system/feedback.py history "$GAME" --id "$ID"` 按需查找。程序返回每次生成卡的批次、版本和可访问的材料路径。基线与提案依据写在卡内，代码差量和画面留在该轮 `evidence/`。按 `project + id + epoch` 区分不同批次，另核发布标记。发布标记由 `system/release/revs.ts` 用本作源码摘要和运行号生成，格式为 `v3_<64 位摘要>` 与 `v3_<64 位摘要>_<32 位运行号>`。`v3` 是采集、归因和已封存底座共同约定的线格式版本，不代表制作产线。更换格式须先让读端和新底座同时接受新旧两种，再改该文件，已发布作品始终按原标记归因。
 
 发布后使用返回的 `card` 路径作为 `$CARD`，`$UNTIL` 是 UTC+8 右开整点。运行 `python3 system/feedback.py review "$GAME" --card "$CARD" --until "$UNTIL"`。默认从登记起点累计，局部窗口不能自动判效。只对符合[复盘条件](.agents/skills/loopit-content-iteration/references/07-复盘与决策.md)的按人独立随机二项指标追加 `--assess`。复盘不会自动发布、回滚或调流。
 
@@ -280,7 +292,7 @@ npm ci
 
 ## 开发验证
 
-产线和提示词基于 [71ede4e](https://github.com/seedleap/Content_RSI_v3/commit/71ede4e4c923e4f1922b84c209b5a205077476c0) 整理，1214 底座同步自 [923f88a](https://github.com/seedleap/Content_RSI_v3/tree/923f88a266ef4c0419889c773cf45281f9ccbd15/method/foundation)。检出本仓库即可安装。制作新作无需原仓库或旧游戏库。实验改版额外依赖上文的分流客户端，查数需要私有适配器。
+产线和提示词基于 [71ede4e](https://github.com/seedleap/Content_RSI_v3/commit/71ede4e4c923e4f1922b84c209b5a205077476c0) 整理，1214 底座同步自 [923f88a](https://github.com/seedleap/Content_RSI_v3/tree/923f88a266ef4c0419889c773cf45281f9ccbd15/method/foundation)。检出本仓库即可安装。制作新作无需原仓库或旧游戏库。带实验的制作和改版另需本机放置私有分流客户端，查数需要私有适配器。
 
 在开发目录运行以下命令。测试只用临时游戏库和模拟账号，不做真实制作、上传或公开发布。
 

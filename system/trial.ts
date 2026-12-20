@@ -8,7 +8,10 @@ import type { Receipt } from './release/index.ts'
 
 type ClientPins={cardHash?:string,clientHashes?:Record<string,string>}
 export type Card = {id:string,arms?:string[],weights?:number[],parallel?:Card[],retire?:string[],unit:'user'|'room',epoch:string,revision:string,startsAt:string,endsAt:string,maxDays?:number,maxUnits?:number,maxPeople?:number,budgetException?:{reason:string,evidence:string,source:string},change:string,primary:string,manipulation?:string,metric?:unknown,project?:string,publication?:string}
-const kit={
+// 已核分流客户端是私有组件，不进公开仓库。固定放在本机仓库根的 .Content_RSI_v4/trial-kit/（已被 Git 忽略），
+// 不读取 V3 目录或环境变量。按下列摘要校验，生成的接入副本逐字节不变，历史批次的 clientHashes 继续有效。
+export const kitDir=join(repo,'.Content_RSI_v4','trial-kit')
+export const kit={
   'trial-client.ts':'07f0a4155480dcd59402c5b67f696943e0628b297319f6d2f45e849fe11662e6',
   'trial-state.ts':'53127dfe81432d085a7833d7c15db34ae50e3a5c26462ce75ddfb0d0556c377a'
 }
@@ -134,16 +137,23 @@ export function bindCard(dir:string,file:string,id:string,baseDigest?:string,fir
   return {b,card}
 }
 
-export function prepareCard(r:ClientPins,card:Card,work:string){
-  const src=process.env.LOOPIT_TRIAL_SOURCE
-  check(src,'缺少分流客户端目录 LOOPIT_TRIAL_SOURCE')
+// 在写入任何副本前确认私有组件齐全且与已测接口一致。
+export function checkKit(src=kitDir){
+  return Object.entries(kit).map(([name,hash])=>{
+    const path=join(src,name)
+    check(existsSync(path),'缺少私有分流客户端 '+path+'，请按 README「私有分流客户端」放入已核文件')
+    const body=lf(path)
+    check(sha(body)===hash,'私有分流客户端与已测接口不同，请先核对 '+path)
+    return [name,body] as const
+  })
+}
+export function prepareCard(r:ClientPins,card:Card,work:string,src=kitDir){
+  const bodies=checkKit(src)
   const file=join(dirname(work),'card.json')
   writeJSON(file,card)
   r.cardHash=sha(readFileSync(file))
   r.clientHashes={}
-  for(const [name,hash] of Object.entries(kit)){
-    const body=lf(join(src,name))
-    check(sha(body)===hash,'分流客户端与已测接口不同，请先核对 '+name)
+  for(const [name,body] of bodies){
     const generated=clientFile(name,body)
     writeFileSync(join(work,'src',name),generated,{flag:'wx'})
     r.clientHashes[name]=sha(generated)
