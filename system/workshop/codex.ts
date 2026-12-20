@@ -1,10 +1,12 @@
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
 import { bind, check, fail, instructions, integrate, savePrototype, type Verifier } from './game.ts'
 import { digestSource } from './files.ts'
 import { type Actor, type Game, logState, readMethod } from './ledger.ts'
-import { type Report, cleanEnv, environmentFailure, run, safeLine } from './runtime.ts'
+import { type Report, cleanEnv, environmentFailure, run, safeLine, stopGroup } from './runtime.ts'
 import { openDraft } from './workspace.ts'
 import { RoomCheckError, installedRoomCheck } from './roomCheck.ts'
 import { reviewProfile } from '../review/cdp.ts'
@@ -92,6 +94,47 @@ export type Request={
   // Set only when resume continues a turn that may already have reached the thread.
   resumed?:boolean
   timeout?:number
+  // 原型封存后首次派发接入时为真：先压缩原会话上下文再续接。
+  compact?:boolean
+}
+const codexEnv=()=>({...cleanEnv(),...(process.env.CODEX_HOME?{CODEX_HOME:process.env.CODEX_HOME}:{})})
+// 通过 app-server 的 thread/compact/start 压缩原会话，接入回合不必带着首轮的完整记录。
+export function compactThread(thread:string,cwd:string,actor:Actor,signal:AbortSignal,timeout=10*60*1000){
+  signal.throwIfAborted()
+  return new Promise<void>((ok,fail)=>{
+    const child=spawn('codex',['app-server','-c','mcp_servers.loopit.enabled=false','-c','project_doc_max_bytes=0','--disable','memories'],
+      {cwd,env:codexEnv(),detached:process.platform!=='win32',windowsHide:true,stdio:['pipe','pipe','ignore']})
+    let settled=false
+    const finish=(e?:Error)=>{
+      if(settled)return
+      settled=true
+      clearTimeout(timer)
+      signal.removeEventListener('abort',cancel)
+      child.stdin!.end()
+      stopGroup(child.pid)
+      if(e)fail(e); else ok()
+    }
+    const cancel=()=>finish(new Error('任务已停止'))
+    const timer=setTimeout(()=>finish(new Error('压缩超时')),timeout)
+    signal.addEventListener('abort',cancel,{once:true})
+    const send=(msg:object)=>child.stdin!.write(JSON.stringify(msg)+'\n')
+    child.stdin!.on('error',()=>{})
+    child.once('error',e=>finish(e))
+    child.once('close',code=>finish(new Error('codex app-server 提前退出 '+code)))
+    createInterface({input:child.stdout!,crlfDelay:Infinity}).on('line',line=>{
+      let msg
+      try{msg=JSON.parse(line)}catch{return}
+      if(msg?.error)return finish(new Error(safeLine(String(msg.error.message??'压缩失败'))))
+      if(msg?.id===1){
+        send({method:'initialized'})
+        send({id:2,method:'thread/resume',params:{threadId:thread,cwd,model:actor.model}})
+      }else if(msg?.id===2)send({id:3,method:'thread/compact/start',params:{threadId:thread}})
+      else if(msg?.params?.threadId===thread && msg.method==='thread/compacted')finish()
+      else if(msg?.params?.threadId===thread && msg.method==='turn/completed')
+        finish(msg.params.turn?.error ? new Error(safeLine(String(msg.params.turn.error.message??'压缩失败'))) : undefined)
+    })
+    send({id:1,method:'initialize',params:{clientInfo:{name:'content_rsi_v4',version:'0'}}})
+  })
 }
 export async function invoke(req:Request){
   let id='', result='', error='', completed=false
@@ -99,6 +142,14 @@ export async function invoke(req:Request){
   const phase=req.phase??(req.thread?'integrate':'create')
   const profile=reviewProfile()
   const review=req.review && phase!=='cover' && phase!=='blind' ? {...req.review,session:randomUUID(),profile,socket:reviewSocket(profile)} : undefined
+  // 压缩只为省 token，失败不挡接入。
+  if(req.compact && req.thread)try{
+    await compactThread(req.thread,resolve(req.cwd),req.actor,req.signal)
+    req.log('已压缩原会话上下文')
+  }catch(e){
+    req.signal.throwIfAborted()
+    req.log('原会话上下文压缩失败，照常接入：'+safeLine((e as Error).message))
+  }
   try{
     // spawn sets the exact working directory. Resolve -C there instead of
     // passing the environment-derived workspace path through argv as well.
@@ -123,7 +174,7 @@ export async function invoke(req:Request){
         result=String(evt.item.text??'')
         req.log(safeLine(result))
       }
-    }, { env:{...cleanEnv(),...(process.env.CODEX_HOME?{CODEX_HOME:process.env.CODEX_HOME}:{}),...(room?{[roomEnv]:room}:{})},
+    }, { env:{...codexEnv(),...(room?{[roomEnv]:room}:{})},
       input:req.prompt, timeout:req.timeout, error:line=>{ if(/^error:/i.test(line))req.log(safeLine(line)) } })
   }finally{
     // The window normally closes when the turn's viewer exits. Make sure of it.
@@ -212,6 +263,7 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
     if(label===resumed&&!g.threadId)throw new Error('缺少原会话，无法续作')
     const request=override??prompt
     const response=await engine({cwd:work,actor,phase,thread:g.threadId,resumed:label===resumed,
+      compact:label==='integrate' && label!==resumed,
       review:{url:g.url,record:viewing},
       prompt:label===resumed?continuation(request):request,
       signal,log:record,onThread:id=>{

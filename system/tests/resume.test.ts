@@ -85,6 +85,7 @@ test('an interrupted first turn continues in the original thread and draft',asyn
   },passed)
   assert.deepEqual(calls.map(c=>[c.phase,c.thread]),[['create',a],['integrate',a]])
   assert.deepEqual(calls.map(c=>c.resumed),[true,false])
+  assert.deepEqual(calls.map(c=>c.compact),[false,true])
   // Frames seen before the stop count. Both turns keep the same viewer and record.
   for(const c of calls)assert.deepEqual(c.review,{url:link,record:join(dir,'runs',g.run.runId,'review.jsonl')})
   // The real argument builder must accept both: round one may only go back to its own session.
@@ -230,6 +231,7 @@ test('finished turns are skipped and an unfinished integration continues in work
   },passed),/任务已停止/)
   assert.deepEqual(calls.map(c=>c.phase),['integrate'])
   assert.equal(calls[0].prompt,integration)
+  assert.equal(calls[0].compact,true)
   assert.equal(readGame(dir).status,'interrupted')
   const again:Request[]=[]
   const done=await resumeTurns(dir,readGame(dir),signal,noop,async req=>{
@@ -241,6 +243,8 @@ test('finished turns are skipped and an unfinished integration continues in work
   assert.equal(again[0].thread,a)
   assert.equal(again[0].cwd,join(dir,'work'))
   assert.ok(continued(again[0],integration))
+  // A continued integration keeps the work it already did in context.
+  assert.equal(again[0].compact,false)
   assert.equal(done.status,'ready')
   assert.equal(readFileSync(join(dir,'current','README.md'),'utf8'),'partial')
 })

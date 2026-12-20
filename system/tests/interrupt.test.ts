@@ -41,6 +41,7 @@ function sandbox(t:TestContext) {
   writeFileSync(join(bin,'codex'),`#!${process.execPath}
 const fs=require('node:fs'),path=require('node:path')
 const log=${JSON.stringify(log)},planFile=${JSON.stringify(plan)},games=${JSON.stringify(games)}
+if(process.argv[2]==='app-server')process.exit(0)
 const plan=JSON.parse(fs.readFileSync(planFile,'utf8'))
 const step=plan.shift()
 fs.writeFileSync(planFile,JSON.stringify(plan))

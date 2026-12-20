@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -37,6 +37,21 @@ function fixture(t:TestContext) {
   writeFileSync(join(bin, 'codex'), `#!/usr/bin/env node
 const fs = require('node:fs')
 const mock = JSON.parse(fs.readFileSync('mock.json','utf8'))
+if (process.argv[2] === 'app-server') {
+  const seen = []
+  require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+    const msg = JSON.parse(line)
+    seen.push(msg)
+    fs.writeFileSync('compact.json', JSON.stringify({args:process.argv.slice(2), seen}))
+    const reply = value => console.log(JSON.stringify(value))
+    if (msg.id === 1) reply({id:1, result:{}})
+    if (msg.id === 2) reply(mock.compact === 'missing' ? {id:2, error:{message:'no rollout token=mockvalue'}} : {id:2, result:{}})
+    if (msg.id === 3) {
+      reply({id:3, result:{}})
+      reply({method:'thread/compacted', params:{threadId:msg.params.threadId, turnId:'turn'}})
+    }
+  })
+} else {
 fs.writeFileSync('call.json', JSON.stringify({
   args:process.argv.slice(2), cwd:process.cwd(), prompt:fs.readFileSync(0,'utf8'),
   home:process.env.HOME, path:process.env.PATH, keys:Object.keys(process.env), room:process.env.LOOPIT_ROOM_CHECK
@@ -44,6 +59,7 @@ fs.writeFileSync('call.json', JSON.stringify({
 for (const line of mock.lines) console.log(typeof line === 'string' ? line : JSON.stringify(line))
 if (mock.stderr) console.error(mock.stderr)
 process.exitCode = mock.code
+}
 `, { mode:0o700 })
 
   const ids:string[] = [], logs:string[] = []
@@ -52,9 +68,9 @@ process.exitCode = mock.code
     prompt:'第一行\n「空格」 $TEST & --help\n', signal:new AbortController().signal,
     log:s => logs.push(s), onThread:value => ids.push(value),
   }
-  function run(lines:unknown[], thread?:string, code=0, stderr='', review?:Viewer, phase?:Request['phase']) {
-    writeFileSync(join(cwd, 'mock.json'), JSON.stringify({lines,code,stderr}))
-    return invoke({ ...request, thread, review, phase })
+  function run(lines:unknown[], thread?:string, code=0, stderr='', review?:Viewer, phase?:Request['phase'], compact?:'ok'|'missing') {
+    writeFileSync(join(cwd, 'mock.json'), JSON.stringify({lines,code,stderr,compact}))
+    return invoke({ ...request, thread, review, phase, compact:Boolean(compact) })
   }
   function call() {
     const recorded = JSON.parse(readFileSync(join(cwd, 'call.json'),'utf8'))
@@ -134,6 +150,28 @@ test('resume uses the exact thread and keeps unavailable usage unknown', posix, 
   assert.deepEqual(stub.call().slice(-3), ['resume',id,'-'])
   assert.deepEqual(stub.ids, [id])
   assert.equal(reply.tokens, undefined)
+})
+
+test('the first integration turn compacts the original session first and a failed compaction does not block it', posix, async t => {
+  const stub = fixture(t)
+  await stub.run([started, finished], id, 0, '', undefined, 'integrate', 'ok')
+  const compacted = JSON.parse(readFileSync(join(stub.cwd, 'compact.json'), 'utf8'))
+  assert.equal(compacted.args[0], 'app-server')
+  assert.ok(compacted.args.includes('mcp_servers.loopit.enabled=false'))
+  assert.deepEqual(compacted.seen.map((m:{method:string}) => m.method), ['initialize','initialized','thread/resume','thread/compact/start'])
+  assert.deepEqual(compacted.seen[2].params, {threadId:id, cwd:stub.cwd, model:'fixture-only'})
+  assert.deepEqual(compacted.seen[3].params, {threadId:id})
+  assert.deepEqual(stub.call().slice(-3), ['resume',id,'-'])
+  assert.deepEqual(stub.logs, ['已压缩原会话上下文'])
+  stub.logs.length = 0
+  rmSync(join(stub.cwd, 'compact.json'))
+  await stub.run([started, finished], id, 0, '', undefined, 'integrate', 'missing')
+  assert.deepEqual(stub.logs, ['原会话上下文压缩失败，照常接入：no rollout token [已隐藏]'])
+  assert.deepEqual(stub.call().slice(-3), ['resume',id,'-'])
+  // Other turns never compact.
+  rmSync(join(stub.cwd, 'compact.json'))
+  await stub.run([started, finished], id, 0, '', undefined, 'integrate')
+  assert.ok(!existsSync(join(stub.cwd, 'compact.json')))
 })
 
 test('wrong or changing thread is rejected before binding the offending ID', posix, async t => {
