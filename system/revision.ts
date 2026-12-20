@@ -17,9 +17,10 @@ import { verifyPlay } from './workshop/touch.ts'
 import { preflight, reschedule, bindCard, checkKit, prepareCard, verifyClient, experiments, groups, type Card } from './trial.ts'
 type State = {
   id:string, phase:'editing'|'checked'|'publishing'|'switching'|'done'|'cancelled',
-  retired?:string[], manualCore?:string, base:Snapshot, staging:Receipt, prod:Receipt, next?:Snapshot, evidence?:Evidence, cardHash?:string, clientHashes?:Record<string,string>
+  retired?:string[], manualCore?:string, base:Snapshot, staging?:Receipt, prod:Receipt, next?:Snapshot, evidence?:Evidence, cardHash?:string, clientHashes?:Record<string,string>
 }
 const targets=['staging','prod'] as const
+const activeTargets=(r:State):readonly ('staging'|'prod')[]=>r.staging?targets:['prod']
 const statePath=(dir:string)=>join(dir,'revision.json')
 const folder=(dir:string,id:string)=>join(dir,'revisions',id)
 export function revisionState(dir:string) {
@@ -35,13 +36,17 @@ export function noRevision(dir:string) {
 
 function match(r:State,g:Game,dir:string,finished=false){
   const a=latest(dir,'staging'),b=latest(dir,'prod')
-  check(a && b && a.projectId!==b.projectId && a.profile!==b.profile &&
-    a.coverDigest && a.coverDigest===b.coverDigest && (readPin(dir,g.gameId)?.digest??a.coverDigest)===a.coverDigest,
-    '请核对双端项目和封面')
-  for(const t of targets){
-    const x=t==='prod'?b:a, old=r[t]
+  if(r.staging){
+    check(a && b && a.projectId!==b.projectId && a.profile!==b.profile &&
+      a.coverDigest && a.coverDigest===b.coverDigest && (readPin(dir,g.gameId)?.digest??a.coverDigest)===a.coverDigest,
+      '请核对双端项目和封面')
+  }else{
+    check(b && (!b.coverDigest || (readPin(dir,g.gameId)?.digest??b.coverDigest)===b.coverDigest),'请核对正式项目和封面')
+  }
+  for(const t of activeTargets(r)){
+    const x=t==='prod'?b!:a!, old=t==='prod'?r.prod:r.staging!
     check(x.gameId===g.gameId && x.projectId && x.projectId===old.projectId && x.profile===old.profile &&
-      x.coverDigest===old.coverDigest,'项目、账号或封面发生变化')
+      (x.coverDigest??'')===(old.coverDigest??''),'项目、账号或封面发生变化')
     const base=x.releaseId===old.releaseId && x.taskId===old.taskId && x.digest===r.base.digest &&
       x.methodId===r.base.methodId && x.runId===r.base.runId
     const next=x.runId===r.next?.runId && x.digest===r.next?.digest && x.methodId===r.next?.methodId &&
@@ -49,6 +54,25 @@ function match(r:State,g:Game,dir:string,finished=false){
     check((!finished && base) || (['publishing','switching'].includes(r.phase) && next),'回执已偏离本次改版')
     if(finished || base)check(x.status==='live' && x.step==='release-status' && x.taskId,'缺少公开回执')
   }
+}
+async function validateLegacyBuild(path:string,signal:AbortSignal,log:Report):Promise<Evidence>{
+  const pkg=readJSON<{scripts?:Record<string,string>}>(join(path,'package.json'))
+  const custom=!!pkg.scripts?.['check:iteration']
+  check((custom || pkg.scripts?.build) && existsSync(join(path,'pnpm-lock.yaml')),'需要原项目 pnpm 锁与 build 或 check:iteration')
+  const steps=[['install','--prefer-offline','--frozen-lockfile'],
+    ...(custom?[['run','check:iteration']]:[...(pkg.scripts?.test?[['test']]:[]),['build']])]
+  for(const args of steps){
+    log('老作品本地验收 pnpm '+args[0])
+    const tail:string[]=[]
+    try{
+      await run('pnpm',args,path,signal,line=>{
+        if(!line.trim())return
+        tail.push(safeLine(line))
+        if(tail.length>8)tail.shift()
+      },{env:{...cleanEnv(),CI:'true'},timeout:600000})
+    }catch(e){throw new Error('pnpm '+args[0]+' 未完成。'+String(e)+' '+tail.join(' '))}
+  }
+  return {core:'verified',action:'legacy-build',steps:steps.length}
 }
 async function validate(path:string,signal:AbortSignal,log:Report){
   await verify(path,signal,log)
@@ -160,7 +184,7 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
     check(g.current && g.status==='ready' && g.run.phase==='done','需已有签收版本')
     assertDigest(cur,g.current.digest)
     const staging=latest(dir,'staging'),prod=latest(dir,'prod')
-    check(staging && prod,'首发双端尚未完成')
+    check(prod,'首发正式端尚未完成')
     const latestDone=join(dir,'last-revision.json')
     const last=existsSync(latestDone)?readJSON<State>(latestDone):undefined
     r={id:randomUUID(),phase:'editing',base:g.current,staging,prod}
@@ -233,7 +257,7 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
   const save=(phase:State['phase'])=>{r.phase=phase;writeJSON(statePath(dir),r)}
   const info=()=>({gameId:g.gameId,phase:r.phase,work,card:r.cardHash?file:undefined,project:r.prod.projectId,
     base:r.base.digest,feedback:join(path,'feedback.md'),candidate:r.next?.digest,previous:r.phase==='done'?old:undefined,
-    releases:targets.map(target=>{
+    releases:activeTargets(r).map(target=>{
       const x=latest(dir,target)
       return {target,project:x?.projectId,task:x?.taskId,status:x?.status,step:x?.step,
         candidate:!!r.next && x?.runId===r.next.runId && x?.digest===r.next.digest}
@@ -241,7 +265,7 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
   if(v.status || v.card || v.plain || v.restore || prior)return info()
   if(v.cancel){
     check(r.phase==='editing'||r.phase==='checked' || (r.phase==='publishing' &&
-      targets.every(t=>latest(dir,t)?.releaseId===r[t].releaseId)),'已开始交付，请按原单核实')
+      activeTargets(r).every(t=>latest(dir,t)?.releaseId===(t==='prod'?r.prod:r.staging!).releaseId)),'已开始交付，请按原单核实')
     save('cancelled')
     writeJSON(join(path,'cancelled.json'),{at:new Date().toISOString()})
     return info()
@@ -272,7 +296,8 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
     const temp=realpathSync(mkdtempSync(join(tmpdir(),'revise-')))
     try{
       copySource(work,temp)
-      r.evidence=await deps.verify(temp,signal,log)
+      const useLegacy=!r.staging && deps.verify===validate && !existsSync(join(temp,'scripts/check-workshop.mjs'))
+      r.evidence=useLegacy ? await validateLegacyBuild(temp,signal,log) : await deps.verify(temp,signal,log)
       if(c)checkBundle(temp,experiments(c).flatMap(x=>[x.epoch,x.revision]))
       check(r.evidence.core==='verified' || manual,'首个操作未自动证实，人工实测后可随 --check 给出 --core-evidence')
       r.manualCore=r.evidence.core==='verified'?undefined:manual
@@ -290,6 +315,7 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
     return info()
   }
   check(v.publish && r.next && r.evidence && ['checked','publishing','switching'].includes(r.phase),'请先验收候选')
+  check(!g.localOnly,'本作当前标为仅本地/暂停发布：'+(g.problem??'暂不允许线上发布'))
   check(r.evidence.core==='verified'||r.manualCore,'缺实测操作证据')
   const next=r.next
   const game:Game={...g,current:next,run:{...g.run,runId:r.id},evidence:{...r.evidence,digest:next.digest}}

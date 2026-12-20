@@ -86,6 +86,7 @@ export async function ensureCover(dir:string, g:Game, staging:Receipt|undefined,
   if (pin) return load(dir,pin.digest)
   if (staging) {
     // Games released before AI covers keep the screenshot their first release used.
+    check(staging.coverDigest,'首发回执缺封面摘要，请人工核对')
     const cover = load(dir,staging.coverDigest)
     save(dir,g.gameId,undefined,cover.coverDigest,{source:'legacy'})
     log('沿用首发时已固定的封面')

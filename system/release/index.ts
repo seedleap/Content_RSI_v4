@@ -13,12 +13,12 @@ import { check, checkBundle, commands, dockBound, id, parse, project, verifyRece
 import { releaseTags } from './revs.ts'
 
 export type Product = Snapshot & {
-  gameId:string; dir:string; candidate?:string; listing:Listing; listingDigest:string; cover:Buffer; coverDigest:string
+  gameId:string; dir:string; candidate?:string; listing?:Listing; listingDigest?:string; cover?:Buffer; coverDigest?:string
 }
 export type Receipt = Snapshot & {
   gameId:string
   publicationRev?:string; releaseId:string; target:Target; profile:string; projectId?:string; taskId?:string; build?:string; buildSource?:BuildSource
-  coverDigest:string; status:'pending'|'failed'|'unknown'|'live'|'in_review'; step:string; checkedAt:string; liveAt?:string
+  coverDigest?:string; status:'pending'|'failed'|'unknown'|'live'|'in_review'; step:string; checkedAt:string; liveAt?:string
   baseTaskId?:string|null; deliveryTaskId?:string; listingDigest?:string; diagnostic?:Diagnostic; resumeBlocked?:boolean
   dock?:'ready'|'bound'
 }
@@ -43,26 +43,29 @@ export function latest(gameDir:string, target:Target) {
 
 // 仅在作品写锁下调用。所有外部写入前先落盘，重启只检查已有任务。
 export async function publishTarget(product:Product, target:Target, account:{home:string;profile:string},
-  binary:string|undefined, signal:AbortSignal, report:Report, waitMs:number, refresh:boolean, tools=commands) {
+  binary:string|undefined, signal:AbortSignal, report:Report, waitMs:number, refresh:boolean, tools=commands,
+  opts?:{singleProd?:boolean}) {
   const {dir:gameDir,gameId,digest,runId,methodId,listing,listingDigest,cover,coverDigest}=product
   const {home,profile}=account
+  const singleProd=!!opts?.singleProd && target==='prod'
+  if(!singleProd)check(listing && listingDigest && cover && coverDigest,'缺少发布文案或封面')
   const dir=join(gameDir,'releases')
   const file=join(dir,target+'.json')
   const log=join(gameDir,'releases.jsonl')
   check(!lstatSync(log,{throwIfNoEntry:false})?.isSymbolicLink(),'发布记录路径异常')
   const prev=latest(gameDir,target)
-  const other=latest(gameDir,target==='staging'?'prod':'staging')
+  const other=singleProd?undefined:latest(gameDir,target==='staging'?'prod':'staging')
   const requested=prev?.projectId
   const input=product.candidate ?? join(gameDir,'current')
   const needsDock=existsSync(join(input,'backend/src/handler.ts'))
-  if(target==='prod')check(other?.status==='live' && other.digest===digest && other.coverDigest===coverDigest &&
+  if(target==='prod' && !singleProd)check(other?.status==='live' && other.digest===digest && other.coverDigest===coverDigest &&
     other.listingDigest===listingDigest && other.gameId===gameId && other.profile!==profile,'测试号未确认公开，禁止正式发布')
   // The pinned cover is part of the released version. Replacing it means a new delivery.
-  const same=!!prev && prev.digest===digest && prev.coverDigest===coverDigest
+  const same=!!prev && prev.digest===digest && (prev.coverDigest??'')===(coverDigest??'')
   if(prev){
     check(prev.profile===profile && prev.gameId===gameId,'账号或作品与回执不符')
-    check(requested && requested!==other?.projectId,'测试与正式项目不能相同')
-    check(prev.status==='live' || prev.coverDigest===coverDigest,'上次发布未决且封面已更换，请人工核对')
+    check(requested && (!other?.projectId || requested!==other.projectId),'测试与正式项目不能相同')
+    check(prev.status==='live' || (prev.coverDigest??'')===(coverDigest??''),'上次发布未决且封面已更换，请人工核对')
     if(needsDock && prev.digest===digest && (prev.taskId || prev.step==='publish'))
       check(prev.dock==='bound','原任务未确认 Dock 绑定，请核对原始回执')
     if(prev.status==='live' && same && !refresh)return prev
@@ -95,7 +98,10 @@ export async function publishTarget(product:Product, target:Target, account:{hom
     // Persist before sending. From here a lost reply can only be resolved by status.
     state.step='release'
     save(state)
-    const receipt=await call(source,'release','--visibility','public','--allow-remix','false','--description',listing.description,'--cover',stagedCover)
+    const releaseArgs=['--visibility','public','--allow-remix','false']
+    if(listing?.description)releaseArgs.push('--description',listing.description)
+    if(cover)releaseArgs.push('--cover',stagedCover)
+    const receipt=await call(source,'release',...releaseArgs)
     const result=verifyReceipt(receipt,state)
     state.build=result.build
     state.buildSource=result.buildSource
@@ -116,10 +122,10 @@ export async function publishTarget(product:Product, target:Target, account:{hom
   }
   try {
     const tags=releaseTags(digest,runId)
-    const {build,call}=tools(home,temp,signal,binary,tags)
+    const {build,call}=tools(home,temp,signal,binary,tags,singleProd?{optionalServer:true}:undefined)
     if(prev && same && prev.taskId)return await confirm(prev,call)
     mkdirSync(source)
-    writeFileSync(stagedCover,cover,{mode:0o600,flag:'wx'})
+    if(cover)writeFileSync(stagedCover,cover,{mode:0o600,flag:'wx'})
     if(prev && prev.status!=='live') {
       check(interrupted(prev) && prev.step==='publish' && !prev.resumeBlocked &&
         prev.deliveryTaskId && prev.baseTaskId!==undefined && prev.baseTaskId!==prev.deliveryTaskId,
@@ -163,6 +169,7 @@ export async function publishTarget(product:Product, target:Target, account:{hom
         mkdirSync(folder,{recursive:true})
         writeJSON(join(folder,'project.json'),{project_id:requested, base_task_id:base??null})
       } else {
+        check(listing,'新建项目必须提供英文标题和简介')
         await call(source,'link','--new',listing.title)
         state.projectId=project(source).projectId
         check(state.projectId!==other?.projectId,'新项目与另一环境冲突')

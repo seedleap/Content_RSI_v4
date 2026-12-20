@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { assertDigest, sha } from '../workshop/files.ts'
 import type { Game } from '../workshop/ledger.ts'
@@ -8,7 +8,7 @@ import { readListing } from './listing.ts'
 import { latest, publishTarget } from './index.ts'
 import { check, id, inspectSource } from './loopit.ts'
 import { confirmLaunch, experiments, launchCard, verifyClient } from '../trial.ts'
-import { ensureCover } from './pin.ts'
+import { coverFile, ensureCover, readPin } from './pin.ts'
 
 // 制作验收完成后，在原作品写锁内调用。发布失败不触发模型返修。
 export async function autoRelease(dir:string,g:Game,signal:AbortSignal,log:Report, candidate?:string,expiredControl=false){
@@ -19,28 +19,32 @@ export async function autoRelease(dir:string,g:Game,signal:AbortSignal,log:Repor
   check(/^[a-f0-9]{64}$/.test(digest),'验收摘要无效')
   const source=candidate ?? join(dir,'current')
   assertDigest(source,digest)
-  inspectSource(source)
-  const listing=readListing(source), listingDigest=sha(JSON.stringify(listing))
+  const staging=latest(dir,'staging'), prod=latest(dir,'prod')
+  const singleProd=!!prod && !staging
+  inspectSource(source,{singleProd})
+  const hasListing=!singleProd || existsSync(join(source,'release.en.json'))
+  const listing=hasListing ? readListing(source) : undefined
+  const listingDigest=listing ? sha(JSON.stringify(listing)) : undefined
   const waitMs=Number(process.env.CONTENT_RSI_V4_REVIEW_WAIT_MS??1_200_000)
   check(Number.isSafeInteger(waitMs)&&waitMs>=0,'CONTENT_RSI_V4_REVIEW_WAIT_MS 无效')
-  const staging=latest(dir,'staging'), prod=latest(dir,'prod')
-  check(!existsSync(join(dir,'origin/record.json')) || (staging && prod),'旧作缺原双端回执，禁止自动新建项目')
+  check(!existsSync(join(dir,'origin/record.json')) || prod,'旧作缺原正式回执，禁止自动新建项目')
   const launch=launchCard(dir,g)
   if(launch){
     verifyClient(source,launch,g.launchTrial!)
     const expired=experiments(launch).map(c=>Date.now()>=Date.parse(c.endsAt))
     if(expiredControl)check(expired.every(Boolean),'尚有实验未到期，不能作为到期对照版发布')
-    check(staging || !expired.some(Boolean) || expiredControl,'首发实验已过期，全部到期且核实原体验后可手动 publish --expired-control')
+    check(staging || prod || !expired.some(Boolean) || expiredControl,'首发实验已过期，全部到期且核实原体验后可手动 publish --expired-control')
   }
   check(!expiredControl || launch,'仅用于已到期的首发实验')
-  const accounts=configureAccounts(dir)
+  const accounts=configureAccounts(dir,singleProd?{singleProd:true}:undefined)
   // A replaced cover reaches staging first, so the two receipts may briefly differ.
-  check(!prod || staging && staging.projectId!==prod.projectId,'两端发布档案冲突，请人工核对')
+  check(!prod || !staging || staging.projectId!==prod.projectId,'两端发布档案冲突，请人工核对')
   for(const prior of [staging,prod]){
     if(!prior)continue
-    check(prior.profile===accounts[prior.target].profile && prior.gameId===g.gameId,'绑定与当前作品或账号不符')
+    const account=accounts[prior.target]
+    check(account && prior.profile===account.profile && prior.gameId===g.gameId,'绑定与当前作品或账号不符')
     id(prior.projectId,'项目号，缺失时请核对上次操作')
-    check(prior.coverDigest && (prior.digest!==digest || prior.listingDigest===listingDigest),'发布文案或封面记录异常')
+    check((singleProd || prior.coverDigest) && (prior.digest!==digest || prior.listingDigest===listingDigest),'发布文案或封面记录异常')
     if(prior.digest===digest)check(prior.runId===g.current.runId && prior.methodId===g.current.methodId,
       '同一成品与原签收轮次不符，请人工核对')
     if(prior.status==='live'){
@@ -50,21 +54,34 @@ export async function autoRelease(dir:string,g:Game,signal:AbortSignal,log:Repor
       check(prior.digest===digest,'上次发布未决且成品已变，请人工核对')
     }
   }
-  const image=await ensureCover(dir,g,staging,signal,log)
-  for(const prior of [staging,prod]){
-    if(prior && prior.status!=='live')check(prior.coverDigest===image.coverDigest,'上次发布未决且封面已更换，请人工核对')
+  let image:{cover?:Buffer, coverDigest?:string}={}
+  if(singleProd){
+    const pin=readPin(dir,g.gameId)
+    const pinned=pin?.digest ?? prod!.coverDigest
+    if(pinned){
+      const file=coverFile(dir,pinned), cover=readFileSync(file)
+      check(sha(cover)===pinned,'封面存档与摘要不符，停止发布，不会重新生成')
+      image={cover,coverDigest:pinned}
+    }
+  }else{
+    image=await ensureCover(dir,g,staging,signal,log)
   }
-  if(candidate)check(staging && prod,'改版必须保留两端原绑定')
+  for(const prior of [staging,prod]){
+    if(prior && prior.status!=='live')check((prior.coverDigest??'')===(image.coverDigest??''),'上次发布未决且封面已更换，请人工核对')
+  }
+  if(candidate)check(prod && (staging || singleProd),'改版必须保留原项目绑定')
   const product={dir,candidate,gameId:g.gameId,...g.current,listing,listingDigest,...image}
   const send=async(target:'staging'|'prod', refresh=false)=>{
     signal.throwIfAborted()
     log('正在核对或发布'+(target==='staging'?'测试号':'正式号'))
-    const result=await publishTarget(product,target,accounts[target],accounts.binary,signal,log,waitMs,refresh)
+    const account=accounts[target]
+    check(account,'缺少发布账号')
+    const result=await publishTarget(product,target,account,accounts.binary,signal,log,waitMs,refresh,undefined,singleProd?{singleProd:true}:undefined)
     check(result.status==='live' && result.step==='release-status' && result.digest===digest &&
-      result.coverDigest===image.coverDigest && result.listingDigest===listingDigest,'本版尚未确认公开，暂停后续发布')
+      (result.coverDigest??'')===(image.coverDigest??'') && result.listingDigest===listingDigest,'本版尚未确认公开，暂停后续发布')
     return result
   }
-  const test=await send('staging',prod?.status!=='live'||prod.digest!==digest||prod.coverDigest!==image.coverDigest)
+  const test=singleProd ? undefined : await send('staging',prod?.status!=='live'||prod.digest!==digest||prod.coverDigest!==image.coverDigest)
   const live=await send('prod',!!candidate)
   if(launch)confirmLaunch(dir,g,live)
   return {staging:test,prod:live}
