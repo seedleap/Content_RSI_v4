@@ -47,8 +47,9 @@ async function stop() {
 }
 try {
   web = await createVite({ server: { host, open: false }, clearScreen: false })
-  // Keep reconnecting tabs from earlier previews out of the test room.
-  await web.listen(process.env.CONTENT_RSI_V3_PROBE === '1' ? 23000 + (process.pid % 23000) : undefined)
+  // Every run gets its own page port. A tab left over from an earlier preview reloads itself
+  // when its port answers again, and would otherwise take a seat in this room.
+  await web.listen(23000 + (process.pid % 23000))
   console.log(JSON.stringify({ url: web.resolvedUrls.local[0], endpoint }))
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
     stop().then(() => process.exit(0), error => { console.error(error); process.exit(1) })

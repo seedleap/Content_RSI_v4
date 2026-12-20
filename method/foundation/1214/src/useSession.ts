@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import { ROOM_NAME, type Input } from '../server/shared/protocol'
 import { isNativeRoomHost, watchNativeAutoEntry } from './room/managedSession'
 import { useGameRoom } from './room/useGameRoom'
@@ -22,17 +22,24 @@ function usePresenceRoom() {
 type Room = ReturnType<typeof usePresenceRoom>
 const ignore = () => false
 
-// 本地刷新时上一间临时房可能已销毁。正常打开邀请链接仍然去指定的房间。
-const localReload = import.meta.env.DEV &&
-  (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined)?.type === 'reload'
+// 入座后房间号会写进地址栏。同一标签页刷新或重开时，它是自己的上一间房，不是朋友发来的邀请：
+// 先试着回去，回不去就直接匹配，不停在“无法加入邀请房间”。
+const ROOM_KEY = 'loopit.room'
+const ownRoom = (() => {
+  try {
+    const roomId = new URLSearchParams(location.search).get('roomId')
+    return !!roomId && sessionStorage.getItem(ROOM_KEY) === roomId
+  } catch { return false }
+})()
 
 function useEntry(room: Room, nickname: string, active: boolean) {
-  const { status, play, queueAutoPlay, quickPlay, leave, invited,
+  const { status, play, queueAutoPlay, quickPlay, retry: reconnect, leave, invited, code,
     usesRuntimeEntry, autoEntryRevision, autoEntryFailure } = room
   const phase = status.phase
   const [attempts, setAttempts] = useState(0)
   const [hasJoined, setHasJoined] = useState(false)
-  const [rematching, setRematching] = useState(false)
+  // 不再指定房间：玩家点了“匹配其他房间”，或自己的上一间房已经回不去。
+  const [elsewhere, setElsewhere] = useState(false)
   const [exited, setExited] = useState(false)
   const [offline, setOffline] = useState(() => navigator.onLine === false)
   const exit = useCallback(() => { setExited(true); leave() }, [leave])
@@ -48,9 +55,9 @@ function useEntry(room: Room, nickname: string, active: boolean) {
 
   // 只在首次空闲时排队。原生 Feed 可提前预热，由 Runtime 决定何时真的匹配。
   useEffect(() => {
-    if (exited || hasJoined || rematching || phase !== 'idle' || autoEntryFailure) return
+    if (exited || hasJoined || phase !== 'idle' || autoEntryFailure) return
     if (!isNativeRoomHost()) {
-      if (active && !document.hidden) queueAutoPlay(nickname, localReload, 'browser')
+      if (active) queueAutoPlay(nickname, false, 'browser')
       return
     }
     const queue = () => queueAutoPlay(nickname, false, 'foreground')
@@ -58,7 +65,7 @@ function useEntry(room: Room, nickname: string, active: boolean) {
     if (usesRuntimeEntry) queue()
     // 旧版 Feed 和 World 可能只允许真实首触。失败后的操作不能触发重进。
     const start = (event: Event) => {
-      if (event.isTrusted && active && !document.hidden) play(nickname)
+      if (event.isTrusted && active) play(nickname)
     }
     window.addEventListener('pointerdown', start, true)
     window.addEventListener('keydown', start, true)
@@ -67,44 +74,44 @@ function useEntry(room: Room, nickname: string, active: boolean) {
       window.removeEventListener('pointerdown', start, true)
       window.removeEventListener('keydown', start, true)
     }
-  }, [phase, exited, hasJoined, rematching, active, nickname, usesRuntimeEntry, autoEntryRevision, autoEntryFailure, play, queueAutoPlay])
+  }, [phase, exited, hasJoined, active, nickname, usesRuntimeEntry, autoEntryRevision, autoEntryFailure, play, queueAutoPlay])
 
   const failed = phase === 'failed' || phase === 'disconnected' || (phase === 'idle' && !!autoEntryFailure)
   const seated = !exited && !offline && phase === 'connected' && !status.reconnecting && !!room.room.me
-  const invite = invited && !localReload && !hasJoined && !rematching
+  const invite = invited && !hasJoined && !elsewhere
+  const friend = invite && !ownRoom
   const retryable = active && !exited && failed && !offline
-  const inFlight = useRef(false)
   useEffect(() => {
-    if (seated) {
-      setHasJoined(true)
-      setAttempts(0)
-      setRematching(false)
-    }
-  }, [seated])
-  // 原座重连交给 SDK。明确失败后才重试，邀请房由玩家决定是否换房。
-  const retry = useCallback((otherRoom: boolean) => {
-    if (!retryable || inFlight.current || document.hidden || navigator.onLine === false) return
-    inFlight.current = true
+    if (!seated) return
+    setHasJoined(true)
+    setAttempts(0)
+    if (code) try { sessionStorage.setItem(ROOM_KEY, code) } catch { /* 宿主可能禁用存储 */ }
+  }, [seated, code])
+
+  const anyRoom = useCallback(() => {
     setAttempts(n => n + 1)
-    if (!otherRoom) return play(nickname)
-    setRematching(true)
+    setElsewhere(true)
     quickPlay(nickname)
-  }, [retryable, play, quickPlay, nickname])
+  }, [quickPlay, nickname])
+  // 自动重连只有一条路：原座位由 SDK 恢复，连接结束后在前台按原请求重新进入。回到原房还是进了
+  // 别的房间，对玩家都只是“重连”。SDK 等待重试时只接受 retry，其他进入请求会被忽略。
   useEffect(() => {
-    inFlight.current = false
     if (!retryable) return
-    const timer = window.setTimeout(() => retry(!invite), retryDelay(attempts))
+    const timer = window.setTimeout(() => {
+      // 入座前 SDK 不会等待重试。除了朋友的邀请要留给玩家决定，其余直接匹配任意房间。
+      if (!hasJoined && !friend) return anyRoom()
+      setAttempts(n => n + 1)
+      reconnect()
+    }, invite && !friend ? 0 : retryDelay(attempts))
     return () => window.clearTimeout(timer)
-  }, [retryable, attempts, retry, invite])
+  }, [retryable, attempts, hasJoined, friend, invite, anyRoom, reconnect])
   let recovery: Link
   if (!exited && !seated) {
     if (offline) recovery = 'offline'
-    else if (invite && failed) recovery = 'invite'
-    else if (rematching && (hasJoined || invited)) recovery = 'matching'
-    else if (hasJoined) recovery = 'reconnecting'
-    else recovery = 'joining'
+    else if (friend && failed) recovery = 'invite'
+    else recovery = hasJoined ? 'reconnecting' : 'joining'
   }
-  return { exited, exit, recovery, rematch: () => retry(true), seated }
+  return { exited, exit, recovery, rematch: () => { if (friend) anyRoom() }, seated }
 }
 
 export function useSession(assetsReady: boolean) {
