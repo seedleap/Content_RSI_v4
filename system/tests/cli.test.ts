@@ -190,6 +190,7 @@ test('reusing a review starts a fresh game and preserves the previous one', {ski
   const calls=join(home,'calls')
   writeFileSync(join(home,'codex'),`#!${process.execPath}
 const fs = require('node:fs')
+if(process.argv[2]==='app-server')process.exit(0)
 fs.appendFileSync(__dirname+'/calls',JSON.stringify(fs.readFileSync(0,'utf8'))+'\\n')
 console.log(JSON.stringify({type:'thread.started',thread_id:require('node:crypto').randomUUID()}))
 console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'无法观看测评'}}))
@@ -299,6 +300,7 @@ test('resume continues a dropped turn in the original session and never repeats 
   const calls=join(home,'calls'), mode=join(home,'mode')
   writeFileSync(join(home,'codex'),`#!${process.execPath}
 const fs = require('node:fs')
+if(process.argv[2]==='app-server')process.exit(0)
 fs.appendFileSync(__dirname+'/calls',JSON.stringify({args:process.argv.slice(2),cwd:process.cwd(),prompt:fs.readFileSync(0,'utf8')})+'\\n')
 console.log(JSON.stringify({type:'thread.started',thread_id:'${thread}'}))
 // Stands in for the viewer: frames of the review went back to this turn.

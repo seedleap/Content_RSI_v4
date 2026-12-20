@@ -62,6 +62,8 @@ function completeTurn(text:string) {
 // original request after a continuation note. A finished round is never sent again.
 export function mockCodex(review:string) {
   const args = process.argv.slice(2)
+  // 不模拟上下文压缩：工坊记一笔后照常接入。
+  if (args[0] === 'app-server') process.exit(0)
   const prompt = readFileSync(0, 'utf8')
   const resume = args.indexOf('resume')
   const work = process.cwd()
