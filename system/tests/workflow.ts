@@ -160,6 +160,7 @@ try{
   assert.equal(game.repairs,1)
   assert.equal(game.threadId,session)
   assert.equal(game.publication,'local-only')
+  assert.equal(game.localOnly,true)
   assert.equal(game.current.digest,digestSource(join(home,'current')))
   assert.deepEqual(readdirSync(games),[gameId])
   const history=readFileSync(turns,'utf8')
@@ -207,6 +208,7 @@ try{
   assert.equal(interrupted.releases.prod,null)
   const pending=cli(0,'status',game.gameId)
   assert.equal(pending.current.digest,game.current.digest)
+  assert.equal(pending.localOnly,true)
   assert.equal(pending.cover.source,'ai')
   assert.equal(readFileSync(turns,'utf8'),history+'cover\n')
   assert.deepEqual(readFileSync(calls,'utf8').trim().split('\n'),[
@@ -214,6 +216,8 @@ try{
   ])
   const completed=cli(0,'publish',game.gameId)
   assert.equal(completed.publication,'live')
+  assert.equal(completed.localOnly,false)
+  assert.equal(cli(0,'status',gameId).localOnly,false)
   const {staging,prod}=completed.releases
   assert.equal(staging.coverDigest,prod.coverDigest)
   assert.equal(staging.coverDigest,pending.cover.digest)

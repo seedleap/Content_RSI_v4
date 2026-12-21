@@ -12,6 +12,7 @@ import { canResume, resumeTurns } from './workshop/resume.ts'
 import { installedRoomCheck } from './workshop/roomCheck.ts'
 import { safeLine } from './workshop/runtime.ts'
 import { autoRelease } from './release/automatic.ts'
+import { finishLocalMake } from './release/localMake.ts'
 import { latest, type Receipt } from './release/index.ts'
 import { coverFile, readPin, replaceCover } from './release/pin.ts'
 import { launchPaths, refreshCatalog } from './trial.ts'
@@ -155,11 +156,12 @@ function print(row:{gameId:string,status?:string,url?:string,problem?:string,pla
     row.problem,row.play,row.resume,row.cover && '封面 '+row.cover.file].filter(Boolean).join('  '))
 }
 
-async function publish(dir:string, g:Game,expiredControl=false) {
+async function publish(dir:string, g:Game,expiredControl=false,explicit=false) {
   try {
     await autoRelease(dir,g,signal,log,undefined,expiredControl)
     const result = summary(dir,g)
     if (result.publication!=='live') throw new Error(result.problem || '双号回执未对应当前成品，请核对原始回执')
+    if(explicit && !expiredControl && finishLocalMake(dir,g))result.localOnly=false
     if(root===join(repo,'games'))refreshCatalog(root,log)
     return result
   } catch (e) {
@@ -454,7 +456,7 @@ async function main([command,value,...args]:string[]) {
   await withLock(dir,async () => {
     noRevision(dir)
     recoverSwitch(dir)
-    print(await publish(dir,readGame(dir),expiredControl))
+    print(await publish(dir,readGame(dir),expiredControl,true))
   })
 }
 

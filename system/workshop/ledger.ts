@@ -19,6 +19,8 @@ type Legacy = {touch?:'combo'|'single'}
 export type Game = {
   schemaVersion:1, gameId:string, title:string, url:string,
   createdAt:string, updatedAt:string, threadId?:string, draft?:string, localOnly?:boolean,
+  // 仅新建本地制作时写入。首次显式双端发布后消费，后续暂停不能复用。
+  pendingLocalMake?:string,
   status:'creating'|'prototype'|'integrating'|'checking'|'ready'|'failed'|'blocked'|'interrupted',
   run:{
     runId:string, methodId:string, phase:'create'|'integrate'|'done',

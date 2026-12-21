@@ -47,6 +47,7 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,titl
   try{
     const g:Game={schemaVersion:1,gameId,title,url,localOnly:opts.localOnly,createdAt:at,updatedAt:at,status:'creating',
       run:beginRun(temp,actor,{blind:opts.blind})}
+    if(opts.localOnly===true)g.pendingLocalMake=g.run.runId
     if(opts.card)registerLaunch(temp,g,opts.card)
     logState(temp,g,'started')
     renameSync(temp,dir)
