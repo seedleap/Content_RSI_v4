@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { autoRelease } from './release/automatic.ts'
+import { upgradeOutcomeEvents } from './workshop/foundation.ts'
 import { latest, type Receipt } from './release/index.ts'
 import { check, checkBundle } from './release/loopit.ts'
 import { readPin } from './release/pin.ts'
@@ -14,7 +15,7 @@ import { logState, readGame, type Evidence, type Game, type Snapshot } from './w
 import { cleanEnv, run, safeLine, type Report } from './workshop/runtime.ts'
 import { verifyPlay } from './workshop/touch.ts'
 
-import { preflight, reschedule, bindCard, checkKit, prepareCard, verifyClient, experiments, groups, type Card } from './trial.ts'
+import { preflight, reschedule, bindCard, checkKit, prepareCard, verifyClient, experiments, groups, outcomeRegistration, type Card } from './trial.ts'
 type State = {
   id:string, phase:'editing'|'checked'|'publishing'|'switching'|'done'|'cancelled',
   retired?:string[], manualCore?:string, base:Snapshot, staging?:Receipt, prod:Receipt, next?:Snapshot, evidence?:Evidence, cardHash?:string, clientHashes?:Record<string,string>
@@ -247,6 +248,7 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
         }
         for(const file of ['experiment.ts','trial-state.ts','trial-client.ts'])rmSync(join(work,'src',file))
       }
+      if(outcomeRegistration(plan.card))upgradeOutcomeEvents(work)
       prepareCard(r,plan.card,work)
     }
     mkdirSync(join(dirname(work),'evidence'),{recursive:true})

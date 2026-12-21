@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { pathToFileURL } from 'node:url'
+import { kit, kitDir, outcomeRegistration, prepareCard, reschedule, verifyClient, type Card } from '../trial.ts'
+import { repo } from '../workshop/files.ts'
+import { releaseTags } from '../release/revs.ts'
+
+const id='a'.repeat(32)
+const revision='r_'+id
+const env=releaseTags('b'.repeat(64),id)!
+const tag=env.VITE_RSI_PUBLICATION_REV
+const card:Card={id:'room_check',unit:'room',epoch:'e_'+id,revision,startsAt:'2030-01-01T00:00:00Z',
+  endsAt:'2030-01-03T00:00:00Z',change:'change',primary:'test',
+  metric:{event:'action_result',element:'first_training',seconds:10}}
+const hasKit=Object.keys(kit).every(name=>existsSync(join(kitDir,name)))
+const skip=hasKit?false:'需要本机私有分流客户端'
+const milestone={event:'round_or_milestone',element:'first_crossing',seconds:90}
+test('只配置登记的整房或核心结果，普通按人事件和无指标卡沿用原代码',()=>{
+  assert.equal(outcomeRegistration({...card,metric:undefined}),'')
+  assert.equal(outcomeRegistration({...card,unit:'user'}),'')
+  assert.match(outcomeRegistration({...card,unit:'user',metric:milestone}),/first_crossing/)
+  assert.equal(outcomeRegistration(card),outcomeRegistration({...card,startsAt:'2030-01-02T00:00:00Z'}))
+})
+
+async function setup(c:Card, cleanup:(fn:()=>void)=>void,prod=true) {
+  const root=mkdtempSync(join(tmpdir(),'trial-outcome-'))
+  cleanup(()=>rmSync(root,{recursive:true,force:true}))
+  const work=join(root,'work'),src=join(work,'src')
+  mkdirSync(src,{recursive:true})
+  for(const name of ['events.ts','room-digest.ts','trial-schema.ts'])
+    copyFileSync(join(repo,'method/foundation/1214/src',name),join(src,name))
+  const f=join(src,'events.ts')
+  // Simulate the same two constants as the release build. Do not supply instance or room metadata.
+  writeFileSync(f,'Object.assign(import.meta,{env:'+JSON.stringify({PROD:prod,...env})+'})\n'+readFileSync(f,'utf8'))
+  const pins={}
+  prepareCard(pins,c,work)
+  verifyClient(work,c,pins)
+  const load=(name:string)=>import(pathToFileURL(join(src,name)).href)
+  const {experiment}=await load('experiment.ts')
+  const {createGameEvents}=await load('events.ts')
+  const raw:Record<string,any>[]=[]
+  function session(i:number,accept=true) {
+    const trialUser='player_'+i,roomId='test_room_'+i
+    const state={active:true,ready:true,mode:'live',connection:'connected',roomId,trialUser}
+    const evidence={authenticated:true,identitySource:'platform',identityStatus:'known',lateIdentity:false,
+      accountSwitched:false,internalOverride:false,forcedOverride:false,foreground:true,mode:'live',accountEpoch:1,
+      platformUserId:trialUser,roomId,roomSource:'room.roomId',sameSeat:true,seated:true}
+    const game=createGameEvents((e:Record<string,any>)=>{raw.push(e);return accept})
+    game.observe(state)
+    return {state,evidence,game,bind:(name=c.id)=>experiment(game,Date.parse(c.startsAt)+1000,name).assign(evidence)}
+  }
+  return {raw,session,work,pins}
+}
+test('真实客户端两臂绑定原分配，更新房间和身份后不沿用；非目标事件不变',{skip},async t=>{
+  const c=structuredClone(card)
+  const {raw,session,work,pins}=await setup(c,fn=>t.after(fn))
+  const arms=new Set()
+  for(let i=0;i<80 && arms.size<2;i++) {
+    const {game,state,bind}=session(i)
+    const record=()=>{assert.ok(game.track('action_result','first_training',{amount:1}));return raw.at(-1)!.raw}
+    assert.equal(record().assigned_arm,undefined)
+    const a=bind()
+    assert.ok(a.ok,a.reason||game.trialError())
+    const assignment=raw.at(-1)!.raw
+    const count=raw.length
+    const out=record()
+    assert.equal(raw.length,count+1)
+    arms.add(out.assigned_arm)
+    assert.equal(out.amount,1)
+    assert.equal(out.experiment_id,c.id)
+    assert.equal(out.allocation_epoch,c.epoch)
+    assert.equal(out.creative_rev,revision)
+    assert.equal(out.publication_rev,tag)
+    assert.match(out.rid,/^[0-9a-f]{64}$/)
+    for(const key of ['assigned_arm','play_inst','rid'])assert.equal(out[key],assignment[key])
+    assert.ok(!Object.values(out).some(x=>x===state.trialUser || x===state.roomId))
+    assert.equal(game.track('action_result','first_training',{rid:'fake'}),false)
+    assert.ok(game.track('action_result','other',{amount:1}))
+    assert.equal(raw.at(-1)!.raw.experiment_id,undefined)
+    game.observe({...state,roomId:'changed_room'})
+    assert.equal(record().assigned_arm,undefined)
+  }
+  assert.equal(arms.size,2)
+  const s=session(81)
+  assert.ok(s.bind().ok)
+  s.game.observe({...s.state,trialUser:'switched'})
+  assert.ok(s.game.track('action_result','first_training'))
+  assert.equal(raw.at(-1)!.raw.play_inst,undefined)
+  reschedule(c,work,'2030-01-01T01:00:00Z')
+  verifyClient(work,c,pins)
+})
+test('核心里程碑保留公开版本，不重复上报，附加实例与实验标记',{skip},async t=>{
+  const c:Card={...card,unit:'user',metric:milestone}
+  const {raw,session}=await setup(c,fn=>t.after(fn))
+  const s=session(4)
+  assert.ok(s.bind().ok)
+  const assigned=raw.at(-1)!.raw
+  assert.ok(s.game.milestone('first_crossing'))
+  const e=raw.at(-1)!.raw
+  assert.equal(e.play_inst,assigned.play_inst)
+  assert.equal(e.assigned_arm,assigned.assigned_arm)
+  assert.equal(e.creative_rev,tag)
+  assert.equal(e.publication_rev,tag)
+  assert.equal(e.experiment_id,c.id)
+  assert.equal(e.rid,undefined)
+  assert.equal(s.game.milestone('first_crossing'),false)
+  assert.equal(raw.filter(x=>x.elementId==='first_crossing').length,1)
+})
+test('并行实验命中同一结果不任选一组，不复制事件；失败分配与预览不串组',{skip},async t=>{
+  const c:Card={...card,parallel:[{...card,id:'second',epoch:card.epoch+'_2'}]}
+  const {raw,session}=await setup(c,fn=>t.after(fn))
+  const s=session(5)
+  assert.ok(s.bind().ok)
+  assert.ok(s.bind('second').ok)
+  const n=raw.length
+  assert.ok(s.game.track('action_result','first_training'))
+  assert.equal(raw.length,n+1)
+  assert.equal(raw.at(-1)!.raw.assigned_arm,undefined)
+  const rejected=session(9,false)
+  assert.equal(rejected.bind().ok,false)
+  rejected.game.track('action_result','first_training')
+  assert.equal(raw.at(-1)!.raw.assigned_arm,undefined)
+  const dev=await setup(card,fn=>t.after(fn),false)
+  const sample=dev.session(7)
+  assert.ok(sample.bind().ok)
+  sample.game.track('action_result','first_training')
+  assert.equal(dev.raw.at(-1)!.raw.assigned_arm,undefined)
+})

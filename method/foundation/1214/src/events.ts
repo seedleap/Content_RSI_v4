@@ -41,6 +41,15 @@ function label(v: unknown): v is string {
 type Split = {arms:readonly string[], weights:readonly number[]}
 const defaultSplit:Split={arms:['A','B'],weights:[1,1]}
 const plans=new Map<string,Split>()
+// Only generated trial clients register outcome routes. Gameplay never supplies room or bucket keys.
+type OutcomeRoute = {id:string,epoch:string,revision:string,unit:'room'|'user',event:string,element:string}
+const routes = new Map<string,OutcomeRoute>()
+export function registerTrialOutcome(route:OutcomeRoute) {
+  const key=JSON.stringify([route.id,route.revision,route.epoch,route.unit])
+  const old=routes.get(key)
+  if(old && (old.event!==route.event || old.element!==route.element))throw Error('实验结果事件定义冲突')
+  routes.set(key,{...route})
+}
 const split=(id:string)=>plans.get(id)??defaultSplit
 export function registerSplit(id:string,arms:readonly string[],weights:readonly number[]){
   const plan={arms:[...arms],weights:[...weights]}
@@ -247,7 +256,21 @@ export function createGameEvents(report: (event: Event) => unknown,
   let trackError: string | undefined
   let user: string | undefined, trialError: string | undefined, opening = false, ready = false
   const owners = new Map<string, TrialOwner>()
-  const pages = new Map<string,{scope:string, user:string, room?:string, seq:number, at:number, locked:boolean, preSeat:boolean, blocked?:string|null}>()
+  type Binding = {scope:string, user:string, room?:string, seq:number, at:number, locked:boolean, preSeat:boolean, blocked?:string|null,
+    result?:{event:string,element:string,fields:Raw}}
+  const pages = new Map<string,Binding>()
+  function outcome(event:string,element:string) {
+    if (!coreTag || !user || !routes.size || (!live && !ended)) return
+    let match:Raw|undefined
+    for (const page of pages.values()) {
+      const result=page.result
+      if (!result || page.locked || page.user!==user || (page.room && page.room!==lastRoom) ||
+          result.event!==event || result.element!==element) continue
+      if (match) return // Ambiguous parallel trials must not duplicate a business receipt.
+      match=result.fields
+    }
+    return match
+  }
   function allowed(beforeSeat=false) {
     try { return canReport(ended,beforeSeat) === true } catch { return false }
   }
@@ -257,7 +280,9 @@ export function createGameEvents(report: (event: Event) => unknown,
 
   function emit(eventType: string, elementId: string, raw: Raw = {}, versioned = false) {
     try {
-      const data = versioned ? raw : coreTag && coreEvents.has(eventType) ? { ...raw, creative_rev: coreTag } : eventRaw(raw)
+      const link = versioned ? undefined : outcome(eventType,elementId)
+      const data = link ? { ...raw, ...link } :
+        versioned ? raw : coreTag && coreEvents.has(eventType) ? { ...raw, creative_rev: coreTag } : eventRaw(raw)
       const result = report({ eventType, elementId, elementType: 'game', raw: data })
       if (result && typeof result === 'object') void Promise.resolve(result).catch(() => {})
       // The runtime acknowledges local acceptance synchronously. This never proves ingestion.
@@ -422,8 +447,9 @@ export function createGameEvents(report: (event: Event) => unknown,
         return true
       }
       // Reserve the sequence before calling the host. On uncertain delivery keep the original page revocable.
-      const current = {
+      const current:Binding = {
         scope:JSON.stringify([packet[names.experiment_id],packet.creative_rev,packet[names.allocation_epoch],packet.unit]),
+        result:binding?.result,
         user:user!,room:packet.unit==='room' ? lastRoom : undefined,seq:Number(packet.exp_seq),at:Number(packet.event_at),locked:false,
         preSeat:binding?.preSeat ?? beforeSeat,
         blocked:elementId===elements.assignment ? null : String(packet.opportunity_id),
@@ -435,7 +461,17 @@ export function createGameEvents(report: (event: Event) => unknown,
       }
       // A reentrant identity change may already have revoked this page.
       const pending=pages.get(page)
-      if (pending===current && !diagnostic(packet,phaseOf(elementId))) delete pending.blocked
+      if (pending===current && !pending.locked && !diagnostic(packet,phaseOf(elementId))) {
+        delete pending.blocked
+        const route=routes.get(pending.scope)
+        if (elementId===elements.assignment && route && coreTag) {
+          const fields:Raw={experiment_id:route.id,allocation_epoch:route.epoch,
+            assigned_arm:packet.assigned_arm,play_inst:page,publication_rev:coreTag,
+            creative_rev:coreEvents.has(route.event) ? coreTag : route.revision}
+          if (route.unit==='room') fields.rid=packet.rid
+          pending.result={event:route.event,element:route.element,fields}
+        }
+      }
       return true
     },
   }
