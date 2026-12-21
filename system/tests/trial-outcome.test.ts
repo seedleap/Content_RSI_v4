@@ -25,22 +25,24 @@ test('只配置登记的整房或核心结果，普通按人事件和无指标�
   assert.equal(outcomeRegistration(card),outcomeRegistration({...card,startsAt:'2030-01-02T00:00:00Z'}))
 })
 
-async function setup(c:Card, cleanup:(fn:()=>void)=>void,prod=true) {
+async function setup(c:Card, cleanup:(fn:()=>void)=>void,prod=true,legacy=false) {
   const root=mkdtempSync(join(tmpdir(),'trial-outcome-'))
   cleanup(()=>rmSync(root,{recursive:true,force:true}))
   const work=join(root,'work'),src=join(work,'src')
   mkdirSync(src,{recursive:true})
-  for(const name of ['events.ts','room-digest.ts','trial-schema.ts'])
+  if(legacy)writeFileSync(join(src,'events.ts'),'export const customGameEvent = 1')
+  else for(const name of ['events.ts','room-digest.ts','trial-schema.ts'])
     copyFileSync(join(repo,'method/foundation/1214/src',name),join(src,name))
-  const f=join(src,'events.ts')
+  const pins={}
+  prepareCard(pins,c,work,kitDir,true)
+  verifyClient(work,c,pins)
+  const runtime=legacy?'trial-runtime/events.ts':'events.ts'
+  const f=join(src,runtime)
   // Simulate the same two constants as the release build. Do not supply instance or room metadata.
   writeFileSync(f,'Object.assign(import.meta,{env:'+JSON.stringify({PROD:prod,...env})+'})\n'+readFileSync(f,'utf8'))
-  const pins={}
-  prepareCard(pins,c,work)
-  verifyClient(work,c,pins)
   const load=(name:string)=>import(pathToFileURL(join(src,name)).href)
   const {experiment}=await load('experiment.ts')
-  const {createGameEvents}=await load('events.ts')
+  const {createGameEvents}=await load(runtime)
   const raw:Record<string,any>[]=[]
   function session(i:number,accept=true) {
     const trialUser='player_'+i,roomId='test_room_'+i
@@ -54,6 +56,38 @@ async function setup(c:Card, cleanup:(fn:()=>void)=>void,prod=true) {
   }
   return {raw,session,work,pins}
 }
+test('旧作副本自带实验依赖，保留同名业务文件，换房后不沿用原分配',{skip},async t=>{
+  const {session,raw,work}=await setup({...card},fn=>t.after(fn),true,true)
+  assert.equal(readFileSync(join(work,'src/events.ts'),'utf8'),'export const customGameEvent = 1')
+  const {bind,game,state}=session(7)
+  assert.ok(bind().ok)
+  const a=raw.at(-1)!.raw
+  assert.ok(game.track('action_result','first_training'))
+  const result=raw.at(-1)!.raw
+  assert.equal(result.rid,a.rid)
+  assert.equal(result.play_inst,a.play_inst)
+  assert.equal(result.publication_rev,tag)
+  assert.ok(result.rid && result.play_inst)
+  game.observe({...state,roomId:'another_room'})
+  game.track('action_result','first_training')
+  assert.equal(raw.at(-1)!.raw.rid,undefined)
+})
+test('空旧作和改期可加载，丢失依赖或同名冲突不静默覆盖',{skip},async t=>{
+  const root=mkdtempSync(join(tmpdir(),'legacy-client-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const work=join(root,'work'),src=join(work,'src'),pins={},c={...card}
+  mkdirSync(src,{recursive:true})
+  prepareCard(pins,c,work,kitDir,true)
+  reschedule(c,work,'2034-01-01T00:00:00Z',pins)
+  verifyClient(work,c,pins)
+  assert.equal(typeof (await import(pathToFileURL(join(src,'experiment.ts')).href)).experiment,'function')
+  const name=join(src,'trial-runtime/room-digest.ts')
+  rmSync(name)
+  assert.throws(()=>verifyClient(work,c,pins),/依赖已改变/)
+  writeFileSync(name,'export const privateGameCode = 1')
+  assert.throws(()=>prepareCard({},c,work,kitDir,true),/同名冲突/)
+  assert.equal(readFileSync(name,'utf8'),'export const privateGameCode = 1')
+})
 test('真实客户端两臂绑定原分配，更新房间和身份后不沿用；非目标事件不变',{skip},async t=>{
   const c=structuredClone(card)
   const {raw,session,work,pins}=await setup(c,fn=>t.after(fn))

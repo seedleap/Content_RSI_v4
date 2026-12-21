@@ -35,10 +35,16 @@ export function groups(c:Card){
   const arms=c.arms??['A','B']
   return {arms,weights:c.weights??arms.map(()=>1)}
 }
-function bridge(card:Card) {
+const support=['events.ts','trial-schema.ts','room-digest.ts']
+const supportDir='trial-runtime'
+function useSupport(text:string,pins?:ClientPins) {
+  if(!pins?.clientHashes?.[supportDir+'/events.ts'])return text
+  return text.replace(/from '\.\/(events|trial-schema|room-digest)\.ts'/g,"from './trial-runtime/$1.ts'")
+}
+function bridge(card:Card,pins?:ClientPins) {
   const config=experiments(card).map(c=>({experimentId:c.id,unit:c.unit,sharedRoom:c.unit==='room',allocationEpoch:c.epoch,
     creativeRev:c.revision,start:Date.parse(c.startsAt),end:Date.parse(c.endsAt),...groups(c)}))
-  return readFileSync(join(import.meta.dirname,'experiment-client.txt'),'utf8').replace('__CONFIG__',JSON.stringify(config))
+  return useSupport(readFileSync(join(import.meta.dirname,'experiment-client.txt'),'utf8').replace('__CONFIG__',JSON.stringify(config)),pins)
 }
 const lf=(file:string)=>readFileSync(file,'utf8').replaceAll('\r\n','\n')
 export function preflight(dir:string,file?:string,first=false){
@@ -113,7 +119,7 @@ function checkBudgets(dir:string,c:Card){
   }
 }
 
-export function reschedule(c:Card,work:string,at:string){
+export function reschedule(c:Card,work:string,at:string,pins?:ClientPins){
   const time=Date.parse(at)
   check(/(?:Z|[+-]\d\d:\d\d)$/.test(at) && time>Date.now() && time%3600000===0,'请填带时区的未来整点')
   const delta=time-Math.min(...experiments(c).map(x=>Date.parse(x.startsAt)))
@@ -122,7 +128,7 @@ export function reschedule(c:Card,work:string,at:string){
     part.endsAt=new Date(Date.parse(part.endsAt)+delta).toISOString()
   }
   delete c.publication
-  writeFileSync(join(work,'src/experiment.ts'),bridge(c))
+  writeFileSync(join(work,'src/experiment.ts'),bridge(c,pins))
 }
 
 export function bindCard(dir:string,file:string,id:string,baseDigest?:string,firstGame?:string){
@@ -162,22 +168,39 @@ export function checkKit(src=kitDir){
     return [name,body] as const
   })
 }
-export function prepareCard(r:ClientPins,card:Card,work:string,src=kitDir){
+export function prepareCard(r:ClientPins,card:Card,work:string,src=kitDir,revision=false){
   const bodies=checkKit(src)
   const registration=outcomeRegistration(card)
   const file=join(dirname(work),'card.json')
   writeJSON(file,card)
   r.cardHash=sha(readFileSync(file))
   r.clientHashes={}
+  // Only revision copies have a pre-existing source tree. Never replace a game's own events.ts.
+  const root=join(work,'src')
+  if(revision && !support.every(name=>existsSync(join(root,name)))){
+    const local=join(root,supportDir)
+    if(!existsSync(local))mkdirSync(local)
+    check(lstatSync(local).isDirectory(),'实验依赖目录冲突')
+    for(const name of support){
+      const path=join(local,name),body=lf(join(repo,'method/foundation/1214/src',name))
+      if(!existsSync(path))writeFileSync(path,body,{flag:'wx'})
+      check(lstatSync(path).isFile() && lf(path)===body,'旧作实验依赖同名冲突 '+name)
+      r.clientHashes[supportDir+'/'+name]=sha(body)
+    }
+  }
   for(const [name,body] of bodies){
-    const generated=clientFile(name,body)+(name==='trial-client.ts' && registration ? '\n'+registration : '')
+    const generated=useSupport(clientFile(name,body)+(name==='trial-client.ts' && registration ? '\n'+registration : ''),r)
     writeFileSync(join(work,'src',name),generated,{flag:'wx'})
     r.clientHashes[name]=sha(generated)
   }
-  writeFileSync(join(work,'src/experiment.ts'),bridge(card),{flag:'wx'})
+  writeFileSync(join(work,'src/experiment.ts'),bridge(card,r),{flag:'wx'})
 }
 export function verifyClient(work:string,c:Card,r:ClientPins){
-  check(readFileSync(join(work,'src/experiment.ts'),'utf8')===bridge(c) &&
+  if(r.clientHashes?.[supportDir+'/events.ts'])for(const name of support){
+    const file=join(work,'src',supportDir,name)
+    check(lstatSync(file,{throwIfNoEntry:false})?.isFile() && sha(lf(file))===r.clientHashes[supportDir+'/'+name],'实验依赖已改变 '+name)
+  }
+  check(readFileSync(join(work,'src/experiment.ts'),'utf8')===bridge(c,r) &&
     Object.entries(kit).every(([name,hash])=>sha(lf(join(work,'src',name)))===(r.clientHashes?.[name]??hash)),'实验配置或分流客户端已改变')
 }
 
