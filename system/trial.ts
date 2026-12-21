@@ -16,6 +16,21 @@ export const kit={
   'trial-state.ts':'53127dfe81432d085a7833d7c15db34ae50e3a5c26462ce75ddfb0d0556c377a'
 }
 export const experiments=(c:Card)=>[c,...(c.parallel??[])]
+// Pin metric routes with the generated client, not the clock-dependent experiment bridge.
+// A schedule change preserves the signed client. Previous clients without routes remain valid.
+export function outcomeRegistration(card:Card) {
+  const routes=experiments(card).flatMap(c=>{
+    const metric=c.metric as {event?:string,element?:string}|undefined
+    if(!metric?.event || !metric.element)return []
+    check(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(metric.event) &&
+      /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(metric.element),'实验主事件格式不正确')
+    if(c.unit!=='room' && !['first_core_action','round_or_milestone','enter_game','room_joined'].includes(metric.event))return []
+    return [{id:c.id,epoch:c.epoch,revision:c.revision,unit:c.unit,event:metric.event,element:metric.element}]
+  })
+  if(!routes.length)return ''
+  return "import { registerTrialOutcome } from './events.ts'\n"+
+    routes.map(route=>"registerTrialOutcome("+JSON.stringify(route)+")\n").join('')
+}
 export function groups(c:Card){
   const arms=c.arms??['A','B']
   return {arms,weights:c.weights??arms.map(()=>1)}
@@ -149,12 +164,13 @@ export function checkKit(src=kitDir){
 }
 export function prepareCard(r:ClientPins,card:Card,work:string,src=kitDir){
   const bodies=checkKit(src)
+  const registration=outcomeRegistration(card)
   const file=join(dirname(work),'card.json')
   writeJSON(file,card)
   r.cardHash=sha(readFileSync(file))
   r.clientHashes={}
   for(const [name,body] of bodies){
-    const generated=clientFile(name,body)
+    const generated=clientFile(name,body)+(name==='trial-client.ts' && registration ? '\n'+registration : '')
     writeFileSync(join(work,'src',name),generated,{flag:'wx'})
     r.clientHashes[name]=sha(generated)
   }
@@ -202,7 +218,7 @@ export function launchInstruction(dir:string,g:Game){
   if(!c)return ''
   const plans=experiments(c).map(({id,change,primary,unit,manipulation,metric,arms,weights})=>({id,change,primary,unit,manipulation,metric,arms,weights}))
   return '\n\n本作已登记首发实验。以下内容是实验参数。沿用 src/experiment.ts 与 INTEGRATION.md 的实验接口，实现登记的所有组，默认 A/B。并行时按实验 id 分别调用 experiment(game, visitStartedAt, id)。原分配、机会、实际生效和结果要可核对。在本轮交付验收中一并检查各组与回退。\n'+
-    JSON.stringify(plans)
+    JSON.stringify(plans)+'\n若有结果指标，按登记事件和元素核对正向回执。整房与核心结果由底座绑定，验收分别核两臂实发字段及换房、撤销，不以存在事件或通过试玩代替。'
 }
 export function checkLaunch(dir:string,g:Game,work:string){
   const c=launchCard(dir,g)
