@@ -249,7 +249,7 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
         for(const file of ['experiment.ts','trial-state.ts','trial-client.ts'])rmSync(join(work,'src',file))
       }
       if(outcomeRegistration(plan.card))upgradeOutcomeEvents(work)
-      prepareCard(r,plan.card,work)
+      prepareCard(r,plan.card,work,undefined,true)
     }
     mkdirSync(join(dirname(work),'evidence'),{recursive:true})
     writeJSON(statePath(dir),r)
@@ -280,7 +280,7 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
   if(v.reschedule!==undefined){
     check(c && (r.phase==='editing'||r.phase==='checked'),'仅可改期尚未提交的标准实验副本')
     verifyClient(work,c,r)
-    reschedule(c,work,v.reschedule)
+    reschedule(c,work,v.reschedule,r)
     writeJSON(file,c)
     r.cardHash=sha(readFileSync(file))
     delete r.evidence;delete r.next;delete r.manualCore

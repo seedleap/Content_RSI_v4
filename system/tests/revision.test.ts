@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { copyFileSync, readFileSync, realpathSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { digestSource, repo, sha, writeJSON } from '../workshop/files.ts'
+import { copySource, digestSource, repo, sha, writeJSON } from '../workshop/files.ts'
 import { readGame, type Game, type Evidence } from '../workshop/ledger.ts'
 import { commands, project } from '../release/loopit.ts'
 import { latest, publishTarget } from '../release/index.ts'
@@ -197,6 +197,8 @@ test('已发布的标准实验可同包接续或明确停止，原属不清时�
   await run('--cancel')
   for(const name of ['experiment.ts','trial-state.ts','trial-client.ts'])
     copyFileSync(join(a.work,'src',name),join(cur,'src',name))
+  // This fixture starts with a bare src directory. A release includes its generated runtime.
+  copySource(join(a.work,'src/trial-runtime'),join(cur,'src/trial-runtime'))
   const digest=digestSource(cur), g=readGame(dir)
   writeJSON(join(dir,'game.json'),{...g,current:{...g.current,digest,runId:proof.id}})
   for(const target of ['staging','prod'] as const)
