@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { dirname, join } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
-import { copyFileSync, readFileSync, realpathSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, readFileSync, realpathSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { digestSource, repo, sha, writeJSON } from '../workshop/files.ts'
 import { readGame, type Game, type Evidence } from '../workshop/ledger.ts'
 import { commands, project } from '../release/loopit.ts'
@@ -13,6 +13,9 @@ import { latest, publishTarget } from '../release/index.ts'
 import { noRevision, revise } from '../revision.ts'
 import { launchCard, confirmLaunch, launchPaths, checkLaunch, refreshCatalog, kit, kitDir } from '../trial.ts'
 import { create, bind, instructions, savePrototype, integrate } from '../workshop/game.ts'
+import { audit } from '../workshop/check.ts'
+import { installBase, pinnedFiles } from '../workshop/foundation.ts'
+import { writeProbe } from './probe.ts'
 import { openDraft } from '../workshop/workspace.ts'
 import { createGameEvents, validTrack } from '../../method/foundation/1214/src/events.ts'
 
@@ -100,7 +103,7 @@ test('首发实验只在接入轮提供，签收后凭双端流程的正式回�
   }
 })
 
-function setup(){
+function setup(auditRevision?: typeof audit){
   const root=realpathSync(mkdtempSync(join(tmpdir(),'rev-test-'))), gameId='game_1217_0001', dir=join(root,gameId)
   const cur=join(dir,'current')
   mkdirSync(join(cur,'src'),{recursive:true})
@@ -118,7 +121,10 @@ function setup(){
   const calls:string[]=[]
   let stop=true
   const deps={
-    async verify():Promise<Evidence>{return {core:'verified',action:'use',steps:1}},
+    async verify(path:string,_signal:AbortSignal,_log:unknown,current:string):Promise<Evidence>{
+      auditRevision?.(path,current)
+      return {core:'verified',action:'use',steps:1}
+    },
     async release(d:string,g:Game){
       assert.equal(d,dir)
       for(const t of ['staging','prod'] as const){
@@ -135,6 +141,48 @@ function setup(){
   return {dir,cur,base,calls,remove:()=>rmSync(root,{force:true,recursive:true}),
     run:(...args:string[])=>revise(dir,args,new AbortController().signal,()=>{},deps)}
 }
+
+test('改版只接受与原签收一致的整套旧版 1214，保留原作，发布续办不覆盖底座',async t=>{
+  const before='10f83fa91f5d11e4c7b9cc9994fe864990d4e741'
+  if(spawnSync('git',['cat-file','-e',before+'^{commit}'],{cwd:repo}).status!==0)
+    return t.skip('浅克隆未包含 SDK retry 前的历史底座')
+  const {dir,cur,run,remove}=setup(audit)
+  t.after(remove)
+  installBase(dir)
+  const template=join(dir,'loopit')
+  rmSync(cur,{recursive:true})
+  // 从历史提交还原受保护文件，测试运行时不联网，正式验收不依赖 Git。
+  for(const file of pinnedFiles)
+    writeFileSync(join(template,file),execFileSync('git',['show',before+':method/foundation/1214/'+file],{cwd:repo}))
+  writeProbe(template)
+  renameSync(template,cur)
+  const digest=digestSource(cur), game=readGame(dir)
+  game.current!.digest=digest
+  writeJSON(join(dir,'game.json'),game)
+  for(const target of ['staging','prod'] as const)
+    writeJSON(join(dir,'releases',target+'.json'),{...latest(dir,target),digest})
+  const {work}=await run('--plain')
+  writeFileSync(join(work,'README.md'),'Play the new test round.')
+  assert.throws(()=>audit(work),/1214 底座缺少或改动了/)
+  assert.throws(()=>audit(work,join(repo,'method/foundation/1214')),/1214 底座缺少或改动了/)
+  const session='src/useSession.ts'
+  copyFileSync(join(repo,'method/foundation/1214',session),join(work,session))
+  await assert.rejects(run('--check'),/useSession\.ts/)
+  // 相同的非法混合版即便被同时传入，也不能自行建立信任。
+  assert.throws(()=>audit(work,work),/1214 底座缺少或改动了/)
+  copyFileSync(join(cur,session),join(work,session))
+  const server='server/game.ts'
+  writeFileSync(join(work,server),'invalid')
+  await assert.rejects(run('--check'),/server\/game\.ts/)
+  copyFileSync(join(cur,server),join(work,server))
+  assert.equal((await run('--check')).phase,'checked')
+  assert.equal(digestSource(cur),digest)
+  await assert.rejects(run('--publish'),/paused/)
+  assert.equal((await run('--publish')).phase,'done')
+  const restored=await run('--restore')
+  assert.equal(digestSource(restored.work),digest)
+  assert.equal((await run('--check')).phase,'checked')
+})
 
 test('已发布的标准实验可同包接续或明确停止，原属不清时不覆盖',needsKit,async t=>{
   const {dir,run,remove,cur}=setup()

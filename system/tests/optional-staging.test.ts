@@ -85,6 +85,21 @@ test('无 staging 的单正式号作品走同一套 revise() 完成改版、发�
   assert.equal(digestSource(restore.work), base.digest)
 })
 
+test('单正式号作品不能通过删除原有检查入口切换为普通构建', async t => {
+  const { dir, cur, root } = setupSingleProd()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(cur,'scripts'))
+  writeFileSync(join(cur,'scripts/check-workshop.mjs'),'// original')
+  const digest = digestSource(cur), game = readJSON<Game>(join(dir,'game.json'))
+  game.current!.digest = digest
+  writeJSON(join(dir,'game.json'),game)
+  writeJSON(join(dir,'releases/prod.json'),{...latest(dir,'prod'),digest})
+  const run = (...args: string[]) => revise(dir, args, new AbortController().signal, () => {})
+  const prep = await run('--plain')
+  rmSync(join(prep.work,'scripts/check-workshop.mjs'))
+  await assert.rejects(run('--check'), /1214 底座缺少或改动了.*check-workshop.mjs/)
+})
+
 test('localOnly 暂停发布的老作品在 revise --publish 时被直接拦截', async t => {
   const { dir, root } = setupSingleProd({ localOnly: true, problem: 'colleague_readonly_exclusive_hosting' })
   t.after(() => rmSync(root, { recursive: true, force: true }))

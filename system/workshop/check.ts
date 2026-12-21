@@ -12,8 +12,8 @@ function ensure(ok:unknown,msg:string):asserts ok {
 }
 // 只拦会让构建、部署或发布失效的问题。玩法、文案、操作方式和测试写法都不在这里检查。
 // 发布素材在封存前检查，缺失时还能返修。
-export function audit(cwd:string){
-  assertPinned(cwd)
+export function audit(cwd:string,current?:string){
+  assertPinned(cwd,current)
   inspectSource(cwd)
   readListing(cwd)
   const build=JSON.parse(readFileSync(join(cwd,'package.json'),'utf8')).scripts
@@ -58,8 +58,8 @@ export function openGame(cwd:string,signal:AbortSignal,log:Report,probe=false) {
 }
 // 包管理器拉取失败属于本机网络，锁文件或代码问题仍交给作品返修。
 const offline=/\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|ERR_SOCKET_TIMEOUT|ERR_PNPM_META_FETCH_FAIL|ERR_PNPM_FETCH_\d+|ERR_PNPM_NO_OFFLINE_TARBALL)\b/
-export async function verify(cwd:string,signal:AbortSignal,log:Report){
-  audit(cwd)
+export async function verify(cwd:string,signal:AbortSignal,log:Report,current?:string){
+  audit(cwd,current)
   installedRoomCheck()
   const build=async(args:string[])=>{
     const last:string[]=[]

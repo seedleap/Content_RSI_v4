@@ -28,9 +28,17 @@ const fingerprint = (dir:string, name:string) => {
   const file = join(dir,name)
   return lstatSync(file,{throwIfNoEntry:false})?.isFile() ? sha(readFileSync(file)) : undefined
 }
-const changedPinned = (dir:string) => pinnedFiles.filter(name => fingerprint(dir,name) !== fingerprint(base,name))
-export function assertPinned(dir:string) {
-  const changed = changedPinned(dir)
+const changedPinned = (dir:string, reference=base) => pinnedFiles.filter(name => fingerprint(dir,name) !== fingerprint(reference,name))
+// 10f83fa（SDK retry 更新前）的完整 1214 固定文件集合。只在改版时接受已经核过
+// 正式回执和源码摘要的 current；按整套匹配，不能逐文件混用两个底座。
+const beforeSdkRetry='f8f89caa0ec7322f09c22096df3c21783adeaa0fb6e8e488dd6808e98858081e'
+function revisionReference(current?:string) {
+  if (!current) return base
+  const digest=sha(JSON.stringify(pinnedFiles.map(name=>[name,fingerprint(current,name)])))
+  return digest===beforeSdkRetry ? current : base
+}
+export function assertPinned(dir:string, current?:string) {
+  const changed = changedPinned(dir,revisionReference(current))
   if (changed.length) throw new Error('1214 底座缺少或改动了 '+changed.join('、')+'。这些文件须与底座原版一致，本作改动请写在 Game.tsx、view.ts、rules.ts 等玩法文件中')
 }
 // 验收前由工坊把改动过的固定文件放回原版，再照常验收，不单独占用返修。

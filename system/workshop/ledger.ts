@@ -36,6 +36,7 @@ export function checkHash(){
 // e4e932f1 是 main 在 e1c63e5 至 f9ec566 之间的验收方法，底座与当前相同。当前验收只保留
 // 其中影响上线的几项。更早的方法搭配旧底座，仍由底座摘要拒绝。
 const superseded=new Set([
+  '5b8c91dbb40eac9226aa580a727a2d909b6f7618813d4ee20da6bfb7ee637c44', // 651379e，改版按签收底座验收前
   '70e30005df4b50f9e2781d8d97a60f5e5dff2a62b2298d3773ddbeabca707e9e', // ca19702，房间检查尚未附报错摘录
   '4ac94cca760730d9f1727043fe42db5f1b3f65b38dc8f0ec9c75c805658b4244', // 1530c88，验收视口调整前
   '31ff6e5392f515daf570e766792d48897658a1c96f11b73a934be69f650ea6e1',
