@@ -74,8 +74,8 @@ async function validateLegacyBuild(path:string,signal:AbortSignal,log:Report):Pr
   }
   return {core:'verified',action:'legacy-build',steps:steps.length}
 }
-async function validate(path:string,signal:AbortSignal,log:Report){
-  await verify(path,signal,log)
+async function validate(path:string,signal:AbortSignal,log:Report,current:string){
+  await verify(path,signal,log,current)
   return verifyPlay(path,signal,log)
 }
 
@@ -296,8 +296,9 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
     const temp=realpathSync(mkdtempSync(join(tmpdir(),'revise-')))
     try{
       copySource(work,temp)
-      const useLegacy=!r.staging && deps.verify===validate && !existsSync(join(temp,'scripts/check-workshop.mjs'))
-      r.evidence=useLegacy ? await validateLegacyBuild(temp,signal,log) : await deps.verify(temp,signal,log)
+      const useLegacy=!r.staging && deps.verify===validate &&
+        !existsSync(join(cur,'scripts/check-workshop.mjs')) && !existsSync(join(temp,'scripts/check-workshop.mjs'))
+      r.evidence=useLegacy ? await validateLegacyBuild(temp,signal,log) : await deps.verify(temp,signal,log,cur)
       if(c)checkBundle(temp,experiments(c).flatMap(x=>[x.epoch,x.revision]))
       check(r.evidence.core==='verified' || manual,'首个操作未自动证实，人工实测后可随 --check 给出 --core-evidence')
       r.manualCore=r.evidence.core==='verified'?undefined:manual

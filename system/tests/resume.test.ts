@@ -173,7 +173,8 @@ function superseded(dir:string,g:Game,checksHash=stricterChecks){
   logState(dir,g,'started')
   return old
 }
-for(const hash of [stricterChecks,beforeRoomDiagnostics])
+const beforeRevisionPins='5b8c91dbb40eac9226aa580a727a2d909b6f7618813d4ee20da6bfb7ee637c44'
+for(const hash of [stricterChecks,beforeRoomDiagnostics,beforeRevisionPins])
 test(`a production recorded under ${hash.slice(0,8)} continues under the current acceptance`,async t=>{
   const {dir,g,author}=setup(t)
   const old=superseded(dir,g,hash)
