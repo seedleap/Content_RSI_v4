@@ -39,7 +39,7 @@
 
 只对正式玩法调用 milestone。优化玩家在核心循环和获得奖励过程中的爽感。
 
-若游戏中还没有玩家积分排行榜，就补上。
+确保游戏中同时具有全局排行榜（`/api/base/board`）和房间积分排行榜（`game.latest()?.room.players`），缺少哪个就补上哪个。玩家昵称和头像可通过 `useSocialUserProfilesQuery` 获取。
 
 # 主线旁的情况
 
