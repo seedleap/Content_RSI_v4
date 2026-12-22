@@ -322,6 +322,17 @@ test('旧清单给出事件线索，但不会授权采集筛选字段或忽略�
   assert.equal(legacy.eventCount,2)
   assert.equal(legacy.primaryEvent,'cycle_complete:delivered')
   assert.deepEqual(legacy.fields,[])
+  const rootRegistry={schema:1,game:readGame(dir).gameId,load:outcome,firstInput:outcome,coreLoop:outcome,
+    extra:[{event:'new',element:'hint',fields:['coins']}]}
+  writeJSON(join(cur,'telemetry.json'),rootRegistry)
+  assert.equal(info().registrySource,'telemetry.json')
+  assert.equal(info().eventCount,2)
+  assert.deepEqual(info().fields,[])
+  for(const changed of [{game:'other'}, {schema:true}, {schemaVersion:2}, {extra:[{event:'bad'}]}, {events:'wrong'}]){
+    writeJSON(join(cur,'telemetry.json'),{...rootRegistry,...changed})
+    assert.equal(info().registry,'invalid')
+  }
+  rmSync(join(cur,'telemetry.json'))
   for(const invalid of [{schema:2},[]]){
     writeJSON(join(cur,'record/telemetry.json'),invalid)
     const bad=info()

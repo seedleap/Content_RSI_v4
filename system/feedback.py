@@ -116,6 +116,24 @@ def approved(project):
     return fields
 
 
+def legacy_candidate_events(data,game):
+    """A legacy file copied to the root can describe events, never authorize new fields."""
+    require(isinstance(data,dict) and type(data.get('schema')) is int and data['schema']==1
+            and 'events' not in data and 'schemaVersion' not in data and data.get('game')==game,
+            '旧根清单的作品或版本不符')
+    rows=[data.get(k) for k in ('load','firstInput','coreLoop')]
+    for k in ('milestones','extra'):
+        require(isinstance(data.get(k,[]),list),'旧根清单分区无效')
+        rows.extend(data.get(k,[]))
+    names=[]
+    for row in rows:
+        require(isinstance(row,dict) and all(isinstance(row.get(k),str) and
+                re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]{0,127}',row[k]) for k in ('event','element')),
+                '旧根清单事件或元素无效')
+        names.append(row['event']+':'+row['element'])
+    return list(dict.fromkeys(names))
+
+
 def registration_info(d,project):
     f=d/'current/telemetry.json'
     if not f.exists():
@@ -139,6 +157,11 @@ def registration_info(d,project):
         return dict(registry='legacy',registrySource='record/telemetry.json',fields=[],
                     primaryEvent=primary,eventCount=len(events),eventExamples=events[:8])
     data=read(f,'埋点清单')
+    if 'events' not in data and data.get('schema')==1:
+        events=legacy_candidate_events(data,d.name)
+        c=data['coreLoop']
+        return dict(registry='legacy',registrySource='telemetry.json',fields=[],
+                    primaryEvent=c['event']+':'+c['element'],eventCount=len(events),eventExamples=events[:8])
     require(isinstance(data.get('events'),list),'清单格式有误')
     extra=approved(project)
     out=[]

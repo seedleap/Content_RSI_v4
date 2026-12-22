@@ -129,12 +129,13 @@ test('publishTarget 单正式号省略封面简介并兼容无 server/ 构建；
   const v2Digest = digestSource(cand)
   const buildModes: string[] = []
   let published = false
+  let sent = 0
   const stubTools: typeof commands = () => ({
     async build(cwd: string) { buildModes.push(existsSync(join(cwd, 'server/package.json')) ? 'multi' : 'solo') },
     async call(cwd: string, name: string, ...args: string[]) {
       if (name === 'release-status') {
-        const task = published ? '200' : '100'
-        return JSON.stringify({ results: [{ projectId, status: 'live', publication: { project_id: projectId, state: 'live', visibility: 'public', task_id: task, build_id: task } }] })
+        const task = sent ? '200' : '100'
+        return JSON.stringify({ results: [{ projectId, status: 'live', publication: { project_id: projectId, state: 'live', visibility: 'public', allow_remix:false, task_id: task, build_id: task } }] })
       }
       if (name === 'deploy-colyseus') {
         mkdirSync(join(cwd, '.loopit/local'), { recursive: true })
@@ -149,6 +150,8 @@ test('publishTarget 单正式号省略封面简介并兼容无 server/ 构建；
         return JSON.stringify({ kind: 'game.publication', status: 'published', projectId, task_id: '200', build_id: '200' })
       }
       if (name === 'release') {
+        assert.ok(published)
+        sent++
         assert.ok(!args.includes('--cover'))
         assert.ok(!args.includes('--description'))
         return JSON.stringify({ results: [{ projectId, status: 'live', publication: { project_id: projectId, state: 'live', visibility: 'public', task_id: '200', build_id: '200' } }] })
@@ -164,6 +167,8 @@ test('publishTarget 单正式号省略封面简介并兼容无 server/ 构建；
   const res = await publishTarget(product, 'prod', { home: root + '/prod-home', profile }, undefined, new AbortController().signal, () => {}, 0, true, stubTools, { singleProd: true })
   assert.equal(res.status, 'live')
   assert.equal(res.taskId, '200')
+  assert.equal(sent,1)
+  assert.equal(res.priorPublic,'baseline')
   assert.deepEqual(buildModes, ['solo'])
 })
 

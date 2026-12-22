@@ -56,6 +56,8 @@ test('core replay follows the marked path with real touches until the first core
   assert.deepEqual(hold.result, {core:'verified', action:'charge', steps:1})
 
   const gaps: [string, RegExp, number?][] = [
+    ['<button data-first-play>A</button><button data-first-play>B</button>',/目标不唯一/],
+    ['<button data-first-play>no receipt</button>',/仍未记录/,1],
     ['<button data-lp-core onclick="">Jump</button>', /按标记真实触控 2 步后/, 2],
     [`<button data-lp-core>Jump</button><script>${report('auto')}</script>`, /没有任何触控/],
     [`<button data-lp-core onclick="${report('a')};${report('a')}">Jump</button>`, /记录了 2 次/],
@@ -63,6 +65,10 @@ test('core replay follows the marked path with real touches until the first core
     ['<button data-lp-core style="top:900px">Jump</button>', /不在屏幕内/],
     ['<button onclick="">Jump</button>', /找不到可见的 data-lp-core/],
   ]
+  const legacy=await replay(`<button data-first-play="run" onclick="${report('stride')}">Run</button>`)
+  assert.deepEqual(legacy.result,{core:'verified',action:'stride',steps:1})
+  const prefer=await replay(`<button data-first-play>Old</button><button data-lp-core onclick="${report('jump')}">Jump</button>`)
+  assert.deepEqual(prefer.result,{core:'verified',action:'jump',steps:1})
   for (const [body, problem, limit] of gaps) {
     const {result} = await replay(body, limit)
     assert.equal(result.core, 'unverified', body)
