@@ -8,6 +8,7 @@ import { previousEventSet, upgradeOutcomeEvents } from './workshop/foundation.ts
 import { latest, type Receipt } from './release/index.ts'
 import { check, checkBundle } from './release/loopit.ts'
 import { readPin } from './release/pin.ts'
+import { readListing } from './release/listing.ts'
 import { publicationRev } from './release/revs.ts'
 import { verify } from './workshop/check.ts'
 import { assertDigest, copySource, digestSource, readJSON, repo, sha, writeJSON } from './workshop/files.ts'
@@ -25,6 +26,26 @@ const targets=['staging','prod'] as const
 const activeTargets=(r:State):readonly ('staging'|'prod')[]=>r.staging?targets:['prod']
 const statePath=(dir:string)=>join(dir,'revision.json')
 const folder=(dir:string,id:string)=>join(dir,'revisions',id)
+
+// Read-only local plan, not a sign-off. Do not allocate an account, create a cover, or contact Creator.
+function releasePlan(dir:string,work:string,gameId:string,r:State){
+  const single=!r.staging
+  const source=r.phase==='done'?join(dir,'current'):work
+  const prior=latest(dir,'prod')
+  const identity=join(dir,'releases/official.json')
+  try{
+    const saved=existsSync(identity)?readJSON<{gameId:string,profile:string}>(identity):undefined
+    const desc=!single || existsSync(join(source,'release.en.json'))
+    if(desc)readListing(source)
+    const cover=!single || !!(readPin(dir,gameId)?.digest??prior?.coverDigest)
+    return {readOnly:true,mode:single?'singleProd':'dual',visibility:'public',allowRemix:false,
+      description:desc?'send':'keep',cover:cover?'send':'keep',
+      shape:single&&!cover&&!desc?'single_keep_both':'standard',
+      localProfileMatches:saved?!!prior?.profile && saved.gameId===gameId && saved.profile===prior.profile && saved.profile===r.prod.profile:null,
+      unresolved:activeTargets(r).some(t=>latest(dir,t)?.status!=='live'),
+      remotePermission:'not_checked'}
+  }catch{return {readOnly:true,mode:single?'singleProd':'dual',issue:'verify_local_listing_cover_or_binding'}}
+}
 export function revisionState(dir:string) {
   if(!existsSync(statePath(dir)))return
   const r=readJSON<State>(statePath(dir))
@@ -281,6 +302,7 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
   const path=folder(dir,r.id), work=join(path,'work'), old=join(path,'previous'), file=join(path,'card.json')
   const save=(phase:State['phase'])=>{r.phase=phase;writeJSON(statePath(dir),r)}
   const info=()=>({gameId:g.gameId,phase:r.phase,work,card:r.cardHash?file:undefined,project:r.prod.projectId,
+    ...(v.status?{releasePlan:releasePlan(dir,work,g.gameId,r)}:{}),
     base:r.base.digest,feedback:join(path,'feedback.md'),candidate:r.next?.digest,previous:r.phase==='done'?old:undefined,
     releases:activeTargets(r).map(target=>{
       const x=latest(dir,target)

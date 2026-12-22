@@ -51,5 +51,22 @@ test('no detail from wrong binding or conflicting counts',()=>{
 })
 test('unknown code and unknown state remain diagnostic only',()=>{
  const msg=JSON.stringify({...doc,summary:{...doc.summary,failed:0,unknown:1},results:[{projectId:'one',status:'unknown',error:{code:'private_user_payload'}}]})
- assert.deepEqual(releaseResult(msg,'one'),{code:'UNCLASSIFIED',status:'unknown'})
+ const projected=releaseResult(msg,'one')
+ assert.equal(projected?.code,'UNCLASSIFIED')
+ assert.equal(projected?.status,'unknown')
+ assert.ok(projected && 'codeTag' in projected && /^[0-9a-f]{16}$/.test(projected.codeTag!))
+ assert.doesNotMatch(JSON.stringify(projected),/private_user_payload/i)
+})
+test('normalize public service labels, classify response without echoing its contents',()=>{
+ const fixture=(code:string,message='')=>new CommandFailure('loopit','release',425,{code:1,stdout:JSON.stringify({
+   ...doc,results:[{projectId:'one',status:'failed',error:{code,message,fix:'do not expose me'}}]
+ })},'command','one')
+ const a=fixture('HTTP_422','Cover missing: /private/secret')
+ assert.match(String(a),/HTTP_422.*cover/)
+ assert.equal(fixture('project-busy').diagnostic.releaseResult?.code,'PROJECT_BUSY')
+ assert.equal(fixture('description_required').diagnostic.releaseResult?.code,'DESCRIPTION_REQUIRED')
+ const opaque=fixture('PRIVATE_MOCK_009','no permission to release project for /private/user')
+ assert.match(String(opaque),/UNCLASSIFIED.*permission/)
+ assert.doesNotMatch(JSON.stringify(opaque)+String(a),/PRIVATE_MOCK|do not expose|private|secret/i)
+ assert.equal(uncertainUpload(opaque.diagnostic),false)
 })
