@@ -6,4 +6,4 @@
 
 音效与美术同等重视，不限制制作技术，打造符合游戏风格的高品质专属配乐与动态音效，覆盖完整玩法过程，强化操作手感、品质差异、成长反馈与奖励爽感，避免廉价电子音、持续风噪和过度混响，交付前实机试听优化。
 
-可按需读 content_rsi_review 资源：手感与玩法 design://play、成长经济 design://growth、回访 design://return。
+可自由构思，按需从 content_rsi_review 借鉴灵感（玩法 design://play、成长 design://growth、回访 design://return）。
