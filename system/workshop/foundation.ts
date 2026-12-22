@@ -45,6 +45,11 @@ function revisionReference(current?:string) {
 export function upgradeOutcomeEvents(work:string) {
   if(fingerprint(work,events)===previousEvents)copyFileSync(join(base,events),join(work,events))
 }
+// Only selects which signed archive to compare against. Never accepts a loose events.ts replacement.
+export function previousEventSet(work:string,current:string){
+  return fingerprint(work,events)===previousEvents && fingerprint(current,events)===fingerprint(base,events) &&
+    revisionReference(current)===current && changedPinned(work,current).every(name=>name===events)
+}
 export function assertPinned(dir:string, current?:string) {
   const ref=revisionReference(current)
   const changed = changedPinned(dir,ref).filter(n=>!(n===events && ref===current &&
