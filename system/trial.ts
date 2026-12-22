@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { check, checkBundle } from './release/loopit.ts'
 import { copySource, readJSON, repo, sha, writeJSON } from './workshop/files.ts'
+import { upgradeOutcomeEvents } from './workshop/foundation.ts'
 import type { Game } from './workshop/ledger.ts'
 import type { Receipt } from './release/index.ts'
 
@@ -20,12 +21,16 @@ export const experiments=(c:Card)=>[c,...(c.parallel??[])]
 // A schedule change preserves the signed client. Previous clients without routes remain valid.
 export function outcomeRegistration(card:Card) {
   const routes=experiments(card).flatMap(c=>{
-    const metric=c.metric as {event?:string,element?:string}|undefined
+    const metric=c.metric as {event?:string,element?:string,missElement?:string,outcomeVersion?:number}|undefined
     if(!metric?.event || !metric.element)return []
     check(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(metric.event) &&
       /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(metric.element),'实验主事件格式不正确')
     if(c.unit!=='room' && !['first_core_action','round_or_milestone','enter_game','room_joined'].includes(metric.event))return []
-    return [{id:c.id,epoch:c.epoch,revision:c.revision,unit:c.unit,event:metric.event,element:metric.element}]
+    const pair=c.unit==='room' && metric.outcomeVersion===2
+    if(pair)check(typeof metric.missElement==='string' && /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(metric.missElement)
+      && metric.missElement!==metric.element,'整房终局需两个不同的真实结果元素')
+    return [{id:c.id,epoch:c.epoch,revision:c.revision,unit:c.unit,event:metric.event,element:metric.element,
+      ...(pair?{missElement:metric.missElement}:{})}]
   })
   if(!routes.length)return ''
   return "import { registerTrialOutcome } from './events.ts'\n"+
@@ -181,6 +186,7 @@ export function prepareCard(r:ClientPins,card:Card,work:string,src=kitDir,revisi
     const local=join(root,supportDir)
     if(!existsSync(local))mkdirSync(local)
     check(lstatSync(local).isDirectory(),'实验依赖目录冲突')
+    upgradeOutcomeEvents(work,'src/trial-runtime/events.ts')
     for(const name of support){
       const path=join(local,name),body=lf(join(repo,'method/foundation/1214/src',name))
       if(!existsSync(path))writeFileSync(path,body,{flag:'wx'})

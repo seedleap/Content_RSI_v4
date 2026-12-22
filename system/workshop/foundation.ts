@@ -33,27 +33,32 @@ const changedPinned = (dir:string, reference=base) => pinnedFiles.filter(name =>
 // 正式回执和源码摘要的 current；按整套匹配，不能逐文件混用两个底座。
 const beforeSdkRetry='f8f89caa0ec7322f09c22096df3c21783adeaa0fb6e8e488dd6808e98858081e'
 const previousEvents='9325b62e71ff8e28e15b9bf13900ec5a7563903dd076ef320535cebac01db88f'
+const positiveOnly='77c075507ad9a0892ba2aaca535f3a012cf940cf47e8e911e5be025fa5116627'
+const older=(hash?:string)=>hash===previousEvents || hash===positiveOnly
 const events='src/events.ts'
 // Only the known events file can be upgraded on a previously signed full foundation.
 function revisionReference(current?:string) {
   if(!current)return base
   const hash=fingerprint(current,events)
-  if(hash!==previousEvents && hash!==fingerprint(base,events))return base
+  if(!older(hash) && hash!==fingerprint(base,events))return base
   const digest=sha(JSON.stringify(pinnedFiles.map(name=>[name,name===events?previousEvents:fingerprint(current,name)])))
   return digest===beforeSdkRetry || changedPinned(current).every(n=>n===events) ? current : base
 }
-export function upgradeOutcomeEvents(work:string) {
-  if(fingerprint(work,events)===previousEvents)copyFileSync(join(base,events),join(work,events))
+export function upgradeOutcomeEvents(work:string, file=events) {
+  if(older(fingerprint(work,file)))copyFileSync(join(base,events),join(work,file))
 }
 // Only selects which signed archive to compare against. Never accepts a loose events.ts replacement.
 export function previousEventSet(work:string,current:string){
-  return fingerprint(work,events)===previousEvents && fingerprint(current,events)===fingerprint(base,events) &&
+  const target=fingerprint(current,events)
+  return older(fingerprint(work,events)) && (target===fingerprint(base,events) ||
+    (target===positiveOnly && fingerprint(work,events)===previousEvents)) &&
     revisionReference(current)===current && changedPinned(work,current).every(name=>name===events)
 }
 export function assertPinned(dir:string, current?:string) {
   const ref=revisionReference(current)
   const changed = changedPinned(dir,ref).filter(n=>!(n===events && ref===current &&
-    fingerprint(ref,n)===previousEvents && fingerprint(dir,n)===fingerprint(base,n)))
+    older(fingerprint(ref,n)) && (fingerprint(dir,n)===fingerprint(base,n) ||
+      (fingerprint(ref,n)===previousEvents && fingerprint(dir,n)===positiveOnly))))
   if (changed.length) throw new Error('1214 底座缺少或改动了 '+changed.join('、')+'。这些文件须与底座原版一致，本作改动请写在 Game.tsx、view.ts、rules.ts 等玩法文件中')
 }
 // 验收前由工坊把改动过的固定文件放回原版，再照常验收，不单独占用返修。
