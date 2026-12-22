@@ -1,7 +1,8 @@
 // MCP server for one writing turn. It only shows the review link that make passed
 // in, in this session's own window of the workshop browser, which opens on first use
-// and closes when idle or when the turn ends. Every call is written to the viewing
+// and closes when idle or when the turn ends. Every viewing call is written to the viewing
 // record, so the workshop can tell whether the session actually received frames of the video.
+import { readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { BrokerClient, ensureBroker, frameCount, frameInterval, watchFrames, watchRate } from './client.ts'
 import { noteViewing, type Viewing } from './record.ts'
@@ -92,6 +93,11 @@ async function call(name:string, args:any) {
   throw new Error('未知工具 ' + name)
 }
 
+// Optional reading is independent of browser playback and never counts as viewing.
+const design = ['核心玩法与体验', '成长经济与长期目标', '留存与回访'].map((name,i) => ({
+  name, uri: 'design://' + ['play','growth','return'][i], mimeType: 'text/markdown',
+}))
+
 const send = (msg:object) => process.stdout.write(JSON.stringify({jsonrpc: '2.0', ...msg}) + '\n')
 async function handle(msg:any) {
   const {id, method, params} = msg
@@ -99,9 +105,22 @@ async function handle(msg:any) {
   if (method === 'initialize') {
     const asked = params?.protocolVersion
     return send({id, result: {protocolVersion: versions.includes(asked) ? asked : versions[0],
-      capabilities: {tools: {}}, serverInfo: {name: 'content-rsi-v4-review', version: '2.0.0'}}})
+      capabilities: {tools: {}, resources: {}}, serverInfo: {name: 'content-rsi-v4-review', version: '2.0.0'}}})
   }
   if (method === 'ping') return send({id, result: {}})
+  if (method === 'resources/list') return send({id, result: {resources: design}})
+  if (method === 'resources/templates/list') return send({id, result: {resourceTemplates: []}})
+  if (method === 'resources/read') {
+    const item = design.find(entry => entry.uri === params?.uri)
+    if (item) {
+      const {uri, name, mimeType} = item
+      try {
+        const text = readFileSync(new URL('../../.agents/skills/loopit-content-iteration/references/design/'+name+'.md', import.meta.url), 'utf8')
+        return send({id, result: {contents: [{uri, mimeType, text}]}})
+      } catch { /* optional reference unavailable */ }
+    }
+    return send({id, error: {code: -32002, message: '设计参考不可用'}})
+  }
   if (method === 'tools/list') return send({id, result: {tools}})
   if (method === 'tools/call') {
     const name = String(params?.name)
