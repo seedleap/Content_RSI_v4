@@ -11,6 +11,7 @@ import type { Report } from '../workshop/runtime.ts'
 import { assertDigest, copySource, readJSON, writeJSON } from '../workshop/files.ts'
 import { check, checkBundle, commands, dockBound, id, parse, project, verifyReceipt, verifyReleaseLink, publicBeforeRelease, type BuildSource, type Target } from './loopit.ts'
 import { releaseTags } from './revs.ts'
+import { productionReader, type Readiness } from './readiness.ts'
 
 export type Product = Snapshot & {
   gameId:string; dir:string; candidate?:string; listing?:Listing; listingDigest?:string; cover?:Buffer; coverDigest?:string
@@ -22,6 +23,7 @@ export type Receipt = Snapshot & {
   baseTaskId?:string|null; deliveryTaskId?:string; listingDigest?:string; diagnostic?:Diagnostic; resumeBlocked?:boolean
   dock?:'ready'|'bound'
   priorPublic?:'baseline'|'live'|'in_review'
+  readiness?:Readiness
 }
 export function latest(gameDir:string, target:Target) {
   const file=join(gameDir,'releases',target+'.json')
@@ -43,7 +45,7 @@ export function latest(gameDir:string, target:Target) {
 }
 
 // 仅在作品写锁下调用。所有外部写入前先落盘，重启只检查已有任务。
-export async function publishTarget(product:Product, target:Target, account:{home:string;profile:string},
+export async function publishTarget(product:Product, target:Target, account:{home:string;profile:string;accountId?:string},
   binary:string|undefined, signal:AbortSignal, report:Report, waitMs:number, refresh:boolean, tools=commands,
   opts?:{singleProd?:boolean}) {
   const {dir:gameDir,gameId,digest,runId,methodId,listing,listingDigest,cover,coverDigest}=product
@@ -71,6 +73,9 @@ export async function publishTarget(product:Product, target:Target, account:{hom
       check(prev.dock==='bound','原任务未确认 Dock 绑定，请核对原始回执')
     if(prev.status==='live' && same && !refresh)return prev
   }
+  const probe=singleProd && prev?.status==='live' && product.candidate && !cover && !listing &&
+    account.accountId && account.accountId!=='explicit' && tools===commands
+      ?await productionReader(account.accountId,profile,binary):undefined
   const temp=realpathSync(mkdtempSync(join(tmpdir(),'Content_RSI_v4-release-')))
   const source=join(temp,'game')
   function append(state:Receipt) {
@@ -102,12 +107,19 @@ export async function publishTarget(product:Product, target:Target, account:{hom
       // Single-account updates with no listing changes only. A status read is not an upload.
       state.step='release-preflight'
       save(state)
+      if(probe){
+        const readiness=state.readiness=await probe(state,signal)
+        save(state)
+        report('原交付只读核实 '+readiness.stage+'，'+readiness.observations.length+' 次，'+readiness.waitedMs+' ms')
+        check(readiness.stage==='ready'||readiness.stage==='already_visible','原交付尚未证实就绪，未调用 release')
+      }
       const read=()=>call(temp,'release-status','--project',state.projectId!)
       const raw=await read().catch(async err=>{
         if(signal.aborted || !['network','timeout'].includes(diagnosticOf(err)?.reason??''))throw err
         return read() // bounded read-only check, never retry release
       })
       state.priorPublic=publicBeforeRelease(raw,prev,state)
+      check(state.readiness?.stage!=='already_visible'||state.priorPublic!=='baseline','发布状态前后不符，未调用 release')
       if(state.priorPublic!=='baseline'){
         report('平台已记录本次任务，只复核原任务，不再送审')
         state.step='release-status'

@@ -1,4 +1,5 @@
 import { constants } from 'node:os'
+import { createHash } from 'node:crypto'
 
 // 命令输出可能包含账号信息。只把预定义的分类和数字写到回执，不能附上原错误或 cause。
 const reasons = {
@@ -29,6 +30,8 @@ const failurePattern = new RegExp('\\b(' + codes.join('|') + ')\\b', 'i')
 const uncertainPattern = new RegExp('\\b(' + uncertainCodes.join('|') + ')\\b', 'i')
 const statusPattern = /\b(?:HTTP(?:\/\d(?:\.\d)?)?|status(?:Code)?|Loopit answered)["']?[\s:=]+([45]\d\d)\b/gi
 const validations = {
+  '原交付尚未证实就绪，未调用 release':'delivery_not_ready',
+  '发布状态前后不符，未调用 release':'release_state_drift',
   'JSON 无效或编号精度不足':'invalid_json',
   '存档与验收记录不符，停止操作':'source_digest_mismatch',
   '构建后存在意外的项目绑定':'unexpected_binding',
@@ -62,10 +65,41 @@ const validations = {
 } as const
 const validationCodes=new Map(Object.entries(validations))
 const knownReleaseCodes=new Set([
-  'REVIEW_REJECTED','NOT_PUBLISHED','NOT_STARTED','UNAUTHORIZED','NETWORK',
+  'REVIEW_REJECTED','NOT_PUBLISHED','NOT_PUBLISHABLE','NOT_STARTED','UNAUTHORIZED','NETWORK',
   'CLIENT_UPGRADE_REQUIRED','TOOL_CALL_DEADLINE','PROJECT_BUSY','PROJECT_LOCKED',
   'BASE_TASK_MISMATCH','DELIVERY_BUSY','OPERATION_UNKNOWN','ERROR'
 ])
+// Keep only public service vocabulary, never the message, fix, project, or arbitrary code.
+const serviceWords = new Set(('PROJECT WORKSPACE GAME TASK VERSION RELEASE PUBLISH PUBLISHED PUBLICATION BUILD SOURCE DELIVERY '+
+  'NOT READY COMMITTED CURRENT LATEST INVALID MISSING REQUIRED UNAVAILABLE BUSY CONFLICT FOUND FAILED '+
+  'PERMISSION DENIED FORBIDDEN OWNER ACCESS ACCOUNT SCOPE AUTH TOKEN EXPIRED LIMIT BLOCKED RATE TOO MANY REQUESTS '+
+  'METADATA CONTENT DESCRIPTION TITLE NAME COVER IMAGE FILE EMPTY SIZE FORMAT URL INVALIDATION LENGTH LONG '+
+  'VISIBILITY PUBLIC PRIVATE REMIX DISABLED ENABLED REVIEW AUDIT REJECTED PENDING ALREADY IN PROGRESS '+
+  'RESOURCE SERVICE BACKEND SERVER CLIENT TOOL REQUEST ARGUMENT ARGUMENTS PARAMETER PARAMS BAD ERROR UNSUPPORTED '+
+  'CANNOT BE HAS NO DOES EXIST MATCH MISMATCH INSUFFICIENT QUOTA OPERATION ALLOWED TIMEOUT').split(' '))
+const clues = [
+  ['cover',/\b(cover|thumbnail|image)\b|封面/i],
+  ['listing',/\b(description|title|listing|metadata)\b|简介|标题|文案/i],
+  ['permission',/\b(unauthorized|forbidden|owner|permission|access denied|account|scope)\b|权限|归属|账号/i],
+  ['version',/\b(task|version|commit|committed|build|branch)\b|版本|任务|构建/i],
+  ['review',/\b(audit|review|rejected|moderation)\b|审核|拒审/i],
+  ['busy',/\b(busy|locked|pending|not ready|conflict)\b|未就绪|占用|冲突/i],
+  ['quota',/\b(quota|rate limit|too many requests)\b|限流|额度/i],
+  ['settings',/\b(visibility|remix)\b|可见性|二创/i],
+] as const
+function serviceFailure(error:unknown) {
+  const e=error as {code?:unknown,message?:unknown,fix?:unknown}
+  const raw=typeof e?.code==='string'?e.code.trim():''
+  const token=/^[a-zA-Z][a-zA-Z0-9_.-]{0,79}$/.test(raw)?raw.toUpperCase().replace(/[.-]/g,'_'):''
+  if(knownReleaseCodes.has(token))return {code:token}
+  const http=/^HTTP_([45]\d\d)$/.exec(token)
+  const words=token.split('_')
+  const code=http||words.length<=7&&words.every(k=>serviceWords.has(k))?token:'UNCLASSIFIED'
+  const text=[token.replaceAll('_',' '),e?.message,e?.fix].filter((v):v is string=>typeof v==='string').map(x=>x.slice(0,2048)).join(' ')
+  const topics=clues.filter(([,p])=>p.test(text)).map(([label])=>label)
+  return {code,...(http?{httpStatus:Number(http[1])}:{}),...(topics.length?{topics}:{}),
+    ...(token&&code==='UNCLASSIFIED'?{codeTag:createHash('sha256').update(token).digest('hex').slice(0,16)}:{})}
+}
 // A single game's CLI response. No message, identity, fix, retry flag or workspace may escape.
 export function releaseResult(output:unknown,expected?:string){
   if(typeof output!=='string'||output.length>1024*1024||!expected)return
@@ -75,8 +109,7 @@ export function releaseResult(output:unknown,expected?:string){
     const row=doc.results[0]
     if(row?.projectId!==expected||!['unknown','failed'].includes(row?.status)||doc.summary[row.status]!==1)return
     if(['live','in_review','private','failed','unknown'].some(k=>k!==row.status&&doc.summary[k]!==0))return
-    const code=row.error?.code
-    return {status:row.status as 'unknown'|'failed',code:knownReleaseCodes.has(code)?String(code):'UNCLASSIFIED'}
+    return {status:row.status as 'unknown'|'failed',...serviceFailure(row.error)}
   }catch{return}
 }
 export type Diagnostic = {
@@ -152,7 +185,9 @@ export class CommandFailure extends Error {
       else if(d.signal)d.reason='signalled'
       else if(network.some(x=>x===code))d.reason='network'
     }
-    const detail=[d.releaseResult?.status,d.releaseResult?.code,d.dockFailure,d.code,d.httpStatus && 'HTTP '+d.httpStatus,d.exitCode===undefined?undefined:'退出码 '+d.exitCode,d.signal,d.elapsedMs+' ms']
+    const hints=d.releaseResult && 'topics' in d.releaseResult ? d.releaseResult.topics?.join('/') : undefined
+    const tag=d.releaseResult && 'codeTag' in d.releaseResult ? d.releaseResult.codeTag : undefined
+    const detail=[d.releaseResult?.status,d.releaseResult?.code,hints,tag,d.dockFailure,d.code,d.httpStatus && 'HTTP '+d.httpStatus,d.exitCode===undefined?undefined:'退出码 '+d.exitCode,d.signal,d.elapsedMs+' ms']
     super(d.tool+' '+d.command+' '+reasons[d.reason]+'（'+detail.filter(Boolean).join('，')+'）')
     this.name='CommandFailure'
     this.diagnostic=d

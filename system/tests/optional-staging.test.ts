@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { autoRelease } from '../release/automatic.ts'
@@ -68,6 +68,13 @@ test('无 staging 的单正式号作品走同一套 revise() 完成改版、发�
   const run = (...args: string[]) => revise(dir, args, new AbortController().signal, () => {}, deps)
   const prep = await run('--plain')
   assert.deepEqual(prep.releases.map(r => r.target), ['prod'])
+  const originalState=readFileSync(join(dir,'revision.json'),'utf8')
+  const view=await run('--status')
+  assert.ok('releasePlan' in view && view.releasePlan && 'shape' in view.releasePlan)
+  assert.equal(view.releasePlan?.shape,'single_keep_both')
+  assert.equal(view.releasePlan?.remotePermission,'not_checked')
+  assert.equal(readFileSync(join(dir,'revision.json'),'utf8'),originalState)
+  assert.equal(released,0)
   writeFileSync(join(prep.work, 'src/main.ts'), 'export const v = 2\n')
   const v2 = digestSource(prep.work)
   const checked = await run('--check')
