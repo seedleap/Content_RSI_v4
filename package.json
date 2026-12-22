@@ -8,6 +8,7 @@
   },
   "scripts": {
     "revise": "node --experimental-strip-types system/cli.ts revise",
+    "playtest": "node --experimental-strip-types system/playtest.ts",
     "v4": "node --experimental-strip-types system/cli.ts",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck",
