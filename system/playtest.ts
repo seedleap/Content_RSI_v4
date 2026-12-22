@@ -31,7 +31,7 @@ function inside(root:string, path:string) {
   const name = relative(root,path)
   return !isAbsolute(name) && name!=='..' && !name.startsWith('..'+sep)
 }
-function evidenceRoot(source:string|undefined, path:string) {
+export function evidenceRoot(source:string|undefined, path:string) {
   const out=resolve(path)
   // Check the closest existing ancestor before creating anything in a source tree.
   let parent=out

@@ -6,7 +6,7 @@ import { run, cleanEnv } from './runtime.ts'
 import { assertDigest, copySource } from './files.ts'
 import { readGame } from './ledger.ts'
 
-async function install(dir:string, signal:AbortSignal) {
+export async function install(dir:string, signal:AbortSignal) {
   const pnpm = existsSync(join(dir, 'pnpm-lock.yaml'))
   const args = pnpm ? ['install','--frozen-lockfile','--prefer-offline']
     : [existsSync(join(dir,'package-lock.json')) ? 'ci' : 'install', '--no-audit', '--no-fund']
