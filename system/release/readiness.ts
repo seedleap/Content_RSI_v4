@@ -6,7 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { sha } from '../workshop/files.ts'
 import type { Receipt } from './index.ts'
 
-type Identity={pid:string;account:string;task:string;base:string}
+type Identity={pid:string;account:string;task:string;base:string;parent?:string}
 type Probe={
   live:{ok:boolean;owned:boolean;pid:string;account:string;head?:{baseTaskId?:string;busy?:boolean;uncommitted?:boolean}
     publication?:{projectId?:string;taskId?:string;visibility?:string;state?:string;auditStatus?:string}}
@@ -14,10 +14,11 @@ type Probe={
 }
 type Read=()=>Promise<Probe>
 export function classifyReadiness(expected:Identity,{live,delivery}:Probe){
-  const {pid,account,task,base}=expected
+  const {pid,account,task,base,parent}=expected
   const head=live.head,pub=live.publication
   if(!pid||!base||!task||task===base||!account||live.account!==account||live.pid!==pid||
-    (pub?.projectId && pub.projectId!==pid)||(head?.baseTaskId && ![task,base].includes(head.baseTaskId))||
+    (parent!==undefined && (!parent||parent===task||parent===base))||
+    (pub?.projectId && pub.projectId!==pid)||(head?.baseTaskId && ![task,parent??base].includes(head.baseTaskId))||
     (delivery.projectId && delivery.projectId!==pid)||(delivery.taskId && delivery.taskId!==task))return 'drift'
   if(!live.ok||!live.owned||!pub||!head||pub.projectId!==pid)return 'unverified'
   if(pub.taskId===task){
@@ -76,7 +77,7 @@ export async function productionReader(id:string,profile:string,binary:string|un
     const account=await h.resolveOfficialAccount(id)
     if(account.profileHash!==profile)throw Error()
     return async (state:Receipt,signal:AbortSignal)=>{
-      const expected={account:id,pid:state.projectId!,task:state.taskId!,base:state.baseTaskId!}
+      const expected={account:id,pid:state.projectId!,task:state.taskId!,base:state.baseTaskId!,parent:state.uploadParentTaskId}
       return pollReadiness(expected,async()=>{
         const [live,delivery]=await Promise.all([h.probeCreatorLive(account,expected.pid,sha),h.probeDeliveryTask(account,expected.task)])
         return {live,delivery}

@@ -41,3 +41,25 @@ test('already visible never schedules a second release; failed deliveries stop',
  blocked.delivery.status='failed'
  assert.equal(classifyReadiness(id,blocked),'delivery_failed')
 })
+test('renewed delivery waits for the exact upload parent, never sends the parent itself',async()=>{
+ const expected={...id,parent:'uploaded'}
+ const start=ready()
+ start.live.head.baseTaskId='uploaded'
+ start.delivery.status='running'
+ assert.equal(classifyReadiness(id,start),'drift')
+ assert.equal(classifyReadiness(expected,start),'delivery_in_progress')
+ const pending=structuredClone(start)
+ pending.delivery.status='succeeded'
+ assert.equal(classifyReadiness(expected,pending),'head_not_ready')
+ const queue=[start,pending,ready()]
+ const result=await pollReadiness(expected,async()=>queue.shift()!,new AbortController().signal,[1,1])
+ assert.deepEqual(result.observations,['delivery_in_progress','head_not_ready','ready'])
+ for(const head of ['old','third']){
+   pending.live.head.baseTaskId=head
+   assert.equal(classifyReadiness(expected,pending),'drift')
+ }
+ const changed=ready()
+ changed.live.publication.taskId='uploaded'
+ assert.equal(classifyReadiness(expected,changed),'drift')
+ assert.equal(classifyReadiness({...id,parent:'new'},ready()),'drift')
+})
