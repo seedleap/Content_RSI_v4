@@ -61,7 +61,27 @@ const validations = {
   '发布构建号 无效或缺失':'invalid_receipt_build',
 } as const
 const validationCodes=new Map(Object.entries(validations))
+const knownReleaseCodes=new Set([
+  'REVIEW_REJECTED','NOT_PUBLISHED','NOT_STARTED','UNAUTHORIZED','NETWORK',
+  'CLIENT_UPGRADE_REQUIRED','TOOL_CALL_DEADLINE','PROJECT_BUSY','PROJECT_LOCKED',
+  'BASE_TASK_MISMATCH','DELIVERY_BUSY','OPERATION_UNKNOWN','ERROR'
+])
+// A single game's CLI response. No message, identity, fix, retry flag or workspace may escape.
+export function releaseResult(output:unknown,expected?:string){
+  if(typeof output!=='string'||output.length>1024*1024||!expected)return
+  try {
+    const doc=JSON.parse(output)
+    if(doc?.summary?.total!==1||!Array.isArray(doc.results)||doc.results.length!==1)return
+    const row=doc.results[0]
+    if(row?.projectId!==expected||!['unknown','failed'].includes(row?.status)||doc.summary[row.status]!==1)return
+    if(['live','in_review','private','failed','unknown'].some(k=>k!==row.status&&doc.summary[k]!==0))return
+    const code=row.error?.code
+    return {status:row.status as 'unknown'|'failed',code:knownReleaseCodes.has(code)?String(code):'UNCLASSIFIED'}
+  }catch{return}
+}
 export type Diagnostic = {
+  releaseResult?:ReturnType<typeof releaseResult>
+  dockFailure?:'typecheck_dependency'|'typecheck'|'deployment'|'health'|'configuration'
   tool:'loopit'|'pnpm'
   command:string
   reason:keyof typeof reasons
@@ -103,13 +123,24 @@ function identify(output:string):Diagnostic['code'] {
 
 export class CommandFailure extends Error {
   readonly diagnostic:Diagnostic
-  constructor(tool:Diagnostic['tool'], command:string, elapsedMs:number, error:unknown, reason:'timeout'|'interrupted'|'invalidResponse'|'command'='command') {
+  constructor(tool:Diagnostic['tool'], command:string, elapsedMs:number, error:unknown, reason:'timeout'|'interrupted'|'invalidResponse'|'command'='command',releaseProject?:string) {
     const d:Diagnostic={tool,command:commandNames.has(command)?command:'unknown',elapsedMs:Math.round(elapsedMs),reason}
     const e=error as {code?:unknown;signal?:unknown;stderr?:unknown;stdout?:unknown}|undefined
     if(reason!=='timeout' && reason!=='interrupted' && e){
       if(typeof e.code==='number' && Number.isInteger(e.code) && e.code>=0 && e.code<=255)d.exitCode=e.code
       if(typeof e.signal==='string' && Object.hasOwn(constants.signals,e.signal)) d.signal=e.signal
-      const text=[e.code,e.stderr,e.stdout].filter(v=>typeof v==='string').join('\n')
+      if(tool==='loopit' && command==='release' && releaseProject){
+        const summary=releaseResult(e.stdout,releaseProject)
+        if(summary)d.releaseResult=summary
+      }
+      const text=[e.code,e.stderr,d.releaseResult?undefined:e.stdout].filter(v=>typeof v==='string').join('\n')
+      if(tool==='loopit' && command==='deploy-dock'){
+        if(/Dock backend type-check failed/i.test(text))
+          d.dockFailure=/TS2307[\s\S]*@supabase\/supabase-js/i.test(text)?'typecheck_dependency':'typecheck'
+        else if(/Dock health check/i.test(text))d.dockFailure='health'
+        else if(/Dock deployment endpoints are not configured/i.test(text))d.dockFailure='configuration'
+        else if(/Dock deployment (failed|returned)/i.test(text))d.dockFailure='deployment'
+      }
       const code=identify(text)
       if(code)d.code=code
       for(const http of text.matchAll(statusPattern)){
@@ -121,7 +152,7 @@ export class CommandFailure extends Error {
       else if(d.signal)d.reason='signalled'
       else if(network.some(x=>x===code))d.reason='network'
     }
-    const detail=[d.code,d.httpStatus && 'HTTP '+d.httpStatus,d.exitCode===undefined?undefined:'退出码 '+d.exitCode,d.signal,d.elapsedMs+' ms']
+    const detail=[d.releaseResult?.status,d.releaseResult?.code,d.dockFailure,d.code,d.httpStatus && 'HTTP '+d.httpStatus,d.exitCode===undefined?undefined:'退出码 '+d.exitCode,d.signal,d.elapsedMs+' ms']
     super(d.tool+' '+d.command+' '+reasons[d.reason]+'（'+detail.filter(Boolean).join('，')+'）')
     this.name='CommandFailure'
     this.diagnostic=d

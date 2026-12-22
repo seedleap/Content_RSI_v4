@@ -9,7 +9,7 @@ import { captureDelivery, inspectInterruption, interrupted } from './recovery.ts
 import type { Snapshot } from '../workshop/ledger.ts'
 import type { Report } from '../workshop/runtime.ts'
 import { assertDigest, copySource, readJSON, writeJSON } from '../workshop/files.ts'
-import { check, checkBundle, commands, dockBound, id, parse, project, verifyReceipt, type BuildSource, type Target } from './loopit.ts'
+import { check, checkBundle, commands, dockBound, id, parse, project, verifyReceipt, verifyReleaseLink, publicBeforeRelease, type BuildSource, type Target } from './loopit.ts'
 import { releaseTags } from './revs.ts'
 
 export type Product = Snapshot & {
@@ -21,6 +21,7 @@ export type Receipt = Snapshot & {
   coverDigest?:string; status:'pending'|'failed'|'unknown'|'live'|'in_review'; step:string; checkedAt:string; liveAt?:string
   baseTaskId?:string|null; deliveryTaskId?:string; listingDigest?:string; diagnostic?:Diagnostic; resumeBlocked?:boolean
   dock?:'ready'|'bound'
+  priorPublic?:'baseline'|'live'|'in_review'
 }
 export function latest(gameDir:string, target:Target) {
   const file=join(gameDir,'releases',target+'.json')
@@ -95,6 +96,26 @@ export async function publishTarget(product:Product, target:Target, account:{hom
   }
   const stagedCover=join(temp,'cover.png')
   async function submit(state:Receipt,call:ReturnType<typeof commands>['call']) {
+    // The Creator CLI reads this binding when --project is omitted. Only the just-committed task is eligible.
+    verifyReleaseLink(source,state)
+    if(singleProd && prev?.status==='live' && product.candidate && !cover && !listing){
+      // Single-account updates with no listing changes only. A status read is not an upload.
+      state.step='release-preflight'
+      save(state)
+      const read=()=>call(temp,'release-status','--project',state.projectId!)
+      const raw=await read().catch(async err=>{
+        if(signal.aborted || !['network','timeout'].includes(diagnosticOf(err)?.reason??''))throw err
+        return read() // bounded read-only check, never retry release
+      })
+      state.priorPublic=publicBeforeRelease(raw,prev,state)
+      if(state.priorPublic!=='baseline'){
+        report('平台已记录本次任务，只复核原任务，不再送审')
+        state.step='release-status'
+        save(state)
+        return await confirm(state,call)
+      }
+      verifyReleaseLink(source,state)
+    }
     // Persist before sending. From here a lost reply can only be resolved by status.
     state.step='release'
     save(state)

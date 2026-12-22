@@ -302,6 +302,7 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
         !existsSync(join(cur,'scripts/check-workshop.mjs')) && !existsSync(join(temp,'scripts/check-workshop.mjs'))
       r.evidence=useLegacy ? await validateLegacyBuild(temp,signal,log) : await deps.verify(temp,signal,log,cur)
       if(c)checkBundle(temp,experiments(c).flatMap(x=>[x.epoch,x.revision]))
+      if(r.evidence.core!=='verified')log(r.evidence.problem)
       check(r.evidence.core==='verified' || manual,'首个操作未自动证实，人工实测后可随 --check 给出 --core-evidence')
       r.manualCore=r.evidence.core==='verified'?undefined:manual
       assertDigest(temp,digest)

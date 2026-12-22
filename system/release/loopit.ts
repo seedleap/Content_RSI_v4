@@ -38,6 +38,29 @@ export function project(source:string) {
     taskId:data.base_task_id == null ? undefined : id(data.base_task_id,'提交任务编号')
   }
 }
+export function verifyReleaseLink(source:string,state:{projectId?:string,taskId?:string,deliveryTaskId?:string,baseTaskId?:string|null}){
+  const link=project(source)
+  check(link.projectId===state.projectId && !!state.taskId && state.taskId===state.deliveryTaskId &&
+    state.taskId===link.taskId && state.taskId!==state.baseTaskId,'交付任务与提交不符')
+}
+
+// A fresh delivery may already be visible. Never infer that from the workspace link.
+export function publicBeforeRelease(raw:string,base:{projectId?:string,taskId?:string},next:{projectId?:string,taskId?:string}){
+  const doc=parse(raw)
+  const results=Array.isArray(doc)?doc:doc?.results??doc?.games
+  check(Array.isArray(results) && results.length===1,'需要且仅接受一份发布回执')
+  const row=results[0], pub=row?.publication
+  const task=pub?.task_id??pub?.taskId??row?.task_id??row?.taskId
+  check(base.projectId && base.projectId===next.projectId && task && next.taskId!==base.taskId,'发布项目不符')
+  if(task===base.taskId){
+    check(verifyReceipt(raw,base).status==='live','原项目已有待审版本，停止改版')
+    return 'baseline'
+  }
+  const current=verifyReceipt(raw,next)
+  check(pub.visibility==='public' && (pub.allow_remix??pub.allowRemix)===false &&
+    pub.allow_remix!==true && pub.allowRemix!==true,'平台回执不是公开发布')
+  return current.status
+}
 // Creator writes the public binding before uploading. Never archive the private Dock receipt.
 export function dockBound(source:string, projectId:string, functionUrl:string) {
   try {
@@ -69,6 +92,10 @@ export function commands(home:string, temp:string, signal?:AbortSignal, binary=p
   if(binary!==undefined) check(isAbsolute(binary),'CONTENT_RSI_V4_LOOPIT_BIN 必须是可执行文件的绝对路径')
   const env={...tags,PATH:process.env.PATH, LANG:process.env.LANG, HOME:temp, CI:'true', TMPDIR:process.env.TMPDIR}
   async function run(cwd:string, tool:'pnpm'|'loopit', args:string[]) {
+    let releaseProject:string|undefined
+    if(tool==='loopit'&&args[0]==='release'){
+      try{releaseProject=project(cwd).projectId}catch{} // Optional, never confer authority.
+    }
     const start=performance.now()
     const deadline=AbortSignal.timeout(args[0].startsWith('deploy-')?1_500_000:1_200_000)
     const stop=signal?AbortSignal.any([signal,deadline]):deadline
@@ -81,7 +108,7 @@ export function commands(home:string, temp:string, signal?:AbortSignal, binary=p
       })
     } catch (e) {
       const stopped=!stop.aborted ? undefined : deadline.aborted&&stop.reason===deadline.reason ? 'timeout' : 'interrupted'
-      throw new CommandFailure(tool,args[0],performance.now()-start,e,stopped)
+      throw new CommandFailure(tool,args[0],performance.now()-start,e,stopped,releaseProject)
     }
     // 部分版本的工具将错误放在 JSON 中，进程仍正常退出。
     if(tool==='loopit' && (args[0]==='publish'||args[0].startsWith('deploy-'))){
