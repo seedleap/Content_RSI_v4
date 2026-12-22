@@ -12,6 +12,7 @@ import { assertDigest, copySource, readJSON, writeJSON } from '../workshop/files
 import { check, checkBundle, commands, dockBound, id, parse, project, verifyReceipt, verifyReleaseLink, publicBeforeRelease, type BuildSource, type Target } from './loopit.ts'
 import { releaseTags } from './revs.ts'
 import { productionReader, type Readiness } from './readiness.ts'
+import { deliveryParent } from './parent.ts'
 
 export type Product = Snapshot & {
   gameId:string; dir:string; candidate?:string; listing?:Listing; listingDigest?:string; cover?:Buffer; coverDigest?:string
@@ -22,6 +23,7 @@ export type Receipt = Snapshot & {
   coverDigest?:string; status:'pending'|'failed'|'unknown'|'live'|'in_review'; step:string; checkedAt:string; liveAt?:string
   baseTaskId?:string|null; deliveryTaskId?:string; listingDigest?:string; diagnostic?:Diagnostic; resumeBlocked?:boolean
   dock?:'ready'|'bound'
+  uploadParentTaskId?:string
   priorPublic?:'baseline'|'live'|'in_review'
   readiness?:Readiness
 }
@@ -193,6 +195,9 @@ export async function publishTarget(product:Product, target:Target, account:{hom
       const current=verifyReceipt(await call(temp,'release-status','--project',requested),prev)
       check(current.status==='live','原项目已有待审版本，停止改版')
     }
+    const parent=target==='prod' && prev && product.candidate
+      ?await deliveryParent(product,prev,probe,signal):undefined
+    if(parent)state.uploadParentTaskId=parent
     state.baseTaskId=base??null
     state.step='link'
     save(state)
@@ -200,7 +205,7 @@ export async function publishTarget(product:Product, target:Target, account:{hom
       if(requested) {
         const folder=join(source,'.loopit/local')
         mkdirSync(folder,{recursive:true})
-        writeJSON(join(folder,'project.json'),{project_id:requested, base_task_id:base??null})
+        writeJSON(join(folder,'project.json'),{project_id:requested, base_task_id:parent??base??null})
       } else {
         check(listing,'新建项目必须提供英文标题和简介')
         await call(source,'link','--new',listing.title)
@@ -239,7 +244,7 @@ export async function publishTarget(product:Product, target:Target, account:{hom
       check(!uploaded.runtimeBootstrap||['ok','present'].includes(uploaded.runtimeBootstrap.status),'缺少 Loopit Runtime')
       check(!existsSync(join(source,'.loopit/local/delivery.json')),'上传尚未提交')
       const committed=project(source)
-      check(committed.projectId===state.projectId && committed.taskId && committed.taskId!==base,'上传后提交版本未更新或项目不符')
+      check(committed.projectId===state.projectId && committed.taskId && committed.taskId!==base && committed.taskId!==parent,'上传后提交版本未更新或项目不符')
       check(committed.taskId===state.deliveryTaskId,'交付任务与提交不符')
       const reported=uploaded.task_id??uploaded.taskId
       if(reported!=null) check(reported===committed.taskId,'上传任务不符')

@@ -13,18 +13,19 @@ export function captureDelivery(source:string, state:Receipt) {
     check(lstatSync(join(source,'.loopit'),{throwIfNoEntry:false})?.isDirectory() &&
       lstatSync(folder,{throwIfNoEntry:false})?.isDirectory(),'项目绑定目录异常')
     const binding=project(source)
+    const parent=state.uploadParentTaskId??state.baseTaskId
     check(binding.projectId===state.projectId,'交付绑定不符')
     const file=join(folder,'delivery.json')
     if(!lstatSync(file,{throwIfNoEntry:false})) {
       // Losing the reply after commit is possible. A changed local base is
       // consistent only if it is the same delivery pinned before publish.
-      if((binding.taskId??null)!==state.baseTaskId && binding.taskId!==state.deliveryTaskId)
+      if((binding.taskId??null)!==parent && binding.taskId!==state.deliveryTaskId)
         state.resumeBlocked=true
       return
     }
     regular(file,'交付记录',65536)
     const task=id(parse(readFileSync(file,'utf8')).task_id,'交付任务号')
-    check(task!==state.baseTaskId && (binding.taskId??null)===state.baseTaskId &&
+    check(task!==state.baseTaskId && task!==parent && (binding.taskId??null)===parent &&
       (!state.deliveryTaskId || state.deliveryTaskId===task),'交付任务冲突')
     state.deliveryTaskId=task
   } catch {
@@ -49,6 +50,7 @@ function history(log:string,r:Receipt) {
     last.projectId===r.projectId && last.step===r.step && last.deliveryTaskId===r.deliveryTaskId &&
     last.digest===r.digest && last.coverDigest===r.coverDigest && last.baseTaskId===r.baseTaskId &&
     last.runId===r.runId && last.methodId===r.methodId && last.listingDigest===r.listingDigest &&
+    last.uploadParentTaskId===r.uploadParentTaskId &&
     !last.resumeBlocked && !last.taskId)
   const old=rows.findLast(e=>e.status==='live' && e.step==='release-status' &&
     e.gameId===r.gameId && e.profile===r.profile && e.projectId===r.projectId)
