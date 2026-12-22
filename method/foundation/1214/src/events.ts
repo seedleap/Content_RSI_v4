@@ -42,12 +42,13 @@ type Split = {arms:readonly string[], weights:readonly number[]}
 const defaultSplit:Split={arms:['A','B'],weights:[1,1]}
 const plans=new Map<string,Split>()
 // Only generated trial clients register outcome routes. Gameplay never supplies room or bucket keys.
-type OutcomeRoute = {id:string,epoch:string,revision:string,unit:'room'|'user',event:string,element:string}
+type OutcomeRoute = {id:string,epoch:string,revision:string,unit:'room'|'user',event:string,element:string,missElement?:string}
 const routes = new Map<string,OutcomeRoute>()
 export function registerTrialOutcome(route:OutcomeRoute) {
   const key=JSON.stringify([route.id,route.revision,route.epoch,route.unit])
   const old=routes.get(key)
-  if(old && (old.event!==route.event || old.element!==route.element))throw Error('实验结果事件定义冲突')
+  if(old && (old.event!==route.event || old.element!==route.element || old.missElement!==route.missElement))
+    throw Error('实验结果事件定义冲突')
   routes.set(key,{...route})
 }
 const split=(id:string)=>plans.get(id)??defaultSplit
@@ -257,7 +258,7 @@ export function createGameEvents(report: (event: Event) => unknown,
   let user: string | undefined, trialError: string | undefined, opening = false, ready = false
   const owners = new Map<string, TrialOwner>()
   type Binding = {scope:string, user:string, room?:string, seq:number, at:number, locked:boolean, preSeat:boolean, blocked?:string|null,
-    result?:{event:string,element:string,fields:Raw}}
+    result?:{event:string,element:string,missElement?:string,fields:Raw}}
   const pages = new Map<string,Binding>()
   function outcome(event:string,element:string) {
     if (!coreTag || !user || !routes.size || (!live && !ended)) return
@@ -265,7 +266,7 @@ export function createGameEvents(report: (event: Event) => unknown,
     for (const page of pages.values()) {
       const result=page.result
       if (!result || page.locked || page.user!==user || (page.room && page.room!==lastRoom) ||
-          result.event!==event || result.element!==element) continue
+          result.event!==event || (result.element!==element && result.missElement!==element)) continue
       if (match) return // Ambiguous parallel trials must not duplicate a business receipt.
       match=result.fields
     }
@@ -469,7 +470,7 @@ export function createGameEvents(report: (event: Event) => unknown,
             assigned_arm:packet.assigned_arm,play_inst:page,publication_rev:coreTag,
             creative_rev:coreEvents.has(route.event) ? coreTag : route.revision}
           if (route.unit==='room') fields.rid=packet.rid
-          pending.result={event:route.event,element:route.element,fields}
+          pending.result={event:route.event,element:route.element,missElement:route.missElement,fields}
         }
       }
       return true

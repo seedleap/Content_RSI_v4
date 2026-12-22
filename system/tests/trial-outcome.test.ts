@@ -44,18 +44,63 @@ async function setup(c:Card, cleanup:(fn:()=>void)=>void,prod=true,legacy=false)
   const {experiment}=await load('experiment.ts')
   const {createGameEvents}=await load(runtime)
   const raw:Record<string,any>[]=[]
-  function session(i:number,accept=true) {
+  function session(i:number,accept=true,canReport=()=>true) {
     const trialUser='player_'+i,roomId='test_room_'+i
     const state={active:true,ready:true,mode:'live',connection:'connected',roomId,trialUser}
     const evidence={authenticated:true,identitySource:'platform',identityStatus:'known',lateIdentity:false,
       accountSwitched:false,internalOverride:false,forcedOverride:false,foreground:true,mode:'live',accountEpoch:1,
       platformUserId:trialUser,roomId,roomSource:'room.roomId',sameSeat:true,seated:true}
-    const game=createGameEvents((e:Record<string,any>)=>{raw.push(e);return accept})
+    const game=createGameEvents((e:Record<string,any>)=>{raw.push(e);return accept},undefined,canReport)
     game.observe(state)
     return {state,evidence,game,bind:(name=c.id)=>experiment(game,Date.parse(c.startsAt)+1000,name).assign(evidence)}
   }
   return {raw,session,work,pins}
 }
+const paired:Card={...card,metric:{...milestone,missElement:'run_failed',outcomeVersion:2}}
+test('只为新登记的房间双终局生成同一条归属路由',()=>{
+  assert.equal(outcomeRegistration({...card,metric:{...milestone,missElement:'old'}}),
+    outcomeRegistration({...card,metric:milestone}))
+  assert.equal(outcomeRegistration(paired).match(/registerTrialOutcome\(/g)?.length,1)
+  assert.match(outcomeRegistration(paired),/"missElement":"run_failed"/)
+  assert.throws(()=>outcomeRegistration({...card,metric:{...milestone,outcomeVersion:2,missElement:milestone.element}}))
+})
+test('整房互斥结局保留原房、成员、版本和真实冲突，失焦、换房不补负例',{skip},async t=>{
+  for(const legacy of [false,true]){
+    const {raw,session}=await setup(paired,fn=>t.after(fn),true,legacy)
+    let focused=true
+    const s=session(3,true,()=>focused)
+    assert.ok(s.bind().ok)
+    const assigned=raw.at(-1)!.raw
+    const n=raw.length
+    focused=false
+    assert.equal(s.game.milestone('run_failed'),false)
+    assert.equal(raw.length,n)
+    focused=true
+    for(const key of ['run_failed','first_crossing']){
+      assert.ok(s.game.milestone(key))
+      const row=raw.at(-1)!
+      assert.equal(row.elementId,key)
+      assert.equal(row.raw.experiment_id,assigned.exp_id)
+      assert.equal(row.raw.allocation_epoch,assigned.split_epoch)
+      assert.equal(row.raw.experiment_id,paired.id)
+      assert.equal(row.raw.allocation_epoch,paired.epoch)
+      for(const k of ['assigned_arm','play_inst','rid']){
+        assert.ok(assigned[k])
+        assert.equal(row.raw[k],assigned[k])
+      }
+      assert.equal(row.raw.creative_rev,tag)
+      assert.equal(row.raw.publication_rev,tag)
+    }
+    assert.equal(raw.length,n+2)
+    s.game.observe({...s.state,roomId:'other_room'})
+    assert.ok(s.game.milestone('run_failed','other'))
+    assert.equal(raw.at(-1)!.raw.play_inst,undefined)
+    const denied=session(4,false)
+    assert.equal(denied.bind().ok,false)
+    denied.game.milestone('run_failed')
+    assert.equal(raw.at(-1)!.raw.rid,undefined)
+  }
+})
 test('旧作副本自带实验依赖，保留同名业务文件，换房后不沿用原分配',{skip},async t=>{
   const {session,raw,work}=await setup({...card},fn=>t.after(fn),true,true)
   assert.equal(readFileSync(join(work,'src/events.ts'),'utf8'),'export const customGameEvent = 1')
