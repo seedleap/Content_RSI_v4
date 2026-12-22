@@ -8,7 +8,7 @@ import { parseArgs } from 'node:util'
 import { evidenceRoot } from './playtest.ts'
 import { assertDigest, copySource, digestSource, repo, writeJSON } from './workshop/files.ts'
 import { installBase } from './workshop/foundation.ts'
-import { install } from './workshop/preview.ts'
+import { dependencySession, type DependencyReceipt } from './workshop/qa-deps.ts'
 import { cleanEnv, run, safeLine } from './workshop/runtime.ts'
 
 export const suites = {
@@ -19,7 +19,8 @@ export const suites = {
   layout: '多语言、卡片与全屏拼图。画布内容由制作人看图核实'
 }
 type Name = keyof typeof suites
-type Options = { source:string, out?:string, hooks?:boolean, languages?:string, signal?:AbortSignal }
+type Options = { source:string, out?:string, hooks?:boolean, languages?:string, signal?:AbortSignal,
+  jobs?:1|2, cache?:boolean, cacheDir?:string }
 type Verdict = { name:Name, state:'passed'|'skipped'|'failed', ms:number, details:string[], images:string[] }
 
 function requested(names:string[]) {
@@ -43,7 +44,8 @@ function prepare(tmp:string,project:string,hooks:boolean) {
   return tools
 }
 
-async function one(name:Name,project:string,tools:string,out:string,options:Options,signal:AbortSignal):Promise<Verdict> {
+async function one(name:Name,project:string,tools:string,out:string,options:Options,signal:AbortSignal,
+  laneEnv:Record<string,string>):Promise<Verdict> {
   const started=Date.now(), details:string[]=[], images:string[]=[]
   const folder=join(out,name)
   mkdirSync(folder)
@@ -56,7 +58,7 @@ async function one(name:Name,project:string,tools:string,out:string,options:Opti
       if (log.length<1000) log.push(safeLine(line))
     },{
       timeout:300000,
-      env:{...cleanEnv(),CI:'true',LP_QA_SUITE:name,LP_QA_FILE:join(tools,'suites',name+'.mjs'),
+      env:{...cleanEnv(),...laneEnv,CI:'true',LP_QA_SUITE:name,LP_QA_FILE:join(tools,'suites',name+'.mjs'),
            LP_QA_BROWSER:process.env.LP_QA_BROWSER||process.env.CONTENT_RSI_V4_BROWSER||'chrome',
            LP_QA_LANGUAGES:options.languages??process.env.LP_QA_LANGUAGES??''},
       onIpc:child=>child.on('message',v=>{if (v && typeof v==='object') reply=v})
@@ -86,14 +88,25 @@ async function one(name:Name,project:string,tools:string,out:string,options:Opti
   return {name,state,details,images,ms:Date.now()-started}
 }
 
+export function planSuites(names:string[],jobs:1|2):Name[][] {
+  if(jobs!==1 && jobs!==2)throw new Error('并行数只支持 1 或 2')
+  const chosen=requested(names)
+  if(jobs===1||chosen.length===1)return [chosen]
+  if(chosen.includes('layout'))return [chosen.filter(n=>n!=='layout'),['layout']]
+  return [chosen.filter((_,i)=>i%2===0),chosen.filter((_,i)=>i%2===1)]
+}
+
 export async function runSuites(options:Options,names:string[]) {
   const chosen=requested(names)
+  const lanes=planSuites(chosen, options.jobs??(options.hooks?1:2))
+  const dependencies:DependencyReceipt[]=[]
   const src=resolve(options.source)
   const digest=digestSource(src)
   const out=realpathSync(evidenceRoot(src,options.out??'evidence'))
   const checks:Verdict[]=[]
   const record={schema:'local-qa/1',started:new Date().toISOString(),sourceDigest:digest,
-    hooks:options.hooks===true,requested:chosen,checks,localOnly:true,signoff:false}
+    hooks:options.hooks===true,requested:chosen,checks,localOnly:true,signoff:false,
+    jobs:lanes.length,lanes,dependencies}
   const save=(state:'complete'|'failed'|'unsupported'|'running'|'partial'|'skipped',note='')=>{
     const report={...record,state,note}
     writeJSON(join(out,'result.json'),report)
@@ -104,21 +117,42 @@ export async function runSuites(options:Options,names:string[]) {
   if(options.hooks && !lstatSync(join(src,'qa/game.mjs'),{throwIfNoEntry:false})?.isFile())
     return save('unsupported','没有本作 qa/game.mjs。可省略 --hooks 使用基础套件')
   const tmp=realpathSync(mkdtempSync(join(tmpdir(),'loopit-optional-qa-')))
-  const project=join(tmp,'project')
   const signal=options.signal??new AbortController().signal
   try {
     signal.throwIfAborted()
-    copySource(src,project)
-    assertDigest(project,digest)
-    const tools=prepare(tmp,project,options.hooks===true)
-    await install(project,signal)
-    await install(join(project,'server'),signal)
-    for(const name of chosen) {
+    const deps=dependencySession(src,signal,{cache:options.cache===true,cacheDir:options.cacheDir})
+    const contexts=[]
+    for(const [i,list] of lanes.entries()){
       signal.throwIfAborted()
-      checks.push(await one(name,project,tools,out,options,signal))
-      save('running')
-      signal.throwIfAborted()
+      const lane=join(tmp,'lane-'+i),project=join(lane,'project')
+      const home=join(lane,'home'),scratch=join(lane,'tmp')
+      mkdirSync(lane);mkdirSync(home);mkdirSync(scratch)
+      copySource(src,project)
+      assertDigest(project,digest)
+      const tools=prepare(lane,project,options.hooks===true)
+      const env={HOME:home,TMPDIR:scratch,TEMP:scratch,TMP:scratch,XDG_CACHE_HOME:join(home,'.cache'),
+        XDG_CONFIG_HOME:join(home,'.config'),LOOPIT_BROWSER_USER_DATA_DIR:join(home,'browser')}
+      mkdirSync(env.LOOPIT_BROWSER_USER_DATA_DIR)
+      contexts.push({project,tools,list,env})
     }
+    // Shared snapshots must be sealed before any hook starts. The ordinary package
+    // manager path can prepare the two disjoint copies concurrently.
+    if(options.cache){
+      dependencies.push(await deps(contexts[0].project))
+      if(contexts[1])dependencies.push(await deps(contexts[1].project,contexts[0].project))
+    }
+    const results=await Promise.allSettled(contexts.map(async ({project,tools,list,env},i)=>{
+      if(!options.cache)dependencies[i]=await deps(project)
+      for(const name of list){
+        signal.throwIfAborted()
+        checks.push(await one(name,project,tools,out,options,signal,env))
+        checks.sort((a,b)=>chosen.indexOf(a.name)-chosen.indexOf(b.name))
+        save('running')
+        signal.throwIfAborted()
+      }
+    }))
+    for(const result of results)if(result.status==='rejected')throw result.reason
+    if(checks.length!==chosen.length)throw new Error('套件回执不全')
     assertDigest(src,digest)
     if (checks.some(c=>c.state==='failed')) return save('failed')
     if (checks.every(c=>c.state==='skipped')) return save('skipped')
@@ -134,9 +168,9 @@ export async function runSuites(options:Options,names:string[]) {
 async function main(){
   const {values:v,positionals}=parseArgs({allowPositionals:true,options:{
     source:{type:'string'},out:{type:'string'},hooks:{type:'boolean'},languages:{type:'string'},
-    list:{type:'boolean'},help:{type:'boolean'}}})
+    jobs:{type:'string'},'reuse-deps':{type:'boolean'},list:{type:'boolean'},help:{type:'boolean'}}})
   if(v.list||v.help||!positionals.length) {
-    console.log('qa --source 源码目录 [--out 证据目录] [--hooks] [--languages en-US,zh-CN] 套件名 ...')
+    console.log('qa --source 源码目录 [--out 证据目录] [--jobs 1|2] [--reuse-deps] [--hooks] [--languages en-US,zh-CN] 套件名 ...')
     for(const [name,title] of Object.entries(suites))console.log(name,title)
     return
   }
@@ -145,7 +179,9 @@ async function main(){
   const stop=()=>ctrl.abort()
   process.once('SIGINT',stop); process.once('SIGTERM',stop)
   try {
-    const {out,report}=await runSuites({source:v.source,out:v.out,hooks:v.hooks,languages:v.languages,signal:ctrl.signal},positionals)
+    if(v.jobs!==undefined&&!['1','2'].includes(v.jobs))throw new Error('--jobs 只接受 1 或 2')
+    const {out,report}=await runSuites({source:v.source,out:v.out,hooks:v.hooks,languages:v.languages,
+      jobs:v.jobs===undefined?undefined:v.jobs==='1'?1:2,cache:v['reuse-deps'],signal:ctrl.signal},positionals)
     console.log(JSON.stringify({out,...report}))
     if(report.state==='unsupported') process.exitCode=2
     if(report.state==='failed') process.exitCode=1
