@@ -294,6 +294,8 @@ npm ci
 
 ## 制作人本机试玩
 
+需要额外验证时，运行 `npm run -s qa -- --list` 查看选项。用 `npm run -s qa -- --source "$WORK" --out "$EVIDENCE" room offline` 在临时副本按需调用现有通用套件。可选择 `core`、`room`、`full`、`offline` 或 `layout`。不选不跑，明确指定 `--hooks` 才加载本作的测试钩子。未运行、跳过和不支持都不计为通过。它是本地诊断，不作为发版门槛。原有玩法测试与自定义方法继续使用。
+
 在仓库根目录运行 `npm run -s playtest -- --source "$WORK" --out "$EVIDENCE" room core`。传入含 `server/dev.mjs` 的源码目录，工具会在临时副本启动本机房间，打开两台独立手机，按作品标记触控并保存同版结果。可只选 `core`、`room` 或 `screen`，指定 `--size 320x568` 和 `--locale en-US`。默认 400×580、zh-CN。
 
 也可传 `--url http://127.0.0.1:端口` 连接自己开的本地预览，或者从自写脚本导入 `withPlaytest`，自行决定场景、断言和证据。原有 `pnpm -s qa`、作品专用脚本、盲玩等入口保持独立。工具不签收或发布。使用方法和未覆盖范围见[本机试玩](.agents/skills/loopit-content-iteration/references/11-本机试玩.md)。
