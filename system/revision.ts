@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { autoRelease } from './release/automatic.ts'
-import { upgradeOutcomeEvents } from './workshop/foundation.ts'
+import { previousEventSet, upgradeOutcomeEvents } from './workshop/foundation.ts'
 import { latest, type Receipt } from './release/index.ts'
 import { check, checkBundle } from './release/loopit.ts'
 import { readPin } from './release/pin.ts'
@@ -18,6 +18,7 @@ import { verifyPlay } from './workshop/touch.ts'
 import { preflight, reschedule, bindCard, checkKit, prepareCard, verifyClient, experiments, groups, outcomeRegistration, type Card } from './trial.ts'
 type State = {
   id:string, phase:'editing'|'checked'|'publishing'|'switching'|'done'|'cancelled',
+  restoreFrom?:string|null
   retired?:string[], manualCore?:string, base:Snapshot, staging?:Receipt, prod:Receipt, next?:Snapshot, evidence?:Evidence, cardHash?:string, clientHashes?:Record<string,string>
 }
 const targets=['staging','prod'] as const
@@ -33,6 +34,28 @@ export function revisionState(dir:string) {
 export function noRevision(dir:string) {
   const r=revisionState(dir)
   check(!r || ['done','cancelled'].includes(r.phase),'有在途改版，请用 revise 原编号 --status 查看')
+}
+
+function validationReference(dir:string,cur:string,work:string,r:State,digest:string) {
+  if (r.cardHash || r.restoreFrom===null || !previousEventSet(work,cur))return cur
+  // Pre-marker retire candidates have no restoreFrom. Only an exact copy of the immediate predecessor qualifies.
+  const id=r.restoreFrom??(r.retired?.length?r.base.runId:undefined)
+  if (!id || !/^[a-f0-9-]{36}$/.test(id))return cur
+  const root=folder(dir,id), archive=join(root,'previous'), file=join(root,'completed.json')
+  if (!existsSync(file) || !existsSync(archive) || realpathSync(archive)!==archive || realpathSync(file)!==file)return cur
+  const record=readJSON<State>(file)
+  if (record.id!==id || record.phase!=='done' || record.next?.runId!==id ||
+      record.base.digest!==digest || !!record.staging!==!!r.staging ||
+      (id===r.base.runId && record.next.digest!==r.base.digest))return cur
+  for(const t of activeTargets(r)){
+    const receipt=record[t], current=r[t]
+    if(!receipt || !current || receipt.target!==t || receipt.status!=='live' || receipt.step!=='release-status' ||
+        !receipt.taskId || receipt.resumeBlocked || receipt.gameId!==current.gameId ||
+        receipt.projectId!==current.projectId || receipt.profile!==current.profile ||
+        receipt.runId!==record.base.runId || receipt.digest!==digest || receipt.methodId!==record.base.methodId)return cur
+  }
+  assertDigest(archive,digest)
+  return archive
 }
 
 function match(r:State,g:Game,dir:string,finished=false){
@@ -188,7 +211,7 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
     check(prod,'首发正式端尚未完成')
     const latestDone=join(dir,'last-revision.json')
     const last=existsSync(latestDone)?readJSON<State>(latestDone):undefined
-    r={id:randomUUID(),phase:'editing',base:g.current,staging,prod}
+    r={id:randomUUID(),phase:'editing',base:g.current,staging,prod,restoreFrom:prior??(v.restore?last?.id:null)}
     match(r,g,dir)
     if(!v.card && existsSync(join(cur,'src/experiment.ts'))){
       const prior=folder(dir,r.base.runId), file=join(prior,'card.json')
@@ -300,7 +323,9 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
       copySource(work,temp)
       const useLegacy=!r.staging && deps.verify===validate &&
         !existsSync(join(cur,'scripts/check-workshop.mjs')) && !existsSync(join(temp,'scripts/check-workshop.mjs'))
-      r.evidence=useLegacy ? await validateLegacyBuild(temp,signal,log) : await deps.verify(temp,signal,log,cur)
+      const reference=useLegacy?cur:validationReference(dir,cur,temp,r,digest)
+      if(reference!==cur)log('已核验原签收快照，按整套历史底座复验恢复副本')
+      r.evidence=useLegacy ? await validateLegacyBuild(temp,signal,log) : await deps.verify(temp,signal,log,reference)
       if(c)checkBundle(temp,experiments(c).flatMap(x=>[x.epoch,x.revision]))
       if(r.evidence.core!=='verified')log(r.evidence.problem)
       check(r.evidence.core==='verified' || manual,'首个操作未自动证实，人工实测后可随 --check 给出 --core-evidence')
