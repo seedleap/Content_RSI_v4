@@ -7,6 +7,8 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 
 外层只负责调度。命令本身会看测评、制作、验收、返修和发布，详细规则见 [README](../../../README.md#制作与公开发布)。
 
+已有候选由制作人选择验证方式，可参考[本机试玩](../loopit-content-iteration/references/11-本机试玩.md)。该工具不会替代或触发新作制作、盲玩、正式验收及发布。
+
 ## 边界
 
 - 真实作品的命令都在主目录根路径执行，主目录是 `git worktree list` 的第一项，固定在 `main`。不要在开发 worktree 里制作。

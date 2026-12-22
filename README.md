@@ -292,6 +292,12 @@ npm ci
 - **新增检查的标准**　只收所有玩法都必须满足的底座约定。依赖摇杆、角色移动、帧率或特定界面结构的检查留给作品自写。
 - **合入时机**　`qa/` 属于底座，任何改动都会改变底座摘要，未签收的在途作品会被拒绝续作和复验。合入并同步主目录前，先确认没有这样的作品。
 
+## 制作人本机试玩
+
+在仓库根目录运行 `npm run -s playtest -- --source "$WORK" --out "$EVIDENCE" room core`。传入含 `server/dev.mjs` 的源码目录，工具会在临时副本启动本机房间，打开两台独立手机，按作品标记触控并保存同版结果。可只选 `core`、`room` 或 `screen`，指定 `--size 320x568` 和 `--locale en-US`。默认 400×580、zh-CN。
+
+也可传 `--url http://127.0.0.1:端口` 连接自己开的本地预览，或者从自写脚本导入 `withPlaytest`，自行决定场景、断言和证据。原有 `pnpm -s qa`、作品专用脚本、盲玩等入口保持独立。工具不签收或发布。使用方法和未覆盖范围见[本机试玩](.agents/skills/loopit-content-iteration/references/11-本机试玩.md)。
+
 ## 开发验证
 
 产线和提示词基于 [71ede4e](https://github.com/seedleap/Content_RSI_v3/commit/71ede4e4c923e4f1922b84c209b5a205077476c0) 整理，1214 底座同步自 [923f88a](https://github.com/seedleap/Content_RSI_v3/tree/923f88a266ef4c0419889c773cf45281f9ccbd15/method/foundation)。检出本仓库即可安装。制作新作无需原仓库或旧游戏库。带实验的制作和改版另需本机放置私有分流客户端，查数需要私有适配器。

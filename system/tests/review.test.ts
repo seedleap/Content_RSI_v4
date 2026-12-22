@@ -107,8 +107,10 @@ after(async () => {
   for (const child of servers) child.kill()
   await observer?.close()
   server?.close()
-  for (let i = 0; i < 60 && existsSync(socket); i++) await sleep(100)
-  rmSync(dirname(socket), {recursive: true, force: true})
+  if (process.platform!=='win32') {
+    for (let i = 0; i < 60 && existsSync(socket); i++) await sleep(100)
+    rmSync(dirname(socket), {recursive: true, force: true})
+  }
   rmSync(root, {recursive: true, force: true})
 })
 
