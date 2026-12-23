@@ -32,12 +32,13 @@ export type Game = {
 }
 export const now = ()=>new Date().toISOString()
 export function checkHash(){
-  return sha(['check.ts','foundation.ts','runtime.ts','touch.ts','roomCheck.ts'].map(f=>sha(readFileSync(join(import.meta.dirname,f)))).join('/'))
+  return sha(['check.ts','foundation.ts','publishedFoundation.ts','runtime.ts','touch.ts','roomCheck.ts'].map(f=>sha(readFileSync(join(import.meta.dirname,f)))).join('/'))
 }
 // 已被当前验收取代的旧方法。按它们建档、尚未签收的作品改用当前验收续作和复验。
 // e4e932f1 是 main 在 e1c63e5 至 f9ec566 之间的验收方法，底座与当前相同。当前验收只保留
 // 其中影响上线的几项。更早的方法搭配旧底座，仍由底座摘要拒绝。
 const superseded=new Set([
+  'f37f8f0ecd3d090b09c99ba736ecf6abbce5f3609711873864c8da4118fd4828', // 3c9f318，首次制作的底座和验收要求未变
   '5b8c91dbb40eac9226aa580a727a2d909b6f7618813d4ee20da6bfb7ee637c44', // 651379e，改版按签收底座验收前
   '70e30005df4b50f9e2781d8d97a60f5e5dff2a62b2298d3773ddbeabca707e9e', // ca19702，房间检查尚未附报错摘录
   '4ac94cca760730d9f1727043fe42db5f1b3f65b38dc8f0ec9c75c805658b4244', // 1530c88，验收视口调整前
