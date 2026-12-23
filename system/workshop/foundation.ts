@@ -1,6 +1,7 @@
 import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { copySource, digestSource, repo, sha } from './files.ts'
+import { hasPublishedFoundation } from './publishedFoundation.ts'
 
 const base = join(repo,'method/foundation/1214')
 
@@ -56,6 +57,20 @@ export function previousEventSet(work:string,current:string){
 }
 export function assertPinned(dir:string, current?:string) {
   const ref=revisionReference(current)
+  // Some imported releases have an independently verified service implementation.
+  // Keep the standard client, workshop and dev server pins. Never assemble a base
+  // out of individual historical files or carry the event upgrade into this path.
+  if (current && current!==base && ref===base) {
+    const diff=changedPinned(current)
+    const services=(name:string)=>name.startsWith('backend/') ||
+      (name.startsWith('server/') && name!=='server/dev.mjs')
+    if (diff.some(services) && diff.every(n=>services(n) || (n===events && older(fingerprint(current,n))))) {
+      const changed=pinnedFiles.filter(n=>!fingerprint(current,n) || fingerprint(dir,n)!==fingerprint(current,n))
+      if(changed.length)throw new Error('1214 底座缺少或改动了 '+changed.join('、')+'。请核对原签收版本')
+      if (!hasPublishedFoundation(current,dir))throw new Error('1214 底座缺少或改动了 '+diff.join('、')+'。历史签收、回拉记录或服务文件未通过核验')
+      return
+    }
+  }
   const changed = changedPinned(dir,ref).filter(n=>!(n===events && ref===current &&
     older(fingerprint(ref,n)) && (fingerprint(dir,n)===fingerprint(base,n) ||
       (fingerprint(ref,n)===previousEvents && fingerprint(dir,n)===positiveOnly))))

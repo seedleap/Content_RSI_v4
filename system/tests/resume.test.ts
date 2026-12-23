@@ -174,7 +174,8 @@ function superseded(dir:string,g:Game,checksHash=stricterChecks){
   return old
 }
 const beforeRevisionPins='5b8c91dbb40eac9226aa580a727a2d909b6f7618813d4ee20da6bfb7ee637c44'
-for(const hash of [stricterChecks,beforeRoomDiagnostics,beforeRevisionPins])
+const beforePublishedFoundation='f37f8f0ecd3d090b09c99ba736ecf6abbce5f3609711873864c8da4118fd4828'
+for(const hash of [stricterChecks,beforeRoomDiagnostics,beforeRevisionPins,beforePublishedFoundation])
 test(`a production recorded under ${hash.slice(0,8)} continues under the current acceptance`,async t=>{
   const {dir,g,author}=setup(t)
   const old=superseded(dir,g,hash)
