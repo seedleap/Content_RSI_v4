@@ -53,7 +53,7 @@ test('delivery, visible frame, local receipt and confirmed exposure are distinct
   const { checkExposure } = await import(helper.href)
   const calls=['delivery','render','exp_exposure'].map(stage=>({stage,opportunity:'one',accepted:true}))
   const seen={calls,opportunity:'one',painted:true,confirmed:true}
-  checkExposure(seen)
+  assert.equal(checkExposure(seen),'confirmed')
   assert.throws(()=>checkExposure({...seen,painted:false}), /visibleFrame/)
   assert.throws(()=>checkExposure({...seen,confirmed:false}), /confirmRender.result/)
   assert.throws(()=>checkExposure({...seen,calls:[calls[0],calls[2]]}), /render.missing/)
@@ -69,7 +69,10 @@ test('trusted early input may interrupt a delivered opportunity but cannot manuf
   const { checkExposure } = await import(helper.href)
   const delivery={stage:'delivery',opportunity:'first',accepted:true}
   const stopped={calls:[delivery],opportunity:'first',confirmed:false,interrupted:true}
-  checkExposure(stopped)
+  assert.equal(checkExposure(stopped),'unknown')
+  assert.equal(checkExposure({...stopped,painted:false}),'not_yet_visible')
+  assert.equal(checkExposure({...stopped,painted:true}),'visible_unconfirmed')
+  assert.equal(checkExposure({...stopped,painted:'scheduled'}),'unknown')
   assert.throws(()=>checkExposure({...stopped,confirmed:true}), /confirmRender.result/)
   assert.throws(()=>checkExposure({...stopped,calls:[delivery,{...delivery,stage:'render'}]}),/extraStage/)
   assert.throws(()=>checkExposure({...stopped,interrupted:false}), /render.missing/)

@@ -50,5 +50,12 @@ export function checkExposure({ calls, opportunity, painted, confirmed, interrup
   }
   assert.equal(events.length, expect.length, 'extraStageOrDuplicate')
   assert.equal(confirmed, !interrupted, 'confirmRender.result')
-  if (!interrupted) assert.equal(painted, true, 'visibleFrame')
+  if (!interrupted) {
+    assert.equal(painted, true, 'visibleFrame')
+    return 'confirmed'
+  }
+  // Only a frame captured before the interruption can establish prior visibility.
+  if (painted === true) return 'visible_unconfirmed'
+  if (painted === false) return 'not_yet_visible'
+  return 'unknown'
 }
