@@ -57,6 +57,25 @@ async function setup(c:Card, cleanup:(fn:()=>void)=>void,prod=true,legacy=false)
   return {raw,session,work,pins}
 }
 const paired:Card={...card,metric:{...milestone,missElement:'run_failed',outcomeVersion:2}}
+test('普通额度用完仍可分配，已绑定的整房结果可用余量，旧房和未登记事件不继承',{skip},async t=>{
+  for (const legacy of [false,true]) {
+    const metric={event:'gameplay_outcome',element:'complete',seconds:60}
+    const {raw,session}=await setup({...card,metric},fn=>t.after(fn),true,legacy)
+    const {game,state,bind}=session(7)
+    for (let i=0;i<8;i++)assert.ok(game.track('feedback_state','tap'))
+    assert.equal(game.track(metric.event,metric.element),false)
+    assert.ok(bind().ok)
+    const assignment=raw.at(-1)!.raw
+    assert.equal(game.track(metric.event,'another'),false)
+    assert.ok(game.track(metric.event,metric.element))
+    for (const field of ['rid','assigned_arm','play_inst']) {
+      assert.ok(assignment[field])
+      assert.equal(raw.at(-1)!.raw[field],assignment[field])
+    }
+    game.observe({...state,roomId:'changed'})
+    assert.equal(game.track(metric.event,metric.element),false)
+  }
+})
 test('只为新登记的房间双终局生成同一条归属路由',()=>{
   assert.equal(outcomeRegistration({...card,metric:{...milestone,missElement:'old'}}),
     outcomeRegistration({...card,metric:milestone}))

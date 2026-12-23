@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { autoRelease } from './release/automatic.ts'
-import { previousEventSet, upgradeOutcomeEvents } from './workshop/foundation.ts'
+import { previousEventSet, upgradeRevisionEvents } from './workshop/foundation.ts'
 import { latest, type Receipt } from './release/index.ts'
 import { check, checkBundle } from './release/loopit.ts'
 import { readPin } from './release/pin.ts'
@@ -16,7 +16,7 @@ import { logState, readGame, type Evidence, type Game, type Snapshot } from './w
 import { cleanEnv, run, safeLine, type Report } from './workshop/runtime.ts'
 import { verifyPlay } from './workshop/touch.ts'
 
-import { preflight, reschedule, bindCard, checkKit, prepareCard, verifyClient, experiments, groups, outcomeRegistration, type Card } from './trial.ts'
+import { preflight, reschedule, bindCard, checkKit, prepareCard, verifyClient, experiments, groups, type Card } from './trial.ts'
 type State = {
   id:string, phase:'editing'|'checked'|'publishing'|'switching'|'done'|'cancelled',
   restoreFrom?:string|null
@@ -261,6 +261,7 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
     if(plan)checkKit()
     mkdirSync(dirname(work),{recursive:true})
     copySource(source,work)
+    if(source===cur)upgradeRevisionEvents(work,cur)
     // 在候选内同步已知旧底座，恢复时也必须满足现行固定文件检查。归档原件始终不变。
     const events=join(work,'src/events.ts')
     if(existsSync(events) &&
@@ -292,7 +293,6 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
         }
         for(const file of ['experiment.ts','trial-state.ts','trial-client.ts'])rmSync(join(work,'src',file))
       }
-      if(outcomeRegistration(plan.card))upgradeOutcomeEvents(work)
       prepareCard(r,plan.card,work,undefined,true)
     }
     mkdirSync(join(dirname(work),'evidence'),{recursive:true})

@@ -91,7 +91,9 @@ game.track('action_result', 'drop', { height })
 
 - 允许 action_attempt、action_result、tutorial_state、goal_state、progress_opportunity、continuation_state、interaction_opportunity、challenge_start、cycle_complete、feedback_state、progress_apply_result、progress_restore_result、human_visibility。本作专用名用 `gameplay_` 加小写字母开头的小写英文、数字、下划线，总长不超过 48。仅在同一真实对局进入已连接的结束态后，还可报里程碑和三种结果事件 action_result、cycle_complete、progress_apply_result。
 - 按分析需求登记普通事件的 `raw` 字段。发布构建自动附加 `creative_rev`，不得在玩法或清单中占用。
-- 业务键以英文字母开头，仅用英文字母、数字、下划线。值限有限数、布尔、null 或枚举。枚举以英文字母或数字开头，后续可用英文字母、数字、下划线、点、冒号和连字符。禁止用户标识、凭据、聊天、原始操作流和存档。每秒最多 10 条、每分钟最多 120 条自定义事件。track 返回 true 只表示本地受理，未受理或上报失败都不补报。
+- 业务键以英文字母开头，仅用英文字母、数字、下划线。值限有限数、布尔、null 或枚举。枚举以英文字母或数字开头，后续可用英文字母、数字、下划线、点、冒号和连字符。禁止用户标识、凭据、聊天、原始操作流和存档。
+- 自定义事件共用滚动窗口。普通事件在每秒 8 条或每分钟 110 条时让出余量。关键结果、循环、已绑定的实验结果，以及成功调用 `firstAction` 或 `milestone` 后紧接的第一条同步业务事件，可使用余量。合计上限仍为每秒 10 条、每分钟 120 条。
+- 需要记录首操或里程碑详情时，在同一次回调里直接调用 `track` 即可。跨异步等待、刷新会话状态或暂停后不继承余量。`track` 返回 true 只表示本地受理。未受理时可立即查 `trackError()`。底座不缓存或重放旧事件。
 
 ## 作品随包实验
 
