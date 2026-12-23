@@ -12,7 +12,7 @@ test('design links and optional review resources share text without recording a 
   const record = join(dir, 'views')
   const read = (path:string) => readFileSync(join(repo,path),'utf8')
   const refs = '.agents/skills/loopit-content-iteration/references/'
-  const uris = read('method/prompts/create.md').match(/design:\/\/[a-z]+/g)!
+  const uris = ['play','growth','return'].map(name => 'design://'+name)
   const requests = [{method:'resources/list'}, ...[...uris,'design://unknown'].map(uri =>
     ({method:'resources/read',params:{uri}}))]
   const child = spawnSync(process.execPath, ['--experimental-strip-types',join(repo,'system/review/mcp.ts')], {

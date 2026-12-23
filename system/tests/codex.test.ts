@@ -95,13 +95,18 @@ process.exitCode = mock.code
 
 test('each round gets only its dispatch note and integration resumes the original session', () => {
   const actor = { model:'fixture-only', effort:'high' }
-  const first = codexArgs('/draft', actor), next = codexArgs('/work', actor, id, 'integrate')
+  const first = codexArgs('/draft', actor), joined = codexArgs('/work', actor, id, 'multiplayer'), next = codexArgs('/work', actor, id, 'integrate')
   assert.ok(!first.includes('resume'))
   assert.deepEqual(next.slice(-3), ['resume', id, '-'])
   assert.doesNotMatch(note(first), /1214|loopit|底座|接入|INTEGRATION/i)
   assert.match(note(next), /封存.*loopit\//)
+  // The multiplayer round continues the same session and still hears nothing about the platform.
+  assert.deepEqual(joined.slice(-3), ['resume', id, '-'])
+  assert.match(note(joined), /封存/)
+  assert.doesNotMatch(note(joined), /1214|loopit|底座|接入|INTEGRATION|ROOM_CHECK/i)
+  assert.throws(() => codexArgs('/work', actor, undefined, 'multiplayer'), /原会话/)
   // Writers run without a sandbox or play instructions. The original sentence is their reading boundary.
-  for (const args of [first, next]) {
+  for (const args of [first, joined, next]) {
     assert.equal(args[args.indexOf('--sandbox') + 1], 'danger-full-access')
     assert.ok(!args.some(arg => arg.startsWith('sandbox_workspace_write.')))
     assert.ok(note(args).endsWith(boundary))
@@ -112,11 +117,11 @@ test('each round gets only its dispatch note and integration resumes the origina
   assert.match(note(next), /需要时可用 review_watch 和 review_frame 回看测评原视频/)
   for (const text of [note(first), note(next)]) assert.doesNotMatch(text, /review_open|review_close/)
   // The outer layer only dispatches. Neither note repeats a sentence of the prompts.
-  const sentences = ['create', 'integrate'].flatMap(name =>
+  const sentences = ['create', 'multiplayer', 'integrate'].flatMap(name =>
     readFileSync(join(repo, 'method/prompts', name + '.md'), 'utf8').split(/[。\n]/))
     .map(s => s.trim()).filter(s => s.length >= 8)
   assert.ok(sentences.length > 20)
-  for (const text of [note(first), note(next)]) for (const s of sentences) assert.ok(!text.includes(s), s)
+  for (const text of [note(first), note(joined), note(next)]) for (const s of sentences) assert.ok(!text.includes(s), s)
   assert.throws(() => codexArgs('/draft', actor, id, 'create'), /新开会话/)
   assert.throws(() => codexArgs('/work', actor, undefined, 'integrate'), /原会话/)
   // resume hands an interrupted round one back to its own session, with the same closed note.

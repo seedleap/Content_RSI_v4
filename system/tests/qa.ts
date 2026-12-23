@@ -66,14 +66,23 @@ export function checkQa(project:string, env:Record<string, string|undefined>) {
   assert.equal(report.length, 7, all.stdout)
   assert.match(report[0], /^core 通过（\d+ 秒） 1 步触控后记录首个核心操作 tap$/)
   assert.match(report[1], /^room 通过（\d+ 秒）$/)
-  assert.match(report[2], /^full 通过（\d+ 秒） 可见昵称 8\/8$/)
+  assert.match(report[2], /^full 通过（\d+ 秒） 可见昵称 \d+\/255$/)
   assert.match(report[3], /^offline 通过（\d+ 秒）$/)
   assert.match(report[4], /^layout 通过（\d+ 秒） 拼图 \.screenshots\/qa\/layout-\*\.jpg/)
   assert.match(report[5], /^pair 通过（\d+ 秒） 自写套件可用$/)
   assert.equal(report[6], '自测合计：6 通过，0 未通过，0 跳过')
-  for (const name of ['layout-400', 'layout-390', 'layout-430', 'layout-counter', 'core-ready', 'room-a', 'full-8', 'offline-back'])
+  for (const name of ['layout-400', 'layout-390', 'layout-430', 'layout-counter', 'core-ready', 'room-a', 'full-room', 'offline-back'])
     assert.ok(existsSync(join(project, '.screenshots/qa', name + '.jpg')), name)
   assert.match(readFileSync(join(project, '.screenshots/qa/core.log'), 'utf8'), /^本机房间 http:\/\/127\.0\.0\.1:\d+\/$/m)
+
+  // 每房人数由作品自定，满房自测按它坐满。
+  const rules = join(project, 'server/rules.ts'), sized = readFileSync(rules, 'utf8')
+  try {
+    writeFileSync(rules, sized.replace('maxPlayers: 255,', 'maxPlayers: 2,'))
+    const full = run('full')
+    assert.equal(full.status, 0, full.stdout + full.stderr)
+    assert.match(lines(full.stdout)[0], /^full 通过（\d+ 秒） 可见昵称 2\/2$/)
+  } finally { writeFileSync(rules, sized) }
 
   // 改坏的作品要给出能直接定位的一行，而不是只说失败。
   const source = readFileSync(game, 'utf8')

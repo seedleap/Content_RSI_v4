@@ -6,7 +6,7 @@ import { hasPublishedFoundation } from './publishedFoundation.ts'
 const base = join(repo,'method/foundation/1214')
 
 export function checkFoundation(dir:string) {
-  for (const name of ['INTEGRATION.md','server/rules.ts','server/capacity.test.ts','server/dev.mjs',
+  for (const name of ['INTEGRATION.md','server/rules.ts','server/dev.mjs',
     'src/continuity.ts','src/prejoinPractice.ts','src/RoomNotice.tsx','src/startupTiming.ts',
     'server/presence.ts','server/shared/pose.ts','src/presence.ts',
     'server/cloudSave.ts','backend/src/handler.ts','backend/dock.indexes.json']) {
@@ -21,7 +21,7 @@ export const pinnedFiles = [
   'src/continuity.ts','src/prejoinPractice.ts','src/RoomNotice.tsx','src/presence.ts',
   'src/room/dockSandbox.ts','src/room/gameRoom.ts','src/room/gameSession.ts','src/room/managedSession.ts',
   'src/room/roomConnection.ts','src/room/useGameRoom.ts',
-  'server/game.ts','server/presence.ts','server/cloudSave.ts','server/cloudSave.test.ts','server/capacity.test.ts',
+  'server/game.ts','server/presence.ts','server/cloudSave.ts','server/cloudSave.test.ts',
   'server/dev.mjs','server/room/dock.ts','server/room/foundation.ts','server/room/persist.ts','server/shared/pose.ts',
   'backend/src/handler.ts','backend/dock.indexes.json','scripts/check-workshop.mjs',
 ]
@@ -32,7 +32,7 @@ const fingerprint = (dir:string, name:string) => {
 const changedPinned = (dir:string, reference=base) => pinnedFiles.filter(name => fingerprint(dir,name) !== fingerprint(reference,name))
 // 10f83fa（SDK retry 更新前）的完整 1214 固定文件集合。只在改版时接受已经核过
 // 正式回执和源码摘要的 current；按整套匹配，不能逐文件混用两个底座。
-const beforeSdkRetry='f8f89caa0ec7322f09c22096df3c21783adeaa0fb6e8e488dd6808e98858081e'
+const beforeSdkRetry='40ab382efd9376b9f01a8c55ee12d10ccdb4537a1dbe58789668cf04a04c85c3'
 const previousEvents='9325b62e71ff8e28e15b9bf13900ec5a7563903dd076ef320535cebac01db88f'
 const positiveOnly='77c075507ad9a0892ba2aaca535f3a012cf940cf47e8e911e5be025fa5116627'
 const pairedRoom='119d39e3a9b5f1d854648782e87e2e23543715215ba34e5b4a172d0bd6ba4f32'

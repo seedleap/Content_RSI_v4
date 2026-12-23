@@ -53,7 +53,7 @@ test('audit checks only the pinned foundation, the release materials and the sta
   writeFileSync(manifest, original.replace('&& pnpm test ', '&& '))
   assert.throws(() => audit(cwd), /构建与测试入口/)
   writeFileSync(manifest, original)
-  for (const part of ['src/continuity.ts','src/presence.ts','server/presence.ts','server/shared/pose.ts','server/capacity.test.ts',
+  for (const part of ['src/continuity.ts','src/presence.ts','server/presence.ts','server/shared/pose.ts',
     'backend/src/handler.ts','backend/dock.indexes.json','server/cloudSave.ts']) {
     const file = join(cwd, part), body = readFileSync(file)
     rmSync(file)
@@ -108,6 +108,19 @@ test('changed foundation files are compared byte for byte and restored in place,
   symlinkSync(join(cwd, '..', 'elsewhere'), join(cwd, 'server/room'))
   assert.throws(() => restorePinned(cwd), /server\/room 被替换/)
   assert.deepEqual(readdirSync(join(cwd, '..', 'elsewhere')), [])
+})
+
+test('each game sets its own room size: nothing in the foundation or its guide fixes or checks a number', t => {
+  const cwd = fresh(t), rules = join(cwd, 'server/rules.ts'), body = readFileSync(rules, 'utf8')
+  writeProbe(cwd)
+  for (const size of ['1', '3', '40']) {
+    writeFileSync(rules, body.replace('maxPlayers: 255,', 'maxPlayers: ' + size + ','))
+    assert.ok(readFileSync(rules, 'utf8').includes('maxPlayers: ' + size + ','))
+    audit(cwd)
+  }
+  assert.ok(!existsSync(join(cwd, 'server/capacity.test.ts')))
+  for (const file of [join(cwd, 'INTEGRATION.md'), ...['create', 'multiplayer', 'integrate'].map(name => join(repo, 'method/prompts', name + '.md'))])
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /\d+ 人|\d+ 个(座位|独立客户端)|MAX_PLAYERS_PER_ROOM/, file)
 })
 
 test('the pinned list matches the foundation and INTEGRATION.md and covers both RoomKits', () => {

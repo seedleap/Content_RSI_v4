@@ -30,10 +30,10 @@ async function blind(req:Request){
   return {id:a,result:'无法观看测评',tokens:undefined}
 }
 
-function setup(t:TestContext){
+function setup(t:TestContext,multiplayer=false){
   const root=mkdtempSync(join(tmpdir(),'Content_RSI_v4-resume-'))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
-  const g=create(root,link,actor,{id:'sample',localOnly:true})
+  const g=create(root,link,actor,{id:'sample',localOnly:true,multiplayer})
   const dir=gamePath(root,g.gameId)
   const events=()=>readFileSync(join(dir,'runs.jsonl'),'utf8').trim().split('\n').map(s=>JSON.parse(s))
   const ledger=()=>readFileSync(join(dir,'game.json'))
@@ -249,6 +249,39 @@ test('finished turns are skipped and an unfinished integration continues in work
   assert.equal(again[0].compact,false)
   assert.equal(done.status,'ready')
   assert.equal(readFileSync(join(dir,'current','README.md'),'utf8'),'partial')
+})
+
+test('an interrupted multiplayer round continues in work/, and a finished one is never sent again',async t=>{
+  const {dir,g,author,stop,events}=setup(t,true)
+  const wanted=readFileSync(join(repo,'method/prompts/multiplayer.md'),'utf8').trim()
+  const work=join(dir,'work'), halt=stop()
+  await assert.rejects(runTurns(dir,g,halt.signal,noop,async req=>{
+    if(req.phase==='create')return author(req)
+    writeFileSync(join(req.cwd,'lan.mjs'),'half')
+    return halt.now()
+  },passed),/任务已停止/)
+  assert.equal(readGame(dir).run.phase,'multiplayer')
+  await assert.rejects(resumeCheck(dir,readGame(dir),signal,noop,never,passed),/接入回合已完成/)
+  // The round finishes, but its output occupies the folder reserved for the foundation.
+  const second:Request[]=[]
+  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,async req=>{
+    second.push(req)
+    assert.equal(readFileSync(join(req.cwd,'lan.mjs'),'utf8'),'half')
+    mkdirSync(join(req.cwd,'loopit'))
+    writeFileSync(join(req.cwd,'loopit','own.txt'),'mine')
+    return author(req)
+  },passed),/预留的 loopit/)
+  assert.deepEqual(second.map(c=>[c.phase,c.cwd,c.resumed,c.compact]),[['multiplayer',work,true,false]])
+  assert.ok(continued(second[0],wanted))
+  assert.equal(readFileSync(join(work,'loopit','own.txt'),'utf8'),'mine')
+  // Moved aside, integration starts fresh without repeating the multiplayer round.
+  rmSync(join(work,'loopit'),{recursive:true})
+  const last:Request[]=[]
+  const done=await resumeTurns(dir,readGame(dir),signal,noop,async req=>{last.push(req);return author(req)},passed)
+  assert.deepEqual(last.map(c=>[c.phase,c.cwd,c.resumed,c.compact]),[['integrate',work,false,true]])
+  assert.equal(last[0].prompt,integration)
+  assert.equal(done.status,'ready')
+  assert.equal(events().filter(e=>e.action==='multiplayer').length,1)
 })
 
 test('an interrupted check reruns locally without dispatching or spending the repair',async t=>{

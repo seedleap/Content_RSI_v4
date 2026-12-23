@@ -14,7 +14,7 @@ import { cleanEnv, run, safeLine } from './workshop/runtime.ts'
 export const suites = {
   core: '进入游戏、入房与首个核心操作',
   room: '双人互见、断线回座和离座',
-  full: '八人满房、第九人分房与回座',
+  full: '按本作人数满房、超员分房与回座',
   offline: '练习、掉线与恢复。验证进度需本作钩子',
   layout: '多语言、卡片与全屏拼图。画布内容由制作人看图核实'
 }

@@ -5,9 +5,10 @@ import { assertDigest, copySource, readJSON, repo, sha, validGame, writeJSON } f
 import { foundationDigest } from './foundation.ts'
 
 export type Actor = { model:string, effort:string }
-// blind 是接入后盲玩的原句提示词。只有建档时启用盲玩的作品才有，旧作品续作不补做。
+// multiplayer 是第二轮本地多人的提示词，blind 是接入后盲玩的原句提示词。建档时启用才有，旧作品续作不补做。
 type Method = {
-  actor:Actor, create:string, integrate:string, foundationHash:string, checksHash:string, blind?:string
+  actor:Actor, create:string, integrate:string, foundationHash:string, checksHash:string,
+  multiplayer?:string, blind?:string
 }
 // 本作制作中的盲玩结果。played 时报告在 runs/<runId>/blind.md，原会话的答复在 reply.md。
 export type BlindRecord = {runId:string, status:'played'|'skipped', thread?:string, problem?:string, changed?:boolean}
@@ -23,7 +24,7 @@ export type Game = {
   pendingLocalMake?:string,
   status:'creating'|'prototype'|'integrating'|'checking'|'ready'|'failed'|'blocked'|'interrupted',
   run:{
-    runId:string, methodId:string, phase:'create'|'integrate'|'done',
+    runId:string, methodId:string, phase:'create'|'multiplayer'|'integrate'|'done',
     repairs:number, inputTokens:number|null, outputTokens:number|null
   },
   prototype?:Snapshot, current?:Snapshot, problem?:string, evidence?:Evidence & Legacy & {digest:string},
@@ -56,11 +57,12 @@ export function heldReason(g:Game){
   if(e?.core==='verified')return
   return '首个核心操作未经工坊回放证实，未自动公开。人工试玩确认后运行 publish。'+(e?.problem??'缺少验收证据')
 }
-export function beginRun(dir:string, actor:Actor, opts:{blind?:boolean}={}):Game['run'] {
+export function beginRun(dir:string, actor:Actor, opts:{multiplayer?:boolean,blind?:boolean}={}):Game['run'] {
   const prompt=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8')
   const method:Method={
     actor,create:prompt('create'),integrate:prompt('integrate').trim(),
     foundationHash:foundationDigest(),checksHash:checkHash(),
+    ...(opts.multiplayer ? {multiplayer:prompt('multiplayer').trim()} : {}),
     ...(opts.blind ? {blind:prompt('blind').trim()} : {}),
   }
   writeJSON(join(dir,'method.json'),method)

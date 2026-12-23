@@ -1,6 +1,6 @@
 import { realpathSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { assertDigest, copySource, digestSource, nextGameId, validGame } from './files.ts'
 import { checkHash, knownChecks, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
 import { foundationDigest, installBase, restorePinned } from './foundation.ts'
@@ -33,8 +33,8 @@ export function bind(g:Game, id?:string){
   g.threadId=id
 }
 
-// blind 为真时接入后自动盲玩，提示词随方法记录固定。make 总是开启，旧作品没有这一步。
-export function create(root:string,link:string,actor:Actor,opts:{id?:string,title?:string,localOnly?:boolean,card?:string,blind?:boolean}={}){
+// multiplayer 在接入前加一轮本地多人，blind 在接入后自动盲玩，提示词随方法记录固定。make 总是开启，旧作品没有这两步。
+export function create(root:string,link:string,actor:Actor,opts:{id?:string,title?:string,localOnly?:boolean,card?:string,multiplayer?:boolean,blind?:boolean}={}){
   const url=reviewLink(link)
   mkdirSync(root,{recursive:true})
   const at=now(), gameId=opts.id??nextGameId(root,new Date(at))
@@ -46,7 +46,7 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,titl
   const temp=mkdtempSync(join(root,'.new-'))
   try{
     const g:Game={schemaVersion:1,gameId,title,url,localOnly:opts.localOnly,createdAt:at,updatedAt:at,status:'creating',
-      run:beginRun(temp,actor,{blind:opts.blind})}
+      run:beginRun(temp,actor,{multiplayer:opts.multiplayer,blind:opts.blind})}
     if(opts.localOnly===true)g.pendingLocalMake=g.run.runId
     if(opts.card)registerLaunch(temp,g,opts.card)
     logState(temp,g,'started')
@@ -56,8 +56,9 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,titl
 }
 
 // The only source of session prompts, sent verbatim. Round one sees the creative
-// prompt and the review. Integration opens to the original session only over the
-// sealed, intact prototype. A forged ledger or a reopened round one is refused.
+// prompt and the review. Local multiplayer and integration open to the original session
+// only over the sealed, intact prototype, and the foundation only with integration.
+// A forged ledger or a reopened round one is refused.
 export function instructions(dir:string,g:Game){
   const method=readMethod(dir,g.run.methodId)
   const {actor}=method
@@ -69,11 +70,15 @@ export function instructions(dir:string,g:Game){
       throw new Error('首轮提示词必须且只能包含一个测评链接占位符')
     return {phase,work:workPath(dir,g),prompt:method.create.replace('{{review_url}}',()=>g.url),actor}
   }
-  if(!g.prototype)throw new Error('原型尚未封存，不开放底座和接入要求')
-  if(!g.threadId)throw new Error('缺少原会话，停止接入')
+  if(!g.prototype)throw new Error('原型尚未封存，不开放后续要求')
+  if(!g.threadId)throw new Error('缺少原会话，停止制作')
   assertDigest(join(dir,'prototype'),g.prototype.digest)
   const work=workPath(dir,g)
-  if(!lstatSync(work,{throwIfNoEntry:false})?.isDirectory())throw new Error('接入副本缺失，停止接入')
+  if(!lstatSync(work,{throwIfNoEntry:false})?.isDirectory())throw new Error('工作副本缺失，停止制作')
+  if(phase==='multiplayer'){
+    if(!method.multiplayer)throw new Error('方法记录里没有本地多人提示词')
+    return {phase,work,prompt:method.multiplayer,actor}
+  }
   return {phase,work,prompt:method.integrate+launchInstruction(dir,g),actor}
 }
 // A stop requested by the user is not a verdict. Keep it apart so resume can rerun the step.
@@ -116,27 +121,59 @@ export function savePrototype(dir:string,g:Game) {
   }finally{rmSync(tmp,{recursive:true,force:true})}
 }
 
-export function integrate(dir:string,g:Game) {
-  if(!g.prototype || g.run.phase!=='create' || g.current)throw new Error('仅可接入已封存的新作原型')
-  bind(g,g.threadId)
+function copyPrototype(dir:string,g:Game,prepare=(_folder:string)=>{}){
   const work=join(dir,'work')
-  const method=readMethod(dir,g.run.methodId)
   const tmp=mkdtempSync(join(dir,'.integration-'))
   try{
     copySource(join(dir,'prototype'),tmp)
-    assertDigest(tmp,g.prototype.digest)
-    installBase(tmp)
-    assertDigest(join(tmp,'loopit'),method.foundationHash)
-    installLaunch(dir,g,join(tmp,'loopit'))
+    assertDigest(tmp,g.prototype!.digest)
+    prepare(tmp)
     // Only an untouched copy from an interrupted switch may stand in for a fresh one.
     const copied=lstatSync(work,{throwIfNoEntry:false})
     if(copied && (!copied.isDirectory() || digestSource(work)!==digestSource(tmp)))
       throw new Error('工作副本已有文件，拒绝覆盖')
     if(!copied)renameSync(tmp,work)
-    g.run.phase='integrate'
-    g.status='integrating'
-    delete g.problem
-    logState(dir,g,'integrating')
+  }finally{rmSync(tmp,{recursive:true,force:true})}
+}
+
+// 第二轮只有原型副本，看不到底座。接入时才把底座放进同一个工作副本。
+export function startMultiplayer(dir:string,g:Game){
+  if(!g.prototype || g.run.phase!=='create' || g.current)throw new Error('仅可在已封存的新作原型上做本地多人')
+  bind(g,g.threadId)
+  copyPrototype(dir,g)
+  g.run.phase='multiplayer'
+  delete g.problem
+  logState(dir,g,'multiplayer-started')
+}
+
+export function integrate(dir:string,g:Game) {
+  const joined=g.run.phase==='multiplayer'
+  if(!g.prototype || (g.run.phase!=='create' && !joined) || g.current)throw new Error('仅可接入已封存的新作原型')
+  bind(g,g.threadId)
+  const method=readMethod(dir,g.run.methodId)
+  const install=(folder:string)=>{
+    installBase(folder)
+    assertDigest(join(folder,'loopit'),method.foundationHash)
+    installLaunch(dir,g,join(folder,'loopit'))
+  }
+  if(joined)addFoundation(join(dir,'work'),install)
+  else copyPrototype(dir,g,install)
+  g.run.phase='integrate'
+  g.status='integrating'
+  delete g.problem
+  logState(dir,g,'integrating')
+}
+// Prepared aside and moved in with one rename. A crash before the ledger leaves the
+// identical foundation, which is adopted. Anything else there came from round two.
+function addFoundation(work:string,install:(folder:string)=>void){
+  const tmp=mkdtempSync(join(dirname(work),'.integration-'))
+  try{
+    install(tmp)
+    const fresh=join(tmp,'loopit'), dest=join(work,'loopit')
+    const present=lstatSync(dest,{throwIfNoEntry:false})
+    if(present && (!present.isDirectory() || digestSource(dest)!==digestSource(fresh)))
+      throw new Error('本地多人版本占用了预留的 loopit/，请移开该目录后续作')
+    if(!present)renameSync(fresh,dest)
   }finally{rmSync(tmp,{recursive:true,force:true})}
 }
 

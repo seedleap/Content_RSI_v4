@@ -6,11 +6,10 @@ export { ROOM_NAME } from './shared/protocol.js'
 // 这里只扩展同房可见的摘要。个人帧和回执写到 state.personal(房间确认的座位 ID)。
 export class GameState extends PresenceState {}
 
-const capacity = Number(process.env.MAX_PLAYERS_PER_ROOM)
 const gameplay: GameRules<GameState, Input> = {
   start: 'auto',
   minPlayers: 1,
-  maxPlayers: Number.isInteger(capacity) && capacity > 0 ? Math.min(8, capacity) : 8,
+  maxPlayers: 255, // 房间组件能表示的最大值
   createState: () => new GameState(),
   setupRound() {},
   addPlayer() {},

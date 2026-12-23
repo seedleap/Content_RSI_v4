@@ -6,7 +6,7 @@
 
 - 保留 App、useSession、RoomNotice、continuity、prejoinPractice、RoomKit、启动脚本与 server/dev.mjs。关键资源加载后即可试玩。玩家在前台、房间已开局且本人进度可用时，App 立即把试玩的 Game 换成正式的 Game。房间、资源和埋点保留。不必等试玩演完、弹确认框或再点开始。
 - 正式局中途断线可继续练习，回座不重建 Game。断线后底座自动重连，玩家只看到“重连中”：SDK 先恢复原座位，座位失效后底座在前台按原请求重新进入，回到原房还是进了新房间都不另作提示。朋友的邀请进不去时有“匹配其他房间”按钮。同一标签页刷新或重开时先回自己上一间房，回不去就直接匹配。切后台或主动离开就停止重连。连接、读档、重试和恢复的五语提示由底座统一处理。
-- 顶部胶囊与安全区由底座提供。背景铺满，两个安全区同级，不再整体减一行。只给短指引标 data-lp-guide，联网提示会临时隐藏它。正式局用 game.playState.notify(文案, 毫秒, 去重键) 排队显示反馈，explain(文案) 可短暂解释操作要求。可用 --lp-notice-y 和 --lp-notice-width 让出操作区。所有重要信息都有对应的本地化文字。
+- 顶部胶囊与安全区由底座提供。背景铺满，两个 data-lp-hud 安全区同级，右上避开官方胶囊，不再整体减一行。只给短指引标 data-lp-guide，联网提示会临时隐藏它。正式局用 game.playState.notify(文案, 毫秒, 去重键) 排队显示反馈，explain(文案) 可短暂解释操作要求。可用 --lp-notice-y 和 --lp-notice-width 让出操作区。所有重要信息都有对应的本地化文字。
 - 画面清晰度由 src/renderQuality.ts 统一，保留它和 main.tsx 里最先的导入。按设备原生像素比渲染，低于 2 按 2，高于 3 按 3，区间内保留原值，WebGL 一律开抗锯齿。three.js（含 R3F 和 scene3d）与 Babylon 的像素比在引擎内固定为这个倍率，作品里的封顶、按帧率或像素预算降档都不生效，不必再写。2D 画布和其他引擎按 window.devicePixelRatio 原值设置后备尺寸，它已是这个倍率，不要再封顶。Runtime 画布辅助传 maxPixelRatio: 3。帧率不足时精简模型、阴影和后处理，不降分辨率。
 
 ## 可选的本机试玩
@@ -32,11 +32,11 @@ play?.finish()  // 动作结束或取消时
 
 5. 正式动作提交后断线，底座显示“结果待确认”。只读已有服务端快照的进行中记录和最终结果。完成则保留一次，确认未收到则明确告知未计入。服务器明确拒绝且允许当场重试时用 play.reject()。等待时允许玩家结束演出并继续练习，play.finish() 会保留待确认标记。晚到结果用 play.confirm() 和 notify，不打断正在进行的练习。无需新增离线账本、缓存队列或存档字段。
 6. 保留 enter_game、room_joined。仅在正式操作生效和真实里程碑时调用 game.firstAction、game.milestone。保留底座测试并在 server/ 增加 *.test.ts，用两个真实房间客户端分别操作，检查双向可见的玩法变化及练习不写进度。
+7. 震动用 `@seedleap/loopit-runtime` 的 `const { vibrate } = useVibration()`，触发时调用 `vibrate('light')`，强度和类型可选 light、medium、heavy、success、warning、error。设备不支持或应用在后台时不震动，也不抛错。
 
 ## 移动与多人同步
 
 - 人物和镜头使用同一个本地展示位置。摇杆、寻路、出手和跳跃按下就给可撤销的画面反馈，结算等正式回执。不要用「上次操作已发出」锁住渲染或后续移动。松手、取消、切后台、换座都要清掉旧手势。
-- 单指拖动自由镜头以实际视角为准，左滑向左看、右滑向右看、上滑抬头、下滑低头，第一人称等模式同样如此，拖地图、瞄准等玩法不受此限。
 - 点地移动参考 `SharedScene` 与 `server/shared/movement.ts`。每个角色单独创建 `createRoute<T>()`，接受目标后 `start(goal, nowMs)`，每帧 `advance(nowMs, walk)`，碰撞步长用秒，抵达时返回 true。延迟只限制本次推进量，不能用收包间隔取消已确认的目标。手动接管、目标失效、重置或换房时调用 `cancel()`。服务端需要持续寻路时，在自己的模拟时钟里用经过校验的目标推进，断线停止正式操作，恢复后重新核对目标。展示时钟不能积累奖励。
 - 有持续方向输入时，可每帧调用 `game.presence.steering.sample(nowMs,x,z,sendDirection)`。零到移动和松开立刻发送，持续移动最多每 100 毫秒采样一次。仅在正式可操作时采样，`sendDirection` 只发送当前方向，单独校验，不能覆盖结算回执或触发奖励。配合 `game.onInputReset(game.presence.steering.reset)` 并在卸载时解绑。服务端要为失联的持续输入设置失效条件。没有连续方向输入的作品不必发送空更新。
 - 位置只作展示，用 `game.publishPose` 逐帧提交最新值，底座限频并抑制静止和细小抖动。远端角色才做插值。
@@ -68,7 +68,7 @@ play?.finish()  // 动作结束或取消时
 - 首屏进房后就能看到自己和同房玩家。保留 PresenceState、withPresence、App 的昵称层和 useSession。SharedScene.tsx 是可运行的二维示例，有人物或载具时把同步接到原作模型，移除示例。纯棋盘、点按等无角色玩法可用带昵称的座位形象展示实时状态。
 - 每帧读取最新的 `game.showPlayers` 和 `const snap = game.latest()`。已入座且在前台就展示同房玩家，别等存档、计分资格或对方操作。等待入座和掉线练习时隐藏远端角色，保留本地练习。用 `game.canAct` 控制正式操作。
 - 按 `snap.room.players` 的 sessionId 增删角色，用 `snap.room.me.sessionId` 识别自己。首个位置到达前按 seat 错开出生点。保留 useSession 的 bindPresence，让 RoomKit 从入座起就能恢复原座位。重连读回最新位置，离座或换房时清掉旧模型和插值，不能按昵称或座位号复用角色。
-- 用 `game.publishPose({x,y,z,yaw})` 逐帧交给底座当前正式角色的世界坐标和朝向，底座限频发送。对端读 `snap.poses.get(sessionId)` 并平滑更新模型。只作展示，不能参与判定或结算。不得上传练习轨迹。若玩法已有权威位置同步，直接用权威位置。避免加入时双方出生点重叠。远处或不同地图的伙伴给出可定位的提示。
+- 用 `game.publishPose({x,y,z,yaw})` 逐帧交给底座当前正式角色的世界坐标和朝向，底座限频发送。对端读 `snap.poses.get(sessionId)` 并平滑更新模型。只作展示，不能参与判定或结算。不得上传练习轨迹。若玩法已有权威位置同步，直接用权威位置。避免加入时双方出生点重叠。
 - 镜头更新后调用 `game.presence.draw(snap.room, heads)`。heads 是本帧可见角色的 `{sessionId,x,y}` 数组，含自己。坐标为头顶在整个舞台的比例，左上为 (0,0)，右下为 (1,1)。三维投影后用 (ndc.x+1)/2 和 (1-ndc.y)/2，排除镜头背面与裁剪范围外的点。隐藏场景传空数组。昵称层自动跟随房间补名，不拦触控，--lp-head-z 可调层级。
 - 昵称以服务器的玩家名单为准。资料未到时先显示房间分配的名字，资料到达后自动更新两端。不要把昵称送进翻译、替换为“我”或写成 HTML。
 - 用两个独立浏览器确认房间号相同。先让一人移动，再让另一人加入，核对双方模型和昵称跟随。入座后 5 秒内短断网，恢复后核对双方 sessionId 不变、无重复角色、仍能互见移动。退出后对方屏幕上的角色和昵称一起消失。仅有房间人数、榜单、作品或固定替身不通过。
@@ -111,16 +111,16 @@ game.track('action_result', 'drop', { height })
 4. 实验包独立限流，每秒 10 条、每分钟 120 条，与普通事件各自计数。实验版本不会被普通事件的构建摘要覆盖。字段定义由统一源生成，切勿手改或旁路上报。
 5. 在同一发送回调处理 `trialSchema.cancellation.event`，只对已登记的撤销原因投影，用 `game.track('gameplay_experiment','revoke',packet)` 发送并在清单登记。切号、身份失证、房间实验换房由原实例撤销原页，切号标志分别为 true、null、false。普通跳过不撤销。保留原分配和曝光分母，撤销不产生新机会。投递未知先核原回执，只有确认未送达才能用原键重试。回退、错交付和错绘仅保留为反证，不再确认同一机会的曝光。行动、结算等其他事件沿用已有入口。
 
-## 8 人同房
+## 同房人数
 
-- 沿用 server/rules.ts 的单人自动开局和 8 个座位。房间由服务端限员，第 9 人通过正常匹配进入另一房间。保留宿主的 MAX_PLAYERS_PER_ROOM 限制，不用本地假玩家凑数。满房时保留断线玩家的座位，重连复用身份。
-- 8 人同时在线也能看到同房玩法变化。长名单允许滚动，不挤占主要操作区。人数提醒只由宿主胶囊展示。
-- 保留 server/capacity.test.ts。这个测试通过本地房间和 9 个独立客户端验证分房、重连、跨房隔离。还要另写游戏专属的双端玩法测试。
+- 每房人数由作品自定，对应 server/rules.ts 的 `maxPlayers`。单人自动开局。
+- 满员后由服务端锁房，再来的人通过正常匹配进入另一房间。打开带房号的链接而该房已满时进不去，由底座提供“匹配其他房间”。断线玩家的座位默认保留 20 秒，期间仍计入人数，及时重连沿用原身份，过期后让出。
+- 人数提醒只由宿主胶囊展示。
 
 ## 本机自测套件
 
 - `pnpm -s qa` 跑完底座的通用自测，`pnpm -s qa room layout` 只跑指定套件，`pnpm -s qa --list` 列出套件。每个套件用独立的本机房间和浏览器，终端只回一行结论。明细、截图和拼图在 `.screenshots/qa/`，这个目录不进封存。未通过时先看那一行，需要时再看 `<套件>.log` 和失败截图。
-- 通用套件只依赖底座的标记和事件，不含玩法假设，接入后不写任何代码就能跑。`core` 按 `data-lp-enter` 和 `data-lp-core` 真实触控，核对就绪、底座事件和首个核心操作只记一次，规则与工坊签收前的回放相同。`room` 让两台独立手机同房，核对互见昵称、刚进房断线回原座和离开后消失。`full` 核对 8 人同房、第 9 人分房和满房断线回座。`offline` 核对连不上和掉线时可练习、练习不记首操、恢复后回原房。`layout` 走五种语言、三档尺寸、卡片和全屏，全屏时模拟带刘海手机的安全区，每档尺寸出一张拼图，有问题的格子标红。
+- 通用套件只依赖底座的标记和事件，不含玩法假设，接入后不写任何代码就能跑。`core` 按 `data-lp-enter` 和 `data-lp-core` 真实触控，核对就绪、底座事件和首个核心操作只记一次，规则与工坊签收前的回放相同。`room` 让两台独立手机同房，核对互见昵称、刚进房断线回原座和离开后消失。`full` 按本作自定的人数核对满房、超员分房和满房断线回座。`offline` 核对连不上和掉线时可练习、练习不记首操、恢复后回原房。`layout` 走五种语言、三档尺寸、卡片和全屏，全屏时模拟带刘海手机的安全区，每档尺寸出一张拼图，有问题的格子标红。
 - 本作专属的部分写在 `qa/game.mjs`，都是可选钩子。`loop` 在正式局完成一次核心循环，`practice` 在练习中做同样的操作，`ledger` 返回本人正式进度的可比较快照，`together` 核对两台同房手机之间的一次互动，`screens` 列出首屏之外要核对五种语言的界面，`dom` 在界面由 DOM 绘制时开启按钮在屏内、可点、不溢出的检查，`skip` 写明原因后跳过确实不适用的套件。没有提供的钩子会在结论里写明哪一步没有核对。
 - 通用套件覆盖不到的玩法写成 `qa/own/<名字>.mjs`，默认导出 `async kit => {}`，用 `pnpm -s qa <名字>` 运行，和通用套件共用房间、日志和结论格式。拖牌、长按、双指组合、帧率、镜头和声音这类检查都放这里，写法和数量由本作决定。没有摇杆或角色的玩法不需要为套件补这些控件。
 - `kit` 的常用能力：`phone({ locale, width, height })` 开一台竖屏手机，默认 400×580，与工坊验收的视口相同，宿主语言与浏览器语言一致。`enter(page)` 进到正式局就绪。`stage(page)` 读底座标记给出的模式、房间、人数、昵称、语言和当前的核心操作标记。`events(page, 类型)` 读经底座上报的事件及字段。`tap` 和 `gesture` 是真实的单指点按、按住和拖动，`fingers` 是多指。`link('drop' | 'online')` 切换本机房间的网络，`reconnect(page)` 只断开一台手机并等它回座，`client()` 加一个不开页面的房间客户端。`fullscreen(page, 开关)` 走宿主的全屏切换，`shot` 和 `sheet` 截图和拼图。测试页面不接开发服的热更新，改完代码可以直接跑。
@@ -129,9 +129,9 @@ game.track('action_result', 'drop', { height })
 
 ## 验收
 
-- 五种语言覆盖所有屏上文字、画布、操作、帮助、结果与报错。优先使用宿主 language，其次浏览器，未知回退 en-US，设置 document.documentElement.lang。
-- 在 400×580、390×844、430×932 逐项检查卡片和全屏。对照原型截图，核对主体构图、官方胶囊、顶部留空、提示与按钮遮挡、长译文和触屏操作。`pnpm -s qa layout` 的拼图覆盖这些组合的首屏，画布内的文字和构图仍要逐格看图。
+- 五种语言（zh-CN、en-US、pt-BR、es-ES、id-ID）覆盖所有屏上文字、画布、操作、帮助、结果与报错。优先使用宿主 language，其次浏览器，未知回退 en-US，设置 document.documentElement.lang。全程可触屏操作，不出现 WASD 等键鼠提示。
+- 在 400×580、390×844、430×932 逐项检查卡片和全屏。对照当前联机版截图，核对主体构图、官方胶囊、顶部留空、提示与按钮遮挡、长译文和触屏操作。`pnpm -s qa layout` 的拼图覆盖这些组合的首屏，画布内的文字和构图仍要逐格看图。
 - 运行 pnpm install --frozen-lockfile、pnpm build、pnpm dev。工坊会另开本地开发服，核对两台手机同房并回放首个核心操作。首次连不上时进入练习、短断网后恢复原房、长断网后自动重连进新房间由底座回归测试覆盖，本作的断线表现用 `pnpm -s qa offline` 自测。试玩动作中途读档成功、旧回调不生效、正式首操只记一次和掉线回座保留正式场景由制作会话自测，写入 README。
 - pnpm dev 每次启动都换网页端口和房间端口，以终端打印的地址为准。服务端规则不会热更新，改完要重启，再用新打印的地址重新打开页面。页面一直停在“重连中”，通常是开发服已经停止或页面还是旧地址，不是玩法问题。
 - 签收前工坊会在验收副本上运行部署使用的官方 check-room.mjs，检查数据库读写和双人房间，未通过不签收。每个 createSaver 都要在对应玩家离开、房间销毁或回合结束时执行 flush()。遇到 saver_missing_flush，按提示定位创建点，核对退出路径确实写完该对象的存档，复测离开、回座和换房后的进度。
-- 以下底座文件须与原版逐字节一致，验收逐个比对：src 下的 events.ts、useSession.ts、startupTiming.ts、trial-schema.ts、room-digest.ts、continuity.ts、prejoinPractice.ts、RoomNotice.tsx、presence.ts 和 room/ 全部文件，server 下的 game.ts、presence.ts、cloudSave.ts、cloudSave.test.ts、capacity.test.ts、dev.mjs、room/ 全部文件和 shared/pose.ts，以及 backend/src/handler.ts、backend/dock.indexes.json、scripts/check-workshop.mjs。首次验收发现改动时，工坊放回原版，由原会话把本作改动移到玩法文件。
+- 以下底座文件须与原版逐字节一致，验收逐个比对：src 下的 events.ts、useSession.ts、startupTiming.ts、trial-schema.ts、room-digest.ts、continuity.ts、prejoinPractice.ts、RoomNotice.tsx、presence.ts 和 room/ 全部文件，server 下的 game.ts、presence.ts、cloudSave.ts、cloudSave.test.ts、dev.mjs、room/ 全部文件和 shared/pose.ts，以及 backend/src/handler.ts、backend/dock.indexes.json、scripts/check-workshop.mjs。首次验收发现改动时，工坊放回原版，由原会话把本作改动移到玩法文件。
