@@ -35,3 +35,20 @@ export async function checkReconnect(step) {
     }
   }
 }
+
+// For one opportunity in a local probe. Read the real sender calls and their synchronous
+// acknowledgements. A local acceptance does not prove collection or visual presentation.
+export function checkExposure({ calls, opportunity, painted, confirmed, interrupted = false }) {
+  assert.ok(Array.isArray(calls) && typeof opportunity === 'string' && opportunity.trim(), 'opportunity')
+  const stages = ['delivery', 'render', 'exp_exposure']
+  const events = calls.filter(e => e?.opportunity === opportunity && stages.includes(e.stage))
+  const expect = interrupted ? stages.slice(0, 1) : stages
+  assert.equal(typeof interrupted, 'boolean', 'interrupted')
+  for (const [i, stage] of expect.entries()) {
+    assert.ok(events[i]?.stage === stage, stage + '.missingOrOutOfOrder')
+    assert.ok(events[i].accepted === true, stage + '.localAcceptanceUnknown')
+  }
+  assert.equal(events.length, expect.length, 'extraStageOrDuplicate')
+  assert.equal(confirmed, !interrupted, 'confirmRender.result')
+  if (!interrupted) assert.equal(painted, true, 'visibleFrame')
+}

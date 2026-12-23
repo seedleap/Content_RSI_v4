@@ -48,3 +48,29 @@ test('forced late success cannot reopen, duplicate or commit during cancellation
     }),new RegExp(at+'\\.'+field))
   }
 })
+
+test('delivery, visible frame, local receipt and confirmed exposure are distinct', async () => {
+  const { checkExposure } = await import(helper.href)
+  const calls=['delivery','render','exp_exposure'].map(stage=>({stage,opportunity:'one',accepted:true}))
+  const seen={calls,opportunity:'one',painted:true,confirmed:true}
+  checkExposure(seen)
+  assert.throws(()=>checkExposure({...seen,painted:false}), /visibleFrame/)
+  assert.throws(()=>checkExposure({...seen,confirmed:false}), /confirmRender.result/)
+  assert.throws(()=>checkExposure({...seen,calls:[calls[0],calls[2]]}), /render.missing/)
+  assert.throws(()=>checkExposure({...seen,calls:[...calls,calls[2]]}), /extraStage/)
+  assert.throws(()=>checkExposure({...seen,calls:[calls[0],calls[1],{...calls[2],opportunity:'two'}]}), /exp_exposure.missing/)
+  for(const i of [0,1,2]){
+    const bad=calls.map((v,j)=>j===i?{...v,accepted:undefined}:v)
+    assert.throws(()=>checkExposure({...seen,calls:bad}),new RegExp(calls[i].stage+'.localAcceptanceUnknown'))
+  }
+})
+
+test('trusted early input may interrupt a delivered opportunity but cannot manufacture exposure', async () => {
+  const { checkExposure } = await import(helper.href)
+  const delivery={stage:'delivery',opportunity:'first',accepted:true}
+  const stopped={calls:[delivery],opportunity:'first',confirmed:false,interrupted:true}
+  checkExposure(stopped)
+  assert.throws(()=>checkExposure({...stopped,confirmed:true}), /confirmRender.result/)
+  assert.throws(()=>checkExposure({...stopped,calls:[delivery,{...delivery,stage:'render'}]}),/extraStage/)
+  assert.throws(()=>checkExposure({...stopped,interrupted:false}), /render.missing/)
+})
