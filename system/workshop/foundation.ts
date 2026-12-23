@@ -35,8 +35,15 @@ const changedPinned = (dir:string, reference=base) => pinnedFiles.filter(name =>
 const beforeSdkRetry='f8f89caa0ec7322f09c22096df3c21783adeaa0fb6e8e488dd6808e98858081e'
 const previousEvents='9325b62e71ff8e28e15b9bf13900ec5a7563903dd076ef320535cebac01db88f'
 const positiveOnly='77c075507ad9a0892ba2aaca535f3a012cf940cf47e8e911e5be025fa5116627'
-const older=(hash?:string)=>hash===previousEvents || hash===positiveOnly
+const pairedRoom='119d39e3a9b5f1d854648782e87e2e23543715215ba34e5b4a172d0bd6ba4f32'
+const priorEvents=[previousEvents,positiveOnly,pairedRoom]
+const older=(hash?:string)=>!!hash && priorEvents.includes(hash)
 const events='src/events.ts'
+function forward(from:string, to:string) {
+  const i=priorEvents.indexOf(fingerprint(from,events)??'')
+  const target=fingerprint(to,events)
+  return i>=0 && !!target && (target===fingerprint(base,events) || priorEvents.indexOf(target)>i)
+}
 // Only the known events file can be upgraded on a previously signed full foundation.
 function revisionReference(current?:string) {
   if(!current)return base
@@ -48,11 +55,15 @@ function revisionReference(current?:string) {
 export function upgradeOutcomeEvents(work:string, file=events) {
   if(older(fingerprint(work,file)))copyFileSync(join(base,events),join(work,file))
 }
+// Called only while creating a fresh revision of the verified current source.
+// Restores, imported services and already open candidates keep their exact pins.
+export function upgradeRevisionEvents(work:string,current:string) {
+  if (older(fingerprint(current,events)) && revisionReference(current)===current &&
+      !changedPinned(work,current).length) upgradeOutcomeEvents(work)
+}
 // Only selects which signed archive to compare against. Never accepts a loose events.ts replacement.
 export function previousEventSet(work:string,current:string){
-  const target=fingerprint(current,events)
-  return older(fingerprint(work,events)) && (target===fingerprint(base,events) ||
-    (target===positiveOnly && fingerprint(work,events)===previousEvents)) &&
+  return forward(work,current) &&
     revisionReference(current)===current && changedPinned(work,current).every(name=>name===events)
 }
 export function assertPinned(dir:string, current?:string) {
@@ -71,9 +82,7 @@ export function assertPinned(dir:string, current?:string) {
       return
     }
   }
-  const changed = changedPinned(dir,ref).filter(n=>!(n===events && ref===current &&
-    older(fingerprint(ref,n)) && (fingerprint(dir,n)===fingerprint(base,n) ||
-      (fingerprint(ref,n)===previousEvents && fingerprint(dir,n)===positiveOnly))))
+  const changed = changedPinned(dir,ref).filter(n=>!(n===events && ref===current && forward(ref,dir)))
   if (changed.length) throw new Error('1214 底座缺少或改动了 '+changed.join('、')+'。这些文件须与底座原版一致，本作改动请写在 Game.tsx、view.ts、rules.ts 等玩法文件中')
 }
 // 验收前由工坊把改动过的固定文件放回原版，再照常验收，不单独占用返修。
