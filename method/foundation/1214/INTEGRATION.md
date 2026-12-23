@@ -32,6 +32,7 @@ play?.finish()  // 动作结束或取消时
 
 5. 正式动作提交后断线，底座显示“结果待确认”。只读已有服务端快照的进行中记录和最终结果。完成则保留一次，确认未收到则明确告知未计入。服务器明确拒绝且允许当场重试时用 play.reject()。等待时允许玩家结束演出并继续练习，play.finish() 会保留待确认标记。晚到结果用 play.confirm() 和 notify，不打断正在进行的练习。无需新增离线账本、缓存队列或存档字段。
 6. 保留 enter_game、room_joined。仅在正式操作生效和真实里程碑时调用 game.firstAction、game.milestone。保留底座测试并在 server/ 增加 *.test.ts，用两个真实房间客户端分别操作，检查双向可见的玩法变化及练习不写进度。
+7. 震动用 `@seedleap/loopit-runtime` 的 `const { vibrate } = useVibration()`，触发时调用 `vibrate('light')`，强度和类型可选 light、medium、heavy、success、warning、error。设备不支持或应用在后台时不震动，也不抛错。
 
 ## 移动与多人同步
 
