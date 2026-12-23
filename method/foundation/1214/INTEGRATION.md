@@ -111,16 +111,17 @@ game.track('action_result', 'drop', { height })
 4. 实验包独立限流，每秒 10 条、每分钟 120 条，与普通事件各自计数。实验版本不会被普通事件的构建摘要覆盖。字段定义由统一源生成，切勿手改或旁路上报。
 5. 在同一发送回调处理 `trialSchema.cancellation.event`，只对已登记的撤销原因投影，用 `game.track('gameplay_experiment','revoke',packet)` 发送并在清单登记。切号、身份失证、房间实验换房由原实例撤销原页，切号标志分别为 true、null、false。普通跳过不撤销。保留原分配和曝光分母，撤销不产生新机会。投递未知先核原回执，只有确认未送达才能用原键重试。回退、错交付和错绘仅保留为反证，不再确认同一机会的曝光。行动、结算等其他事件沿用已有入口。
 
-## 8 人同房
+## 同房人数
 
-- 沿用 server/rules.ts 的单人自动开局和 8 个座位。房间由服务端限员，第 9 人通过正常匹配进入另一房间。保留宿主的 MAX_PLAYERS_PER_ROOM 限制，不用本地假玩家凑数。满房时保留断线玩家的座位，重连复用身份。
-- 8 人同时在线也能看到同房玩法变化。长名单允许滚动，不挤占主要操作区。人数提醒只由宿主胶囊展示。
-- 保留 server/capacity.test.ts。这个测试通过本地房间和 9 个独立客户端验证分房、重连、跨房隔离。还要另写游戏专属的双端玩法测试。
+- 每房人数由作品自定，对应 server/rules.ts 的 `maxPlayers`。单人自动开局，不用本地假玩家凑数。
+- 满员后由服务端锁房，再来的人通过正常匹配进入另一房间。打开带房号的链接而该房已满时进不去，由底座提供“匹配其他房间”。断线玩家的座位默认保留 20 秒，期间仍计入人数，及时重连沿用原身份，过期后让出。
+- 长名单允许滚动，不挤占主要操作区。人数提醒只由宿主胶囊展示。
+- 在 server/ 另写游戏专属的双端玩法测试。
 
 ## 本机自测套件
 
 - `pnpm -s qa` 跑完底座的通用自测，`pnpm -s qa room layout` 只跑指定套件，`pnpm -s qa --list` 列出套件。每个套件用独立的本机房间和浏览器，终端只回一行结论。明细、截图和拼图在 `.screenshots/qa/`，这个目录不进封存。未通过时先看那一行，需要时再看 `<套件>.log` 和失败截图。
-- 通用套件只依赖底座的标记和事件，不含玩法假设，接入后不写任何代码就能跑。`core` 按 `data-lp-enter` 和 `data-lp-core` 真实触控，核对就绪、底座事件和首个核心操作只记一次，规则与工坊签收前的回放相同。`room` 让两台独立手机同房，核对互见昵称、刚进房断线回原座和离开后消失。`full` 核对 8 人同房、第 9 人分房和满房断线回座。`offline` 核对连不上和掉线时可练习、练习不记首操、恢复后回原房。`layout` 走五种语言、三档尺寸、卡片和全屏，全屏时模拟带刘海手机的安全区，每档尺寸出一张拼图，有问题的格子标红。
+- 通用套件只依赖底座的标记和事件，不含玩法假设，接入后不写任何代码就能跑。`core` 按 `data-lp-enter` 和 `data-lp-core` 真实触控，核对就绪、底座事件和首个核心操作只记一次，规则与工坊签收前的回放相同。`room` 让两台独立手机同房，核对互见昵称、刚进房断线回原座和离开后消失。`full` 按本作自定的人数核对满房、超员分房和满房断线回座。`offline` 核对连不上和掉线时可练习、练习不记首操、恢复后回原房。`layout` 走五种语言、三档尺寸、卡片和全屏，全屏时模拟带刘海手机的安全区，每档尺寸出一张拼图，有问题的格子标红。
 - 本作专属的部分写在 `qa/game.mjs`，都是可选钩子。`loop` 在正式局完成一次核心循环，`practice` 在练习中做同样的操作，`ledger` 返回本人正式进度的可比较快照，`together` 核对两台同房手机之间的一次互动，`screens` 列出首屏之外要核对五种语言的界面，`dom` 在界面由 DOM 绘制时开启按钮在屏内、可点、不溢出的检查，`skip` 写明原因后跳过确实不适用的套件。没有提供的钩子会在结论里写明哪一步没有核对。
 - 通用套件覆盖不到的玩法写成 `qa/own/<名字>.mjs`，默认导出 `async kit => {}`，用 `pnpm -s qa <名字>` 运行，和通用套件共用房间、日志和结论格式。拖牌、长按、双指组合、帧率、镜头和声音这类检查都放这里，写法和数量由本作决定。没有摇杆或角色的玩法不需要为套件补这些控件。
 - `kit` 的常用能力：`phone({ locale, width, height })` 开一台竖屏手机，默认 400×580，与工坊验收的视口相同，宿主语言与浏览器语言一致。`enter(page)` 进到正式局就绪。`stage(page)` 读底座标记给出的模式、房间、人数、昵称、语言和当前的核心操作标记。`events(page, 类型)` 读经底座上报的事件及字段。`tap` 和 `gesture` 是真实的单指点按、按住和拖动，`fingers` 是多指。`link('drop' | 'online')` 切换本机房间的网络，`reconnect(page)` 只断开一台手机并等它回座，`client()` 加一个不开页面的房间客户端。`fullscreen(page, 开关)` 走宿主的全屏切换，`shot` 和 `sheet` 截图和拼图。测试页面不接开发服的热更新，改完代码可以直接跑。
@@ -134,4 +135,4 @@ game.track('action_result', 'drop', { height })
 - 运行 pnpm install --frozen-lockfile、pnpm build、pnpm dev。工坊会另开本地开发服，核对两台手机同房并回放首个核心操作。首次连不上时进入练习、短断网后恢复原房、长断网后自动重连进新房间由底座回归测试覆盖，本作的断线表现用 `pnpm -s qa offline` 自测。试玩动作中途读档成功、旧回调不生效、正式首操只记一次和掉线回座保留正式场景由制作会话自测，写入 README。
 - pnpm dev 每次启动都换网页端口和房间端口，以终端打印的地址为准。服务端规则不会热更新，改完要重启，再用新打印的地址重新打开页面。页面一直停在“重连中”，通常是开发服已经停止或页面还是旧地址，不是玩法问题。
 - 签收前工坊会在验收副本上运行部署使用的官方 check-room.mjs，检查数据库读写和双人房间，未通过不签收。每个 createSaver 都要在对应玩家离开、房间销毁或回合结束时执行 flush()。遇到 saver_missing_flush，按提示定位创建点，核对退出路径确实写完该对象的存档，复测离开、回座和换房后的进度。
-- 以下底座文件须与原版逐字节一致，验收逐个比对：src 下的 events.ts、useSession.ts、startupTiming.ts、trial-schema.ts、room-digest.ts、continuity.ts、prejoinPractice.ts、RoomNotice.tsx、presence.ts 和 room/ 全部文件，server 下的 game.ts、presence.ts、cloudSave.ts、cloudSave.test.ts、capacity.test.ts、dev.mjs、room/ 全部文件和 shared/pose.ts，以及 backend/src/handler.ts、backend/dock.indexes.json、scripts/check-workshop.mjs。首次验收发现改动时，工坊放回原版，由原会话把本作改动移到玩法文件。
+- 以下底座文件须与原版逐字节一致，验收逐个比对：src 下的 events.ts、useSession.ts、startupTiming.ts、trial-schema.ts、room-digest.ts、continuity.ts、prejoinPractice.ts、RoomNotice.tsx、presence.ts 和 room/ 全部文件，server 下的 game.ts、presence.ts、cloudSave.ts、cloudSave.test.ts、dev.mjs、room/ 全部文件和 shared/pose.ts，以及 backend/src/handler.ts、backend/dock.indexes.json、scripts/check-workshop.mjs。首次验收发现改动时，工坊放回原版，由原会话把本作改动移到玩法文件。

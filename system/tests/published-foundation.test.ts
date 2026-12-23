@@ -23,7 +23,7 @@ async function fixture(t:TestContext){
   renameSync(join(dir,'loopit'),current)
   writeProbe(current)
   const edit=(path:string)=>appendFileSync(path,'\n// synthetic change\n')
-  for(const name of ['server/game.ts','server/presence.ts','server/capacity.test.ts','backend/src/handler.ts'])
+  for(const name of ['server/game.ts','server/presence.ts','backend/src/handler.ts'])
     edit(join(current,name))
   writeFileSync(join(current,'src/experiment.ts'),'// original client')
   const id=randomUUID(), archive=join(dir,'revisions',id), proof=join(archive,'evidence/reconciliation')
@@ -101,7 +101,7 @@ test('only the confirmed, independently pulled project can retain its unchanged 
 
 test('publication evidence cannot approve changing a protected file or service dependencies',async t=>{
   const {work,current,archive,run,calls,edit}=await fixture(t)
-  for(const file of ['server/game.ts','backend/src/handler.ts','server/capacity.test.ts','scripts/check-workshop.mjs',
+  for(const file of ['server/game.ts','backend/src/handler.ts','scripts/check-workshop.mjs',
     'src/events.ts','src/useSession.ts','server/dev.mjs','server/rules.ts','package.json','pnpm-lock.yaml','vite.config.ts']){
     edit(join(work,file))
     await assert.rejects(run('--check'),/1214/,file)
