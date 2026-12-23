@@ -97,7 +97,7 @@ export function mockCodex(review:string) {
   assert.ok(instructions.endsWith('请不要查看当前工作目录以外的文件。"'))
   for (const key of ['PLAYWRIGHT_HEADLESS_SHELL', 'npm_config_cache', 'npm_config_store_dir'])
     assert.equal(process.env[key], undefined, key)
-  const firstRound = !existsSync(project)
+  const firstRound = !instructions.includes('封存')
   // Every writing turn, resumed or not, can look at the original review again.
   assert.ok(viewer?.includes('CONTENT_RSI_V4_REVIEW_URL=' + JSON.stringify(review)), '制作回合应能观看测评')
   // Stands in for the viewer: round one received frames of the review.
@@ -105,7 +105,7 @@ export function mockCodex(review:string) {
   assert.ok(record, '观看工具缺少记录位置')
   if (firstRound) appendFileSync(JSON.parse(record), JSON.stringify({tool: 'review_watch', frames: 12, from: 0, to: 60, duration: 75}) + '\n')
   // Only a repair quotes the failed check, also when it is resumed.
-  const phase = firstRound ? 'create' : prompt.includes('在原接入范围内修复以下验收问题') ? 'repair'
+  const phase = firstRound ? 'create' : !existsSync(project) ? 'multiplayer' : prompt.includes('在原接入范围内修复以下验收问题') ? 'repair'
     : prompt.includes('试玩会话 ID：') ? 'reply' : 'integrate'
   const earlier = (existsSync(turns) ? readFileSync(turns, 'utf8').split('\n') : []).filter(l => l.split(' ')[0] === phase)
   assert.ok(earlier.every(line => line.includes(' ')), phase + ' 已完成，不应再次派发')
@@ -136,11 +136,18 @@ export function mockCodex(review:string) {
     }
     writeFileSync('index.html', stop ? '<p>draft</p>' :
       '<button>0</button><script>document.querySelector("button").onclick=e=>e.target.innerText++</script>')
+  } else if (phase === 'multiplayer') {
+    // The same session, the prototype copy and the round's own prompt. Nothing about the platform yet.
+    assert.equal(args[resume + 1], thread)
+    assert.equal(prompt, template('multiplayer').trim())
+    assert.doesNotMatch(prompt + instructions, /loopit|1214|底座|INTEGRATION|接入/i)
+    assert.deepEqual(readdirSync(work), ['index.html'])
+    writeFileSync('lan.mjs', 'export {}')
   } else {
     assert.equal(args[resume + 1], thread)
     assert.ok(!prompt.includes(review))
     assert.match(instructions, /封存/)
-    assert.ok(existsSync('index.html') && existsSync(join(project, 'INTEGRATION.md')))
+    assert.ok(existsSync('index.html') && existsSync('lan.mjs') && existsSync(join(project, 'INTEGRATION.md')))
     // Integration builds and joins, but never records the first core action and edits
     // a pinned file. The workshop puts the file back, and the one repair fixes the action.
     const events = join(project, 'src/events.ts')

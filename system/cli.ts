@@ -26,7 +26,7 @@ process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   make <公开测评链接> [--local-only] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--detach]
-       有首发实验时传 --card，第二轮才注入对应实验配置。
+       有首发实验时传 --card，接入轮才注入对应实验配置。
        每次新建一款游戏。接入后另开新会话盲玩，报告交原会话自行决定是否优化，
        验收后默认公开发布到测试号和正式号。
        首个核心操作未经回放证实时只做本地成品，不自动公开。
@@ -209,7 +209,7 @@ async function make(value:string, args:string[]) {
   installedRoomCheck()
   if(values.card!==undefined && !values.card.trim())throw new Error('缺少实验草稿路径')
   await watchable(url)
-  const g = create(root,value,defaultActor,{id,localOnly:values['local-only']===true,card:values.card,blind:true})
+  const g = create(root,value,defaultActor,{id,localOnly:values['local-only']===true,card:values.card,multiplayer:true,blind:true})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
   if (values.detach) return detach(dir,'make')

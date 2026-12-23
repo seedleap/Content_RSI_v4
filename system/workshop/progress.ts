@@ -5,7 +5,7 @@ import { readJSON, writeJSON } from './files.ts'
 // 关键节点取自本作的 runs.jsonl，序号就是记录的行号，只增不改。等待方凭上次的序号取新节点，
 // 不读制作日志，也不占写锁。其余记录（建档、会话、开始验收等）只推进序号，不作为节点。
 const nodes:Record<string,string> = {
-  prototype:'首轮完成，原型已封存', integrate:'接入完成', blind:'盲玩结束', 'blind-reply':'原会话已处理盲玩反馈',
+  prototype:'首轮完成，原型已封存', multiplayer:'本地多人完成', integrate:'接入完成', blind:'盲玩结束', 'blind-reply':'原会话已处理盲玩反馈',
   'repair-started':'首次验收未通过，交原会话返修', repair:'返修完成，开始复验', accepted:'验收通过，已签收',
   failed:'验收未通过，制作停止', blocked:'制作受阻', interrupted:'制作已中断',
 }

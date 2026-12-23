@@ -23,7 +23,7 @@ import { createGameEvents, validTrack } from '../../method/foundation/1214/src/e
 const privateKit=Object.keys(kit).every(name=>existsSync(join(kitDir,name)))
 const needsKit={skip:!privateKit && '本机未放置私有分流客户端 .Content_RSI_v4/trial-kit/'}
 
-test('普通首发只在第二轮给一页说明，实验说明由仓库显式路由',()=>{
+test('普通首发只在接入轮给一页说明，实验说明由仓库显式路由',()=>{
   const text=(path:string)=>readFileSync(join(repo,path),'utf8').replaceAll('\r\n','\n').trim()
   const page=text('.agents/skills/loopit-content-iteration/references/01-首发埋点.md')
   assert.ok(text('method/prompts/integrate.md').endsWith(page))

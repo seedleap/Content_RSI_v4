@@ -210,7 +210,7 @@ export function verifyClient(work:string,c:Card,r:ClientPins){
     Object.entries(kit).every(([name,hash])=>sha(lf(join(work,'src',name)))===(r.clientHashes?.[name]??hash)),'实验配置或分流客户端已改变')
 }
 
-// 首发时尚无正式 PID。只将运行所需的代码和配置带入第二轮，首次双端公开后绑定回执。
+// 首发时尚无正式 PID。只将运行所需的代码和配置带入接入轮，首次双端公开后绑定回执。
 export function launchPaths(dir:string,g:Game){
   if(!g.launchTrial || g.launchTrial.runId!==g.run.runId)return
   const root=join(dir,'revisions',g.run.runId)

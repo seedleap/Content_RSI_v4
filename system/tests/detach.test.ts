@@ -156,14 +156,15 @@ test('make --detach hands the production to a background process that outlives i
   const actions:string[]=[]
   let cursor=two.seq, last
   release(3)
+  release(4)
   do {
     last=await waiting(cursor).done
     actions.push(...last.milestones.map((m:{action:string})=>m.action))
     cursor=last.seq
   } while (last.running)
-  assert.deepEqual(actions,['integrate','blocked'])
+  assert.deepEqual(actions,['multiplayer','integrate','blocked'])
   assert.match(last.result.problem,/盲玩所需的本机环境异常/)
-  assert.deepEqual(readFileSync(join(home,'calls'),'utf8').trim().split('\n'),['new','resume','resume'])
+  assert.deepEqual(readFileSync(join(home,'calls'),'utf8').trim().split('\n'),['new','resume','resume','resume'])
   await gone(again.pid)
   assert.equal(progress(game).seq,cursor)
 })
@@ -208,7 +209,7 @@ test('milestones are numbered by ledger line, skip routine rows and fold a first
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
   assert.deepEqual(progress(dir),{seq:0,milestones:[]})
   const row=(action:string,extra={})=>JSON.stringify({at:'2026-12-19T00:00:00.000Z',action,elapsedMs:120000,...extra})
-  const rows=['started','draft','session','create','prototype','integrating','session','integrate','blind-started','blind','blind-reply',
+  const rows=['started','draft','session','create','prototype','multiplayer-started','session','multiplayer','integrating','session','integrate','blind-started','blind','blind-reply',
     'checking'].map(a=>row(a))
   rows.push(row('failed',{problem:'首个核心操作回放未通过'}),row('repair-started',{problem:'首个核心操作回放未通过'}),row('repair'),row('checking'),
     row('evidence'),row('accepted'))
@@ -216,17 +217,17 @@ test('milestones are numbered by ledger line, skip routine rows and fold a first
   writeFileSync(join(dir,'runs.jsonl'),rows.join('\n')+'\n'+'{"action":"blocked","at"')
   const all=progress(dir)
   assert.equal(all.seq,rows.length)
-  assert.deepEqual(all.milestones.map(m=>[m.seq,m.action]),[[5,'prototype'],[8,'integrate'],[10,'blind'],[11,'blind-reply'],
-    [14,'repair-started'],[15,'repair'],[18,'accepted']])
-  assert.deepEqual(all.milestones[4],{seq:14,action:'repair-started',text:'首次验收未通过，交原会话返修',at:'2026-12-19T00:00:00.000Z',minutes:2,
+  assert.deepEqual(all.milestones.map(m=>[m.seq,m.action]),[[5,'prototype'],[8,'multiplayer'],[11,'integrate'],[13,'blind'],[14,'blind-reply'],
+    [17,'repair-started'],[18,'repair'],[21,'accepted']])
+  assert.deepEqual(all.milestones[5],{seq:17,action:'repair-started',text:'首次验收未通过，交原会话返修',at:'2026-12-19T00:00:00.000Z',minutes:2,
     problem:'首个核心操作回放未通过'})
-  assert.deepEqual(progress(dir,11).milestones.map(m=>m.action),['repair-started','repair','accepted'])
+  assert.deepEqual(progress(dir,14).milestones.map(m=>m.action),['repair-started','repair','accepted'])
   // Seen alone, the failed check is reported as it stands.
-  assert.deepEqual(progress(dir,12).milestones.map(m=>m.action),['repair-started','repair','accepted'])
-  writeFileSync(join(dir,'runs.jsonl'),rows.slice(0,13).join('\n')+'\n')
-  assert.deepEqual(progress(dir,11).milestones.map(m=>[m.action,m.text]),[['failed','验收未通过，制作停止']])
-  assert.deepEqual(progress(dir,13),{seq:13,milestones:[]})
-  assert.throws(()=>progress(dir,14),/序号 14 超出本作记录（共 13 条）/)
+  assert.deepEqual(progress(dir,15).milestones.map(m=>m.action),['repair-started','repair','accepted'])
+  writeFileSync(join(dir,'runs.jsonl'),rows.slice(0,16).join('\n')+'\n')
+  assert.deepEqual(progress(dir,14).milestones.map(m=>[m.action,m.text]),[['failed','验收未通过，制作停止']])
+  assert.deepEqual(progress(dir,16),{seq:16,milestones:[]})
+  assert.throws(()=>progress(dir,17),/序号 17 超出本作记录（共 16 条）/)
   assert.throws(()=>progress(dir,-1),/非负整数/)
   assert.equal(writer(dir),undefined)
   writeFileSync(join(dir,'.writer'),JSON.stringify({pid:process.pid,token:'x'}))

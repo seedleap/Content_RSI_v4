@@ -129,7 +129,7 @@ let viewer:{stop:()=>void}|undefined
 try{
   installMocks()
   viewer=fakeReview(env.CONTENT_RSI_V4_REVIEW_PROFILE,join(root,'probe.json'))
-  // The machine dies in round one, the connection drops in round two and Ctrl+C
+  // The machine dies in round one, the connection drops during integration and Ctrl+C
   // stops the repair. Each time `resume` continues the same game in the same
   // session and workspace, until the single repair passes the real checks.
   writeFileSync(join(root,'interrupts'),'create kill\nintegrate drop\nrepair sigint\n')
@@ -166,7 +166,7 @@ try{
   const history=readFileSync(turns,'utf8')
   // After integration a new session was given the running game copy, and the original
   // session read its report before the first check. Neither is repeated by resume.
-  assert.deepEqual(history.trim().split('\n'),['create kill','create','integrate drop','integrate','blind','reply','repair sigint','repair'])
+  assert.deepEqual(history.trim().split('\n'),['create kill','create','multiplayer','integrate drop','integrate','blind','reply','repair sigint','repair'])
   assert.equal(readFileSync(join(root,'interrupts'),'utf8'),'')
   // A delivered local game has nothing left to resume: no new turn, no release.
   assert.equal(cli(0,'resume',gameId).publication,'local-only')
