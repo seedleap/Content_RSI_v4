@@ -83,5 +83,5 @@ export async function productionReader(id:string,profile:string,binary:string|un
         return {live,delivery}
       },signal)
     }
-  }catch{throw Error('正式单端查态账号或工具不符，未发起交付')}
+  }catch{throw Error('正式查态账号或工具不符，未发起交付')}
 }

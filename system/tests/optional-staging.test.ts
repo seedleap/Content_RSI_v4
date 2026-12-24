@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { autoRelease } from '../release/automatic.ts'
 import { latest, publishTarget, type Product, type Receipt } from '../release/index.ts'
 import { commands } from '../release/loopit.ts'
+import { pollReadiness } from '../release/readiness.ts'
 import { revise } from '../revision.ts'
 import { digestSource, readJSON, sha, writeJSON } from '../workshop/files.ts'
 import type { Evidence, Game } from '../workshop/ledger.ts'
@@ -123,7 +124,8 @@ test('localOnly 暂停发布的老作品在 revise --publish 时被直接拦截'
   assert.equal(released, 0)
 })
 
-test('publishTarget 单正式号省略封面简介并兼容无 server/ 构建；默认双端模式仍严格拦截', async t => {
+for(const mode of ['single','dual','drift','in_review','failed'] as const)
+test('正式改版首次送审前核实交付与公开版 '+mode, async t => {
   const { root, dir, gameId, projectId, profile, base } = setupSingleProd({ withServer: false })
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const cand = join(root, 'cand')
@@ -141,8 +143,10 @@ test('publishTarget 单正式号省略封面简介并兼容无 server/ 构建；
     async build(cwd: string) { buildModes.push(existsSync(join(cwd, 'server/package.json')) ? 'multi' : 'solo') },
     async call(cwd: string, name: string, ...args: string[]) {
       if (name === 'release-status') {
-        const task = sent ? '200' : '100'
-        return JSON.stringify({ results: [{ projectId, status: 'live', publication: { project_id: projectId, state: 'live', visibility: 'public', allow_remix:false, task_id: task, build_id: task } }] })
+        const review=published && mode==='in_review'
+        const task = sent || review ? '200' : '100'
+        const status=review?'in_review':'live'
+        return JSON.stringify({ results: [{ projectId, status, publication: { project_id: projectId, state: status, visibility: 'public', allow_remix:false, task_id: task, build_id: task } }] })
       }
       if (name === 'deploy-colyseus') {
         mkdirSync(join(cwd, '.loopit/local'), { recursive: true })
@@ -159,8 +163,8 @@ test('publishTarget 单正式号省略封面简介并兼容无 server/ 构建；
       if (name === 'release') {
         assert.ok(published)
         sent++
-        assert.ok(!args.includes('--cover'))
-        assert.ok(!args.includes('--description'))
+        assert.equal(args.includes('--cover'),mode!=='single')
+        assert.equal(args.includes('--description'),mode!=='single')
         return JSON.stringify({ results: [{ projectId, status: 'live', publication: { project_id: projectId, state: 'live', visibility: 'public', task_id: '200', build_id: '200' } }] })
       }
       throw new Error('unexpected ' + name)
@@ -171,7 +175,38 @@ test('publishTarget 单正式号省略封面简介并兼容无 server/ 构建；
     () => publishTarget(product, 'prod', { home: root + '/prod-home', profile }, undefined, new AbortController().signal, () => {}, 0, true, stubTools),
     /缺少发布文案或封面/,
   )
-  const res = await publishTarget(product, 'prod', { home: root + '/prod-home', profile }, undefined, new AbortController().signal, () => {}, 0, true, stubTools, { singleProd: true })
+  if(mode!=='single'){
+    const cover=Buffer.from('fixture'),listing={title:'Title',description:'Game'}
+    Object.assign(product,{cover,coverDigest:sha(cover),listing,listingDigest:sha(JSON.stringify(listing))})
+    writeJSON(join(dir,'releases/staging.json'),{...latest(dir,'prod'),profile:'other',target:'staging',projectId:randomUUID(),
+      digest:v2Digest,coverDigest:product.coverDigest,listingDigest:product.listingDigest})
+  }
+  let probes=0
+  const send=()=>publishTarget(product,'prod',{home:root+'/prod-home',profile,accountId:'acct'},undefined,
+    new AbortController().signal,()=>{},0,true,stubTools,{singleProd:mode==='single'},async account=>
+      async (state,signal)=>pollReadiness({pid:projectId,task:'200',base:'100',account},async()=>{
+        assert.equal(state.taskId,'200')
+        assert.ok(published && !sent)
+        const busy=++probes===1
+        const review=mode==='in_review'
+        return {live:{ok:true,owned:true,account,pid:projectId,
+          head:{busy,uncommitted:false,baseTaskId:mode==='drift'?'300':'200'},
+          publication:{projectId,taskId:review?'200':'100',state:review?'in_review':'live',visibility:'public',auditStatus:'approved'}},
+          delivery:{ok:true,projectId,taskId:'200',status:mode==='failed'?'failed':busy?'running':'succeeded'}}
+      },signal,[1]))
+  if(mode==='drift'||mode==='failed'){
+    await assert.rejects(send,/原交付尚未证实就绪/)
+    assert.equal(latest(dir,'prod')?.step,'release-preflight')
+    assert.equal(sent,0)
+    return
+  }
+  const res=await send()
+  if(mode==='in_review'){
+    assert.equal(res.status,'in_review')
+    assert.equal(sent,0)
+    return
+  }
+  assert.deepEqual(res.readiness?.observations,['delivery_in_progress','ready'])
   assert.equal(res.status, 'live')
   assert.equal(res.taskId, '200')
   assert.equal(sent,1)
