@@ -4,7 +4,6 @@ import type { Session } from './useSession'
 const strings = {
   joining: ['连接中 · 自由试玩','Connecting · Try it out','Conectando · Teste livre','Conectando · Prueba libre','Menghubungkan · Coba dulu'],
   loading: ['读取进度中 · 可试玩','Loading progress · Practice only','Carregando progresso · Só treino','Cargando progreso · Solo práctica','Memuat progres · Latihan'],
-  retrying: ['读档重试中 · 可试玩','Retrying load · Practice only','Tentando de novo · Só treino','Reintentando · Solo práctica','Mencoba lagi · Latihan'],
   failed: ['读档失败 · 仅试玩，重进可重试','Practice only · Reopen to retry load','Só treino · Reabra para tentar de novo','Solo práctica · Vuelve a abrir para cargar','Latihan · Buka lagi untuk memuat'],
   reconnecting: ['重连中 · 练习不计分','Reconnecting · Practice only','Reconectando · Só treino','Reconectando · Solo práctica','Menyambung ulang · Latihan'],
   offline: ['离线练习 · 不计成绩','Offline practice · No score','Treino offline · Sem pontos','Práctica sin conexión · Sin puntos','Latihan offline · Tanpa skor'],
@@ -32,7 +31,9 @@ export function RoomNotice({game}: {game: Session}) {
     const timer = setTimeout(() => setSuccess(undefined), 1500)
     return () => clearTimeout(timer)
   }, [waiting, canAct, paused, preview, success])
-  const network = play?.pending ? (play.practice ? 'unresolved' : 'pending') : waiting ??
+  // 读档失败由服务端在后台一直重试，期间不打扰玩家，读到后再提示正式开始。
+  const quiet = waiting === 'retrying'
+  const network = quiet ? undefined : play?.pending ? (play.practice ? 'unresolved' : 'pending') : waiting ??
     (play?.practice ? (canAct ? 'next' : 'practice') : canAct && success)
   const hint = !paused && !play?.pending ? play?.hint : undefined
   const visible = hint ?? (!paused && !network ? play?.message : undefined)

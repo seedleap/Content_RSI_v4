@@ -142,8 +142,8 @@ function setup(auditRevision?: typeof audit){
     run:(...args:string[])=>revise(dir,args,new AbortController().signal,()=>{},deps)}
 }
 
-// 依次为 SDK retry 前、对方移动改为底座回放前、试玩转正式改为不重建场景前的底座。
-for(const before of ['10f83fa91f5d11e4c7b9cc9994fe864990d4e741','7b112c1','2bc4c74'])
+// 依次为 SDK retry 前、对方移动改为底座回放前、试玩转正式改为不重建场景前、读写档失败改为一直重试前的底座。
+for(const before of ['10f83fa91f5d11e4c7b9cc9994fe864990d4e741','7b112c1','2bc4c74','3203619'])
 test('改版只接受与原签收一致的整套旧版 1214，保留原作，发布续办不覆盖底座 '+before.slice(0,7),async t=>{
   if(spawnSync('git',['cat-file','-e',before+'^{commit}'],{cwd:repo}).status!==0)
     return t.skip('浅克隆未包含这一版历史底座')
@@ -166,12 +166,15 @@ test('改版只接受与原签收一致的整套旧版 1214，保留原作，发
   writeFileSync(join(work,'README.md'),'Play the new test round.')
   assert.throws(()=>audit(work),/1214 底座缺少或改动了/)
   assert.throws(()=>audit(work,join(repo,'method/foundation/1214')),/1214 底座缺少或改动了/)
-  const session='src/useSession.ts'
-  copyFileSync(join(repo,'method/foundation/1214',session),join(work,session))
-  await assert.rejects(run('--check'),/useSession\.ts/)
+  // 混入一个两版之间确实不同的现行文件。
+  const mixed=pinnedFiles.find(file=>file!=='src/events.ts' &&
+    !readFileSync(join(cur,file)).equals(readFileSync(join(repo,'method/foundation/1214',file))))
+  assert.ok(mixed)
+  copyFileSync(join(repo,'method/foundation/1214',mixed),join(work,mixed))
+  await assert.rejects(run('--check'),error=>String(error).includes(mixed))
   // 相同的非法混合版即便被同时传入，也不能自行建立信任。
   assert.throws(()=>audit(work,work),/1214 底座缺少或改动了/)
-  copyFileSync(join(cur,session),join(work,session))
+  copyFileSync(join(cur,mixed),join(work,mixed))
   const server='server/game.ts'
   writeFileSync(join(work,server),'invalid')
   await assert.rejects(run('--check'),/server\/game\.ts/)
