@@ -88,7 +88,7 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
     rmSync(home,{recursive:true,force:true})
   })
   function run(...args:string[]) {
-    const result=spawnSync(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),...args],{
+    const result=spawnSync(process.execPath,['--experimental-strip-types','--import',new URL('./fixtures/legacy-codex.ts',import.meta.url).href,join(repo,'system/cli.ts'),...args],{
       cwd:home,encoding:'utf8',timeout:30000,
       env:{HOME:home,PATH:bin,TMPDIR:temp,CODEX_HOME:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
         CONTENT_RSI_V4_REVIEW_PROFILE:profile},

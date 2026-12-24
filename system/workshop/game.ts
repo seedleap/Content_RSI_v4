@@ -1,4 +1,4 @@
-import { realpathSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { constants, copyFileSync, realpathSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { assertDigest, copySource, digestSource, nextGameId, validGame } from './files.ts'
@@ -26,6 +26,14 @@ export function reviewLink(raw:string) {
   if(bv)return 'https://www.bilibili.com/video/'+bv+'/'+(page && page!=='1' && /^[1-9]\d*$/.test(page)?'?p='+page:'')
   return link.href
 }
+// Only local files take this route. URLs ending in a video extension still use the browser.
+export function localVideo(value:string){
+  if(/^[a-z][a-z\d+.-]*:/i.test(value.trim()))return
+  const ext=value.match(/\.(mov|mp4|webm|m4v|mkv|avi)$/i)?.[1]
+  if(!ext)return
+  if(!lstatSync(value,{throwIfNoEntry:false})?.isFile())throw new Error('找不到本地视频文件')
+  return 'reference.'+ext.toLowerCase()
+}
 export function bind(g:Game, id?:string){
   if(!id || !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(id))
     throw new Error('制作会话编号无效')
@@ -36,7 +44,7 @@ export function bind(g:Game, id?:string){
 // blind 在接入后自动盲玩，make 总是开启。multiplayer 是旧三轮在接入前单独的本地多人，make 不再开启，
 // 只供按三轮建档的作品续作。提示词都随方法记录固定。
 export function create(root:string,link:string,actor:Actor,opts:{id?:string,title?:string,localOnly?:boolean,card?:string,multiplayer?:boolean,blind?:boolean}={}){
-  const url=reviewLink(link)
+  const video=localVideo(link), url=video?'':reviewLink(link)
   mkdirSync(root,{recursive:true})
   const at=now(), gameId=opts.id??nextGameId(root,new Date(at))
   if(!validGame.test(gameId))throw new Error('无效的游戏编号')
@@ -48,6 +56,10 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,titl
   try{
     const g:Game={schemaVersion:1,gameId,title,url,localOnly:opts.localOnly,createdAt:at,updatedAt:at,status:'creating',
       run:beginRun(temp,actor,{multiplayer:opts.multiplayer,blind:opts.blind})}
+    if(video){
+      copyFileSync(link,join(temp,video),constants.COPYFILE_FICLONE)
+      g.video=video
+    }
     if(opts.localOnly===true)g.pendingLocalMake=g.run.runId
     if(opts.card)registerLaunch(temp,g,opts.card)
     logState(temp,g,'started')
@@ -70,7 +82,10 @@ export function instructions(dir:string,g:Game){
     if(g.prototype || g.current)throw new Error('原型已封存，首轮不能重开')
     if(method.create.split('{{review_url}}').length!==2)
       throw new Error('首轮提示词必须且只能包含一个测评链接占位符')
-    return {phase,work:workPath(dir,g),prompt:method.create.replace('{{review_url}}',()=>g.url),actor}
+    const prompt=g.video
+      ? method.create.replace(/^.*\{\{review_url\}\}.*$/m,'参考当前目录下的 '+g.video+' 视频。')
+      : method.create.replace('{{review_url}}',()=>g.url)
+    return {phase,work:workPath(dir,g),prompt,actor}
   }
   if(!g.prototype)throw new Error('原型尚未封存，不开放后续要求')
   if(!g.threadId)throw new Error('缺少原会话，停止制作')
@@ -104,6 +119,8 @@ export function savePrototype(dir:string,g:Game) {
   const tmp=mkdtempSync(join(dir,'.prototype-'))
   try{
     const draft=workPath(dir,g)
+    // The input copy in the draft is not a prototype asset. The private original is outside the source tree.
+    if(g.video)rmSync(join(draft,g.video),{force:true})
     copySource(draft,tmp)
     checkPrototype(tmp)
     const digest=digestSource(tmp)

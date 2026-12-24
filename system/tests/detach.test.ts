@@ -50,7 +50,7 @@ const gate = __dirname+'/go-'+turn
     review.stop()
     rmSync(home,{recursive:true,force:true})
   })
-  const node=(args:string[])=>['--experimental-strip-types',cliFile,...args]
+  const node=(args:string[])=>['--experimental-strip-types','--import',new URL('./fixtures/legacy-codex.ts',import.meta.url).href,cliFile,...args]
   function cli(exit:number, ...args:string[]) {
     const result=spawnSync(process.execPath,node(args),{cwd:home,encoding:'utf8',timeout:30000,env})
     assert.ifError(result.error)
@@ -82,7 +82,7 @@ const gate = __dirname+'/go-'+turn
 test('make --detach hands the production to a background process that outlives its caller, and wait returns each milestone once', {skip:process.platform==='win32'}, async t=>{
   const {home,game,env,cli,json,waiting,release,gone,track}=sandbox(t)
   // The caller is its own process group, like a tool call that is cleaned up when it returns.
-  const caller=spawn(process.execPath,['--experimental-strip-types',cliFile,'make',url,'--local-only','--id',id,'--detach'],
+  const caller=spawn(process.execPath,['--experimental-strip-types','--import',new URL('./fixtures/legacy-codex.ts',import.meta.url).href,cliFile,'make',url,'--local-only','--id',id,'--detach'],
     {cwd:home,env,detached:true,stdio:['ignore','pipe','pipe']})
   let printed=''
   caller.stdout.on('data',chunk=>{printed+=chunk})
@@ -187,7 +187,7 @@ test('a detached production stops on SIGTERM as an interruption, and a quick ref
   // The room check tool is gone, so the background resume refuses before any ledger row. Whether --detach
   // still sees it leave depends on timing; wait always has the reason from the background record.
   rmSync(env.CONTENT_RSI_V4_ROOM_CHECK)
-  const refused=JSON.parse(spawnSync(process.execPath,['--experimental-strip-types',cliFile,'resume',id,'--detach'],{cwd:home,encoding:'utf8',env}).stdout)
+  const refused=JSON.parse(spawnSync(process.execPath,['--experimental-strip-types','--import',new URL('./fixtures/legacy-codex.ts',import.meta.url).href,cliFile,'resume',id,'--detach'],{cwd:home,encoding:'utf8',env}).stdout)
   track(refused.pid)
   if (!refused.running) assert.match(refused.problem,/check-room\.mjs/)
   const after=await waiting(refused.seq).done

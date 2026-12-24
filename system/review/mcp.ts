@@ -2,7 +2,8 @@
 // in, in this session's own window of the workshop browser, which opens on first use
 // and closes when idle or when the turn ends. Every viewing call is written to the viewing
 // record, so the workshop can tell whether the session actually received frames of the video.
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { BrokerClient, ensureBroker, frameCount, frameInterval, watchFrames, watchRate } from './client.ts'
 import { noteViewing, type Viewing } from './record.ts'
@@ -135,10 +136,32 @@ async function handle(msg:any) {
   send({id, error: {code: -32601, message: 'Method not found'}})
 }
 
-const input = createInterface({input: process.stdin, crlfDelay: Infinity})
-input.on('line', line => {
-  let msg
-  try { msg = JSON.parse(line) } catch { return }
-  void handle(msg)
-})
-input.on('close', () => { client?.close(); setTimeout(() => process.exit(0), 200).unref() })
+// The interactive author calls the same viewer and gets scratch images instead of MCP blocks.
+if(process.argv[2]==='--view'){
+  const [op,...values]=process.argv.slice(3)
+  const [at,n,interval]=values.map(Number)
+  const name='review_'+op
+  try{
+    const content=await call(name,op==='watch'?{start:at,seconds:n}:{at,count:n,interval})
+    const output=mkdtempSync(join('.tmp','frames-'))
+    for(const [i,item] of content.entries()){
+      if(item.type==='text')console.log(item.text)
+      else {
+        const file=join(output,i+'.jpg')
+        writeFileSync(file,Buffer.from(item.data,'base64'))
+        console.log(file)
+      }
+    }
+  }catch(e){
+    note({tool:name,error:String(e).slice(0,500)})
+    throw e
+  }finally{client?.close()}
+}else{
+  const input = createInterface({input: process.stdin, crlfDelay: Infinity})
+  input.on('line', line => {
+    let msg
+    try { msg = JSON.parse(line) } catch { return }
+    void handle(msg)
+  })
+  input.on('close', () => { client?.close(); setTimeout(() => process.exit(0), 200).unref() })
+}

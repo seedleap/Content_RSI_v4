@@ -25,6 +25,7 @@ net.createServer(c=>{
       const req=JSON.parse(buffer.slice(0,i))
       buffer=buffer.slice(i+1)
       let reply={id:req.id,ok:true,result:{ok:true}}
+      if(req.op==='frame')reply.result={status:{duration:12,time:2},frames:[{time:2,data:'dGVzdA=='}]}
       if(req.op==='probe'){
         fs.appendFileSync(answer+'.log',req.op+'\\n')
         const a=JSON.parse(fs.readFileSync(answer,'utf8'))

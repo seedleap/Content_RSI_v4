@@ -18,7 +18,7 @@ export type Evidence = {core:'verified', action:string, steps:number} | {core:'u
 // 精简前签收的证据另带双指结果，原样保留，status 按当时的范围列出。
 type Legacy = {touch?:'combo'|'single'}
 export type Game = {
-  schemaVersion:1, gameId:string, title:string, url:string,
+  schemaVersion:1, gameId:string, title:string, url:string, video?:string,
   createdAt:string, updatedAt:string, threadId?:string, draft?:string, localOnly?:boolean,
   // 仅新建本地制作时写入。首次显式双端发布后消费，后续暂停不能复用。
   pendingLocalMake?:string,
@@ -87,6 +87,8 @@ export function readGame(dir:string) {
   const g=readJSON<Game>(file)
   if(g.schemaVersion!==1 || basename(dir)!==g.gameId || !validGame.test(g.gameId) ||
     typeof g.run?.runId!=='string' || !/^[a-z0-9][a-z0-9_-]{0,127}$/i.test(g.run.runId)) throw new Error('游戏档案不匹配')
+  if(g.video!==undefined && (g.url!=='' || !/^reference\.(mov|mp4|webm|m4v|mkv|avi)$/.test(g.video)))
+    throw new Error('本地视频档案不匹配')
   return g
 }
 

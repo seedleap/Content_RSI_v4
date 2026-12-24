@@ -38,8 +38,14 @@ function installMocks(){
 export npm_config_store_dir="$(dirname "$0")/store"
 exec "$(dirname "$0")/real-pnpm" "$@"
 `,{mode:0o700})
+  const scripts=join(env.HOME,'.codex/skills/claude-control-hub/scripts')
+  mkdirSync(scripts,{recursive:true})
+  writeFileSync(join(scripts,'hub.mjs'),`
+import {mockOpus} from ${JSON.stringify(new URL('./probe.ts',import.meta.url).href)}
+await mockOpus(${JSON.stringify(review)},${JSON.stringify(root)})
+`)
   writeFileSync(join(root,'codex'),`#!${process.execPath} --experimental-strip-types
-import(${JSON.stringify(new URL('./probe.ts',import.meta.url).href)}).then(({mockCodex})=>mockCodex(${JSON.stringify(review)}))
+import(${JSON.stringify(new URL('./probe.ts',import.meta.url).href)}).then(({mockCodex})=>mockCodex())
 `,{mode:0o700})
   // Stands in for the Creator toolkit script. It only runs on the installed acceptance copy.
   writeFileSync(env.CONTENT_RSI_V4_ROOM_CHECK,`const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict')
@@ -182,7 +188,7 @@ try{
   assert.ok(game.acceptance.tool.includes('双端独立进入同一房间'))
   const events=readFileSync(join(home,'runs',ledger(gameId).run.runId,'events.jsonl'),'utf8')
   // Frames seen before the crash count toward round one's viewing record.
-  assert.match(events,/首轮看到测评画面 24 张，连续播放 1:00 \/ 全长 1:15/)
+  assert.match(events,/首轮看到测评画面 2 张，连续播放 0:00 \/ 全长 0:12/)
   assert.match(events,/盲玩报告已保存，交给原会话处理/)
   assert.match(events,/原会话按盲玩反馈改动了作品，接着验收/)
   assert.equal(game.blind.status,'played')

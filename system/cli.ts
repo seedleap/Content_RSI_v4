@@ -3,9 +3,9 @@ import { closeSync, existsSync, openSync, readFileSync, statSync } from 'node:fs
 import { basename, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
-import { defaultActor, finished, resumeCheck, runTurns } from './workshop/codex.ts'
+import { productionActor, finished, resumeCheck, runTurns } from './workshop/codex.ts'
 import { gamePath, newGameId, recoverLock, repo, withLock } from './workshop/files.ts'
-import { create, reviewLink } from './workshop/game.ts'
+import { create, localVideo, reviewLink } from './workshop/game.ts'
 import { evidenceOf, heldReason, readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
 import { background, forgetBackground, noteBackground, progress, stopping, writer, type Background } from './workshop/progress.ts'
 import { canResume, resumeTurns } from './workshop/resume.ts'
@@ -25,7 +25,7 @@ import { blindExisting, latestBlind } from './blind/standalone.ts'
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
-  make <公开测评链接> [--local-only] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--detach]
+  make <公开测评链接或本地视频路径> [--local-only] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--detach]
        有首发实验时传 --card，接入轮才注入对应实验配置。
        每次新建一款游戏。接入后另开新会话盲玩，报告交原会话自行决定是否优化，
        验收后默认公开发布到测试号和正式号。
@@ -200,16 +200,16 @@ async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
     'local-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},detach:{type:'boolean'},
   }})
-  if (positionals.length) throw new Error('make 只接受一条公开测评链接')
+  if (positionals.length) throw new Error('make 只接受一条公开测评链接或一个本地视频文件')
   const id = values.id
   if (id!==undefined && !newGameId.test(id))
     throw new Error('--id 格式为 game_MMDD_0001 至 game_MMDD_9999')
   // 验收工具缺失或测评看不了时，在调用模型之前停止，不新建作品。
-  const url = reviewLink(value)
+  const url = localVideo(value) ? undefined : reviewLink(value)
   installedRoomCheck()
   if(values.card!==undefined && !values.card.trim())throw new Error('缺少实验草稿路径')
-  await watchable(url)
-  const g = create(root,value,defaultActor,{id,localOnly:values['local-only']===true,card:values.card,blind:true})
+  if(url)await watchable(url)
+  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,card:values.card,blind:true})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
   if (values.detach) return detach(dir,'make')
@@ -305,7 +305,7 @@ async function resume(dir:string) {
       if (!g.current) {
         installedRoomCheck()
         // 首轮必须看到测评。之后的回看可选，测评看不了时不拦。
-        if (g.run.phase==='create' && !g.prototype && !finished(dir,g,'create')) await watchable(g.url)
+        if (!g.video && g.run.phase==='create' && !g.prototype && !finished(dir,g,'create')) await watchable(g.url)
       }
       print(await finish(dir,g.current ? g : await resumeTurns(dir,g,signal,log)))
     } catch (e) {
