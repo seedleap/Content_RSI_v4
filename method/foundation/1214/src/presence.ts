@@ -1,34 +1,51 @@
 import type { Room } from '@colyseus/sdk'
 import { createSteering } from '../server/shared/movement'
-import { createPoseSampler, type Pose, type PoseInput } from '../server/shared/pose'
+import { createPoseSampler, createPoseTrack, type Pose, type PoseInput } from '../server/shared/pose'
 import type { RoomView } from './room/gameRoom'
 
 // Each adapter belongs to exactly one RoomKit seat. Copy the initial snapshot as well
 // as later patches, including the full state sent on reconnect before anyone moves.
 export function bindPresence(room: Room) {
+  type Avatar = Pose & { t: number }
+  type Track = { avatar: Avatar; t: number; play: ReturnType<typeof createPoseTrack> }
+  const tracks = new Map<string, Track>()
   let poses = new Map<string, Pose>()
   function update() {
-    const state: { poses?: Map<string, Pose> } | undefined = room.state
+    const state: { poses?: Map<string, Avatar> } | undefined = room.state
     const source = state?.poses
-    // Most patches update only scores or personal state. Preserve the last
-    // snapshot and copy only changed values, never the mutable Schema itself.
+    const now = performance.now()
+    // Most patches update only scores or personal state. A new Avatar means a new
+    // round or a full state after reconnect, so playback starts from its position.
+    source?.forEach((avatar, id) => {
+      let track = tracks.get(id)
+      if (track?.avatar === avatar && track.t === avatar.t) return
+      if (track?.avatar !== avatar) tracks.set(id, track = { avatar, t: 0, play: createPoseTrack() })
+      track.t = avatar.t
+      track.play.push(avatar, avatar.t, now)
+    })
+    for (const id of tracks.keys()) if (!source?.has(id)) tracks.delete(id)
+  }
+  // Copy plain values, never the mutable Schema itself, and keep the last map
+  // while nobody moves. The own seat reads back the exact confirmed position.
+  function frame(now = performance.now()) {
     let next = poses
-    source?.forEach(({ x, y, z, yaw }, id) => {
+    for (const [id, { avatar, play }] of tracks) {
+      const { x, y, z, yaw } = id === room.sessionId ? avatar : play.at(now) ?? avatar
       const p = poses.get(id)
-      if (p && p.x===x && p.y===y && p.z===z && p.yaw===yaw) return
+      if (p && p.x===x && p.y===y && p.z===z && p.yaw===yaw) continue
       if (next===poses) next = new Map(poses)
       next.set(id, { x, y, z, yaw })
-    })
-    if (next.size !== (source?.size ?? 0)) {
-      if (next===poses) next = new Map(poses)
-      for (const id of next.keys()) if (!source?.has(id)) next.delete(id)
     }
-    poses = next
+    if (next.size !== tracks.size) {
+      if (next===poses) next = new Map(poses)
+      for (const id of next.keys()) if (!tracks.has(id)) next.delete(id)
+    }
+    return poses = next
   }
   update()
   room.onStateChange(update)
   return {
-    frame: () => poses,
+    frame,
     dispose: () => room.onStateChange.remove(update),
   }
 }

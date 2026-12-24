@@ -18,11 +18,10 @@ export function SharedScene({ game }: { game: Session }) {
   useEffect(() => {
     if (!showPlayers) return
     const displayed = new Map<string, Pose>()
-    let lastTime = performance.now()
     let frame: number
     function update(now: number) {
       frame = requestAnimationFrame(update)
-      const snap = latest()
+      const snap = latest(now)
       if (!snap?.room.me) return
       const { room, poses } = snap
       const me = room.me
@@ -37,17 +36,11 @@ export function SharedScene({ game }: { game: Session }) {
         return fraction === 1
       })
       publishPose(own)
-      const ease = 1 - Math.exp(-Math.max(0, now - lastTime) / 65)
-      lastTime = now
       for (const id of displayed.keys()) if (!actors.current.has(id)) displayed.delete(id)
       const heads = room.players.map(p => {
-        const target = p.sessionId === me.sessionId ? own : poses?.get(p.sessionId) ?? spawn(p.seat)
+        // 底座已按对方的节奏回放位置，直接画，不再叠加缓动。
+        const pose = p.sessionId === me.sessionId ? own : poses?.get(p.sessionId) ?? spawn(p.seat)
         const prior = displayed.get(p.sessionId)
-        const smooth = prior && p.sessionId !== me.sessionId &&
-          Math.abs(target.x - prior.x) + Math.abs(target.y - prior.y) > .0001
-        const pose = smooth ? {
-          ...target, x: prior.x + (target.x - prior.x) * ease, y: prior.y + (target.y - prior.y) * ease,
-        } : target
         const { x, y } = pose
         const actor = actors.current.get(p.sessionId)
         if (actor && (prior?.x !== x || prior?.y !== y)) {
@@ -59,7 +52,7 @@ export function SharedScene({ game }: { game: Session }) {
       })
       presence.draw(room, heads)
     }
-    update(lastTime)
+    update(performance.now())
     return () => {
       cancelAnimationFrame(frame)
       route.cancel()

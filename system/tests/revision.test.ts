@@ -142,10 +142,11 @@ function setup(auditRevision?: typeof audit){
     run:(...args:string[])=>revise(dir,args,new AbortController().signal,()=>{},deps)}
 }
 
-test('改版只接受与原签收一致的整套旧版 1214，保留原作，发布续办不覆盖底座',async t=>{
-  const before='10f83fa91f5d11e4c7b9cc9994fe864990d4e741'
+// 依次为 SDK retry 前、对方移动改为底座回放前的底座。
+for(const before of ['10f83fa91f5d11e4c7b9cc9994fe864990d4e741','7b112c1'])
+test('改版只接受与原签收一致的整套旧版 1214，保留原作，发布续办不覆盖底座 '+before.slice(0,7),async t=>{
   if(spawnSync('git',['cat-file','-e',before+'^{commit}'],{cwd:repo}).status!==0)
-    return t.skip('浅克隆未包含 SDK retry 前的历史底座')
+    return t.skip('浅克隆未包含这一版历史底座')
   const {dir,cur,run,remove}=setup(audit)
   t.after(remove)
   installBase(dir)
