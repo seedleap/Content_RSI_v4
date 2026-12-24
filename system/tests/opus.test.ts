@@ -77,6 +77,7 @@ test('a private movie survives resume without its original, viewer or reference 
     assert.equal(turn.args[turn.args.indexOf('--model')+1],'claude-opus-5-6')
     assert.equal(turn.args[turn.args.indexOf('--effort')+1],'xhigh')
     assert.ok(!turn.prompt.includes(source) && !turn.prompt.includes('review.mjs'))
+    assert.doesNotMatch(turn.prompt,/音频仅可使用 Sound 插件|无法使用时保持静音/)
     if(turn!==a)assert.equal(turn.args[turn.args.indexOf('--session')+1],thread)
   }
   assert.equal(a.cwd,b.cwd)
