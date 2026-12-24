@@ -23,10 +23,11 @@ import { login, loginPage } from './review/login.ts'
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
-  make <公开测评链接或本地视频路径> [--local-only] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--detach]
+  make <公开测评链接或本地视频路径> [--local-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--detach]
        有首发实验时传 --card，接入轮才注入对应实验配置。
-       每次新建一款游戏。接入后另开新会话盲玩，报告交原会话自行决定是否优化，
-       验收后默认公开发布到测试号和正式号。
+       每次新建一款游戏，验收后默认公开发布到测试号和正式号。
+       默认不盲玩。--blind 在接入后另开新会话盲玩一次，报告交原会话自行决定是否优化。
+       --no-blind 显式跳过，与默认相同。选择在建档时固定，后台制作和 resume 都沿用。
        首个核心操作未经回放证实时只做本地成品，不自动公开。
        --local-only 仅做本地成品。--id 指定未使用的新编号。
        --detach 建档后转入后台制作，立即返回编号、进程号和序号，之后用 wait 等待。
@@ -193,8 +194,10 @@ async function watchable(url:string) {
 async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
     'local-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},detach:{type:'boolean'},
+    blind:{type:'boolean'},'no-blind':{type:'boolean'},
   }})
   if (positionals.length) throw new Error('make 只接受一条公开测评链接或一个本地视频文件')
+  if (values.blind && values['no-blind']) throw new Error('--blind 与 --no-blind 只能选一个')
   const id = values.id
   if (id!==undefined && !newGameId.test(id))
     throw new Error('--id 格式为 game_MMDD_0001 至 game_MMDD_9999')
@@ -203,7 +206,7 @@ async function make(value:string, args:string[]) {
   installedRoomCheck()
   if(values.card!==undefined && !values.card.trim())throw new Error('缺少实验草稿路径')
   if(url)await watchable(url)
-  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,card:values.card,blind:true})
+  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,card:values.card,blind:values.blind===true})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
   if (values.detach) return detach(dir,'make')

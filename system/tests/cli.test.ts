@@ -55,6 +55,14 @@ test('the CLI exposes its operations and rejects unsupported options before crea
   cli(1,'resume',id,'--local-only')
   cli(1,'resume',id,'--detach','--local-only')
   cli(1,'make',url,'--id',id,'--detach','extra')
+  assert.match(cli(1,'make',url,'--id',id,'--blind','--no-blind').stderr,/--blind 与 --no-blind 只能选一个/)
+  cli(1,'make',url,'--id',id,'--blind=false')
+  // The blind choice belongs to make. A resume keeps the recorded one and cannot change it.
+  for (const choice of ['--blind','--no-blind']) {
+    cli(1,'resume',id,choice)
+    cli(1,'resume',id,'--detach',choice)
+    cli(1,'check',id,choice)
+  }
   cli(1,'wait',id)
   cli(1,'wait','..')
   cli(1,'wait','--after','1')
@@ -88,7 +96,7 @@ test('the make-game skill routes dispatch through real commands and keeps AGENTS
   const options=spans.filter(s=>!s.startsWith('python3 ')).flatMap(s=>s.match(/--[a-z][a-z-]*/g)??[])
   assert.ok(options.includes('--local-only') && options.includes('--card'))
   // Dispatch runs in the background and the skill waits milestone by milestone.
-  for (const option of ['--detach','--after','--timeout']) assert.ok(options.includes(option),option)
+  for (const option of ['--detach','--after','--timeout','--blind','--no-blind']) assert.ok(options.includes(option),option)
   assert.ok(commands.some(s=>/^npm run -s v4 -- make .* --detach$/.test(s)) && commands.some(s=>/^npm run -s v4 -- resume <编号> --detach$/.test(s)))
   assert.ok(commands.includes('npm run -s v4 -- wait <编号> --after <序号>'))
   for (const option of options) assert.ok(usage.includes(option),option)
