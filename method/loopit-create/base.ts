@@ -72,6 +72,7 @@ export function sync(dir:string, initial=false, accept:string[]=[]) {
   const old = prior?.files ?? {}
   const historical = !initial && !prior ? previousBlobs() : () => false
   const files:Record<string,string>={}
+  const repairs=new Map<string,string>()
   const updated:string[]=[], merge:string[]=[]
   const names=entries(base)
   if(!names.includes(perf)) names.push(perf)
@@ -80,6 +81,14 @@ export function sync(dir:string, initial=false, accept:string[]=[]) {
     const bytes=stat(dest) ? readFileSync(dest) : undefined
     const current=bytes && sha(bytes)
     const next=files[name]=sha(readFileSync(src))
+    // The original canvas starter was layered over the base after stamping.
+    // Repair only that exact file. Author changes to the view take precedence.
+    if(name==='src/view.ts' && bytes &&
+        sha(bytes.toString().replaceAll('\r\n','\n'))==='81f77b7545ffce4c402e887510f06c1004d951cae7a67eb32684d104274fb7cd'){
+      repairs.set(name,join(import.meta.dirname,'canvas',name))
+      updated.push(name)
+      continue
+    }
     if(current===next || (bytes && accept.includes(name)))continue
     if(current===old[name] || (bytes && historical(name,bytes))) updated.push(name)
     else if(old[name]!==next)merge.push(name)
@@ -95,7 +104,7 @@ export function sync(dir:string, initial=false, accept:string[]=[]) {
   for(const name of updated) {
     const dest=target(dir,name)
     mkdirSync(dirname(dest),{recursive:true})
-    writeFileSync(dest,readFileSync(source(name)),{flag:stat(dest)?'w':'wx'})
+    writeFileSync(dest,readFileSync(repairs.get(name) ?? source(name)),{flag:stat(dest)?'w':'wx'})
   }
   // Keep the last accepted ancestor of each conflict until it has actually been resolved.
   for(const name of merge) {

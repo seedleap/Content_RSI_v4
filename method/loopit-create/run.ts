@@ -4,15 +4,16 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { check } from '../../system/release/loopit.ts'
-import { safeLine } from '../../system/workshop/runtime.ts'
+import { cleanEnv, safeLine } from '../../system/workshop/runtime.ts'
 import { make, sync } from './base.ts'
-import { creator } from './mcp.ts'
+import { creator, toolkit } from './mcp.ts'
 import { publish } from './publish.ts'
 
 const help = [
   'make <新目录> [创意] [--video 本地视频] [--from 原型文件或目录] [--canvas]',
   'frames <视频> [--at 秒] [--step 秒]',
   'sync <V4 目录> [--accept 已合并的相对路径]',
+  'room <目录> 本地运行 Creator 官方双人房间检查',
   'preview <目录> | publish <目录> [--cover 图片] | status <目录> | tools',
 ]
 function frames(video:string,at?:string,step?:string) {
@@ -48,6 +49,13 @@ async function main() {
   }
   check(!args.length && !values.from && !values.video,'仅 make 接受创意、原型和视频')
   if(cmd==='sync')return sync(dir,false,values.accept)
+  if(cmd==='room'){
+    const script=resolve(toolkit(),'../../../skills/loopit-game-colyseus/scripts/check-room.mjs')
+    execFileSync(process.execPath,[script,'--workspace',dir],{
+      cwd:dir,env:cleanEnv(),windowsHide:true,stdio:'inherit',timeout:180_000,
+    })
+    return {workspace:dir,room:'passed'}
+  }
   if(cmd==='preview' || cmd==='publish' || cmd==='status'){
     check(statSync(dir).isDirectory(),'请提供游戏目录')
     const result=await creator(call=>publish(dir,cmd,call,values.cover && resolve(values.cover)))

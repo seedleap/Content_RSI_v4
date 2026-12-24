@@ -18,6 +18,7 @@ ln -s "$PWD/method/loopit-create" "$HOME/.claude/skills/loopit-create"
 ```sh
 npm run -s create -- make /tmp/cloud-fishing '云海钓鱼' # 可加 --video /path/to/demo.mov 或 --from /path/to/prototype
 npm run -s create -- sync /tmp/cloud-fishing
+npm run -s create -- room /tmp/cloud-fishing # 装好游戏依赖后，可选的官方双人房间检查
 npm run -s create -- tools
 ```
 
