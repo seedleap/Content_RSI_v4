@@ -146,7 +146,8 @@ function setup(t:TestContext) {
 test('preview from a clean copy; promoting the same preview does not re-upload',async t=>{
   const {dir,call,calls}=setup(t)
   const secrets=['AGENTS.md','src/AGENTS.override.md','CLAUDE.md','src/.claude/context','src/.codex/local',
-    'public/.env','public/credentials.json','reference.mp4','.loopit/local/brief.json']
+    'public/.env','public/credentials.json','reference.mp4','.loopit/local/brief.json','.lan/progress.json']
+  mkdirSync(join(dir,'.lan'))
   for(const sub of ['.codex','.claude'])mkdirSync(join(dir,'src',sub))
   for(const file of secrets)writeFileSync(join(dir,file),'private')
   const inspected:Call=async(name,args)=>{

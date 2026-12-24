@@ -26,7 +26,7 @@ description: 在当前 Claude 会话把一句创意、可选参考视频或已�
 - 用户要求商店或内购时，按 `INTEGRATION.md` 的「内购（按需）」接入，用 `pnpm -s qa shop` 跑通。没提就不做。商品会随公开发布真实上架，发布前说明卖什么、多少币。
 - 在作品目录运行 `pnpm install`、`pnpm --dir server install`、`pnpm dev`，沿用终端打印的地址。共享电脑用静音无头浏览器。可用 `pnpm -s qa core room perf` 看真实触控、双端回座、性能数据，按需补 qa/game.mjs 的 together 和 loop。数字仅供优化，区分开发服模拟与真机。
 
-Creator 在首条快照之前也会调用 `toView(undefined, sessionId)`。使用 `room?.details?.get(sessionId)` 等空值保护，有进度的游戏此时保持 loading。在游戏装好依赖后，可用 `node --experimental-strip-types "$V" room "$GAME"` 直接跑官方本地双人检查，无需登录或上传。
+Creator 在首条快照之前也会调用 `toView(undefined, sessionId)`。使用 `room?.details?.get(sessionId)` 等空值保护，有进度的游戏此时保持 loading。局域网本地试玩的进度放在 `.loopit/local/` 或 `.lan/`，让本地专用计时和文件读写远离正式房间业务。装好依赖后，用 `node --experimental-strip-types "$V" room "$GAME"` 在开发中直接跑官方本地双人检查。无需登录或上传，也不用等到发布。
 
 ## 一句话发布
 

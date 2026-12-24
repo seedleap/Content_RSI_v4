@@ -9,7 +9,7 @@ import type { Call } from './mcp.ts'
 const delivery = '.loopit/local/delivery.json'
 const binding = '.loopit/local/project.json'
 const include=(name:string)=>!name.split('/').some(p=>
-  /^(?:CLAUDE(?:\.local)?\.md|GEMINI\.md|\.gemini|\.github|\.loopit-inputs|\.mcp\.json|\.vscode|\.idea|\.netrc|credentials(?:\.json)?|auth\.json|config\.toml|reference\.(?:mp4|mov|webm|m4v|avi|mkv))$/i.test(p))
+  /^(?:CLAUDE(?:\.local)?\.md|GEMINI\.md|\.lan|\.gemini|\.github|\.loopit-inputs|\.mcp\.json|\.vscode|\.idea|\.netrc|credentials(?:\.json)?|auth\.json|config\.toml|reference\.(?:mp4|mov|webm|m4v|avi|mkv))$/i.test(p))
 
 type Commit={projectId:string, taskId:string, digest:string, build?:string, cdnUrl?:string, warning?:string}
 type Journal={
