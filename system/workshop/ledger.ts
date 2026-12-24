@@ -48,6 +48,14 @@ const superseded=new Set([
   'e4e932f1a64465097176768b2efb7b94df19fbf7c0bf10e79d55caa18824e931',
 ])
 export const knownChecks=(hash:string)=>hash===checkHash() || superseded.has(hash)
+// 底座更新只影响本机自测、不改变成品内容和验收标准时，在新摘要下登记仍可续作的旧摘要。
+// 底座再次变化后新摘要不在表里，旧作照常拒绝，须重新判断能否兼容。
+const sameFoundation:Record<string,readonly string[]>={
+  // 7c3a7f0，tsconfig.app.json 限定 typeRoots 前，其余文件逐字节相同
+  'ef22b0698a59859463bf2a44ec0f82038449ae9bb06bd93c5d325f8e59611248':['74cc164668dafc1cc1fb44bd64c0188b2e841e0e87db8b4e35a3b7f821d0b865'],
+}
+export const priorFoundations=()=>sameFoundation[foundationDigest()]??[]
+export const knownFoundation=(hash:string)=>hash===foundationDigest() || priorFoundations().includes(hash)
 export function evidenceOf(g:Game){
   return g.current && g.evidence?.digest===g.current.digest ? g.evidence : undefined
 }

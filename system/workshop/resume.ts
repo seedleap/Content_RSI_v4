@@ -1,8 +1,7 @@
 import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { blindStep, finished, invoke, produce, type Turn } from './codex.ts'
-import { foundationDigest } from './foundation.ts'
-import { knownChecks, logState, readMethod, type Game } from './ledger.ts'
+import { knownChecks, knownFoundation, logState, readMethod, type Game } from './ledger.ts'
 import type { Report } from './runtime.ts'
 import { workPath } from './workspace.ts'
 import type { Launch } from '../blind/session.ts'
@@ -31,8 +30,8 @@ export function resumePoint(dir:string, g:Game) {
     if (step==='seal') throw new Error('首轮结果未能封存为原型，不再续作'+reason)
   }
   if (!knownChecks(method.checksHash)) throw new Error('验收方法已变化，无法按原方法续作，请核对原任务')
-  // 接入前还没有放入底座，须与建档时一致。
-  if (g.run.phase!=='integrate' && method.foundationHash!==foundationDigest()) throw new Error('1214 底座已变化，无法按原方法续作')
+  // 接入前还没有放入底座，须与建档时一致，或只差已登记的兼容更新。
+  if (g.run.phase!=='integrate' && !knownFoundation(method.foundationHash)) throw new Error('1214 底座已变化，无法按原方法续作')
   if (g.run.phase==='create') {
     // workPath refuses a missing or relocated draft. Never open a replacement.
     if (!g.prototype && g.draft) {

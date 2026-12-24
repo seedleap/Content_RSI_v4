@@ -7,8 +7,9 @@ import { bind, create, instructions, integrate, savePrototype } from '../worksho
 import { openDraft } from '../workshop/workspace.ts'
 import { codexArgs, resumeCheck, runTurns, type Request } from '../workshop/codex.ts'
 import { resumeTurns } from '../workshop/resume.ts'
+import { foundationDigest } from '../workshop/foundation.ts'
 import { copySource, digestSource, gamePath, repo, sha, writeJSON } from '../workshop/files.ts'
-import { checkHash, evidenceOf, logState, readGame, readMethod, type Game } from '../workshop/ledger.ts'
+import { checkHash, evidenceOf, logState, priorFoundations, readGame, readMethod, type Game } from '../workshop/ledger.ts'
 import { noteViewing } from '../review/record.ts'
 
 const a='ab000000-1234-1234-1234-123456789abc'
@@ -189,6 +190,47 @@ test(`a production recorded under ${hash.slice(0,8)} continues under the current
   assert.equal(done.current!.methodId,g.run.methodId)
   assert.equal(readMethod(dir,done.run.methodId).checksHash,old.checksHash)
   assert.match(readFileSync(join(dir,'runs',g.run.runId,'events.jsonl'),'utf8'),/本作按精简前的验收方法建档，改按当前验收核对/)
+})
+
+function onFoundation(dir:string,g:Game,foundationHash:string){
+  const old={...readMethod(dir,g.run.methodId),foundationHash}
+  writeJSON(join(dir,'method.json'),old)
+  g.run.methodId=sha(JSON.stringify(old))
+  logState(dir,g,'started')
+}
+// 只列当前底座登记的旧摘要。底座再次变化后名单为空，这组用例随之消失。
+for(const hash of priorFoundations())for(const stopped of ['before','after'] as const)
+test(`a production recorded on foundation ${hash.slice(0,8)} and stopped ${stopped} integration started still finishes`,async t=>{
+  const {dir,g,author}=setup(t)
+  assert.notEqual(hash,foundationDigest())
+  onFoundation(dir,g,hash)
+  await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
+    if(req.thread)throw Error('integration dropped')
+    return author(req)
+  },passed),/integration dropped/)
+  removeDraft(t,g.draft)
+  if(stopped==='before'){
+    // Back to the sealed prototype, with no foundation in place yet.
+    const sealed=readGame(dir)
+    rmSync(join(dir,'work'),{recursive:true})
+    sealed.run.phase='create'
+    sealed.status='prototype'
+    delete sealed.problem
+    logState(dir,sealed,'prototype')
+  }
+  const done=await resumeTurns(dir,readGame(dir),signal,noop,async req=>{
+    assert.equal(digestSource(join(req.cwd,'loopit')),foundationDigest())
+    return author(req)
+  },passed)
+  assert.equal(done.status,'ready')
+  assert.equal(readMethod(dir,done.run.methodId).foundationHash,hash)
+})
+test('a production recorded on an unlisted foundation is still refused before any dispatch',async t=>{
+  const {dir,g,ledger}=setup(t)
+  onFoundation(dir,g,'0'.repeat(64))
+  const before=ledger()
+  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed),/底座已变化/)
+  assert.deepEqual(ledger(),before)
 })
 
 test('a build that failed the superseded acceptance after its repair can be rechecked under the current one',async t=>{
