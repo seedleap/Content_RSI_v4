@@ -1,5 +1,32 @@
 # Content_RSI_v4
 
+## 在 Claude 里直接做游戏
+
+想用一句创意、可选视频或已有原型直接创作时，用 [loopit-create](method/loopit-create/SKILL.md)。它与下文按编号运行的工坊各自独立。当前会话直接在仓库使用的底座上实现玩法，作品放在仓库外。用 Node 22.19+、pnpm 10。视频抽帧用 ffmpeg 和 ffprobe。Mac 在本仓根目录安装一次，已有同名目录时先核对来源。
+
+```sh
+mkdir -p "$HOME/.claude/skills"
+ln -s "$PWD/method/loopit-create" "$HOME/.claude/skills/loopit-create"
+```
+
+在 Claude 新会话里输入下面这句，可同时附视频。
+
+> /loopit-create 做一个竖屏云海钓鱼游戏。按住弯竿，松手把鱼甩上自己的飞艇。第一条鱼能把船拖走，其他玩家能看到并帮忙。越钓越离谱。做完公开发布到 Loopit。
+
+只想本机玩就删去最后一句。也可以说「把这个网页原型接到 V4，保留原手感，上传预览」或「把这款独立作品同步到最新底座」。以下是 Claude 使用的底层命令。单独运行 make 只创建工程和创意记录，后续由当前 Claude 编写游戏。
+
+```sh
+npm run -s create -- make /tmp/cloud-fishing '云海钓鱼' # 可加 --video /path/to/demo.mov 或 --from /path/to/prototype
+npm run -s create -- sync /tmp/cloud-fishing
+npm run -s create -- tools
+```
+
+新作直接取工坊当前底座。更新本仓后再运行 sync，按上次底座摘要更新未改动文件。没有摘要的旧作尝试匹配 Git 历史。本地修改与上游变化重叠时保留本地文件，merge 列出需要合并的路径，retired 列出上游移除项。固定文件存在冲突时整组留给 Claude 合并。同步后在游戏目录用 `pnpm -s qa perf` 对比本机开发服的页面首屏内容绘制、就绪时间、长任务、帧间隔和常规 WebGL 绘制量。第二轮最多加入七个发送模拟位置的房间客户端。人数和可见昵称按实际记录，null 表示未测得。
+
+发布依赖已登录的 Creator 插件。优先用 Mac 当前工具包，也可用 `LOOPIT_CREATOR_ROOT` 指定插件根目录。`preview <目录>` 提交预览，`publish <目录>` 直接公开，`status <目录>` 查原版本。使用当前单个 Creator 身份。原项目带上 .loopit/local/project.json，切勿把旧作当新作。上传使用独立副本。若结果未明，保留 .loopit/local 下的原交付记录并核实。工具不调用工坊建档、双号发布、实验或推荐。
+
+## 按编号制作
+
 一次输入一条公开测评链接或一个本地视频，由同一个 Claude Opus 5.6 会话依次制作局域网联机的游戏原型、接入 Loopit 和返修。会话自主创作和试玩，每款作品各用独立目录和会话，可以多款并行。接入后另开一个全新会话试玩，报告和试玩会话 ID 交回原会话，由它决定是否优化。**默认验收通过后公开发布到测试号和一个正式号。只想在本机试玩时加 `--local-only`。**
 
 用 `git worktree list` 查看目录。第一项是主目录，固定在 `main`。下文的作品命令都在主目录根部执行，使用同一份本机游戏库。修改仓库代码或文档时使用[独立开发目录](#开发约定)。

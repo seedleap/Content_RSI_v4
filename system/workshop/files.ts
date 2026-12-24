@@ -47,9 +47,10 @@ function walk(root: string, visit: (path: string, name: string) => void, prefix 
   }
 }
 
-export function copySource(from: string, to: string) {
+export function copySource(from: string, to: string, include?: (name:string) => boolean) {
   mkdirSync(to,{ recursive:true })
   walk(from,(file,name)=>{
+    if (include && !include(name)) return
     const dest = join(to,name)
     mkdirSync(dirname(dest),{recursive:true})
     copyFileSync(file,dest)
