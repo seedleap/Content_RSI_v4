@@ -23,8 +23,9 @@ import { login, loginPage } from './review/login.ts'
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
-  make <公开测评链接或本地视频路径> [--local-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--detach]
+  make <公开测评链接或本地视频路径> [--local-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap] [--detach]
        有首发实验时传 --card，接入轮才注入对应实验配置。
+       --iap 开启内购，接入轮要求做商店。商品随正式发布真实上架。不传时不接内购。
        每次新建一款游戏，验收后默认公开发布到测试号和正式号。
        默认不盲玩。--blind 在接入后另开新会话盲玩一次，报告交原会话自行决定是否优化。
        --no-blind 显式跳过，与默认相同。选择在建档时固定，后台制作和 resume 都沿用。
@@ -81,6 +82,7 @@ function acceptance(g:Game) {
   else if (legacy) self.push('单指玩法声明')
   if (e.core==='verified') tool.push('首个核心操作')
   else unverified.unshift('首个核心操作')
+  if (g.iap) unverified.push('真实扣币和到账')
   return {evidence,tool,self,unverified}
 }
 
@@ -100,7 +102,7 @@ function blindOf(dir:string, g:Game) {
 function summary(dir:string, g:Game) {
   const {gameId,status,current,problem,threadId} = g
   const play = current ? 'npm run -s v4 -- play '+gameId : undefined
-  const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,
+  const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,iap:g.iap,
     problem,play,resume:hint(dir,g),acceptance:acceptance(g),blind:blindOf(dir,g),...launchPaths(dir,g)}
   try {
     const staging = latest(dir,'staging'), prod = latest(dir,'prod')
@@ -193,7 +195,7 @@ async function watchable(url:string) {
 
 async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
-    'local-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},detach:{type:'boolean'},
+    'local-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},iap:{type:'boolean'},detach:{type:'boolean'},
     blind:{type:'boolean'},'no-blind':{type:'boolean'},
   }})
   if (positionals.length) throw new Error('make 只接受一条公开测评链接或一个本地视频文件')
@@ -206,7 +208,7 @@ async function make(value:string, args:string[]) {
   installedRoomCheck()
   if(values.card!==undefined && !values.card.trim())throw new Error('缺少实验草稿路径')
   if(url)await watchable(url)
-  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,card:values.card,blind:values.blind===true})
+  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,card:values.card,iap:values.iap,blind:values.blind===true})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
   if (values.detach) return detach(dir,'make')

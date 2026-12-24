@@ -1,4 +1,5 @@
 // 仅在开发机运行，Runner 入口 game.ts 不监听端口。
+import { existsSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { Server } from '@colyseus/core'
@@ -8,6 +9,10 @@ import { createServer as createVite } from 'vite'
 
 register({ tsconfig: fileURLToPath(new URL('tsconfig.json', import.meta.url)) })
 const { gamePlugin } = await import('./game.ts')
+// 只有开启内购的作品才接本机模拟平台，其余作品的本机房间没有云端，和以前一样。
+const project = fileURLToPath(new URL('..', import.meta.url))
+const dock = existsSync(new URL('../public/commerce.json', import.meta.url))
+  ? await (await import('./localDock.mjs')).createLocalDock(project) : undefined
 const host = '127.0.0.1'
 const http = createServer()
 // Content_RSI_v3 验收专用。只在父进程通过 IPC 启动时可用，不开放 HTTP 控制接口。
@@ -27,7 +32,7 @@ if (process.env.CONTENT_RSI_V3_PROBE === '1' && process.send) {
   })
 }
 const rooms = new Server({ transport: new WebSocketTransport({ server: http }), greet: false, gracefullyShutdown: false })
-gamePlugin.registerRooms(rooms)
+gamePlugin.registerRooms(dock ? dock.rooms(rooms) : rooms, dock?.services)
 await rooms.listen(0, host)
 
 // 保留官方邀请链接使用的 /g/<gameId>/ 前缀，进本地房间前去掉它。
@@ -46,7 +51,7 @@ async function stop() {
   await Promise.all([web?.close(), rooms.gracefullyShutdown(false)])
 }
 try {
-  web = await createVite({ server: { host, open: false }, clearScreen: false })
+  web = await createVite({ server: { host, open: false }, clearScreen: false, ...(dock ? { plugins: [dock.plugin] } : {}) })
   // Every run gets its own page port. A tab left over from an earlier preview reloads itself
   // when its port answers again, and would otherwise take a seat in this room.
   await web.listen(23000 + (process.pid % 23000))

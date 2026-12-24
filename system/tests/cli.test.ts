@@ -50,6 +50,7 @@ test('the CLI exposes its operations and rejects unsupported options before crea
   cli(1,'make',url,'--id',id,'--notify')
   cli(1,'make',url,'--id','../escape')
   cli(1,'make',url,'--local-only','false')
+  cli(1,'make',url,'--iap','false')
   cli(1,'publish',id,'--target','prod')
   cli(1,'blind',id)
   cli(1,'resume',id,'--local-only')
@@ -94,7 +95,7 @@ test('the make-game skill routes dispatch through real commands and keeps AGENTS
     assert.ok(commands.some(s=>s.split(' ')[5]===verb),verb)
   for (const s of commands) assert.match(usage,new RegExp('  '+s.split(' ')[5]+' '),s)
   const options=spans.filter(s=>!s.startsWith('python3 ')).flatMap(s=>s.match(/--[a-z][a-z-]*/g)??[])
-  assert.ok(options.includes('--local-only') && options.includes('--card'))
+  assert.ok(options.includes('--local-only') && options.includes('--card') && options.includes('--iap'))
   // Dispatch runs in the background and the skill waits milestone by milestone.
   for (const option of ['--detach','--after','--timeout','--blind','--no-blind']) assert.ok(options.includes(option),option)
   assert.ok(commands.some(s=>/^npm run -s v4 -- make .* --detach$/.test(s)) && commands.some(s=>/^npm run -s v4 -- resume <编号> --detach$/.test(s)))
@@ -330,9 +331,11 @@ else finished('${thread}','done')
   assert.equal(status.localOnly,true)
   assert.equal(status.resume,undefined)
   // Without --local-only the publishing mode is recorded for resume as well.
+  assert.equal(status.iap,undefined)
   writeFileSync(mode,'drop')
   const other='game_1217_0002'
-  assert.equal(JSON.parse(cli(1,'make',url,'--id',other).stdout).localOnly,false)
+  assert.equal(JSON.parse(cli(1,'make',url,'--iap','--id',other).stdout).localOnly,false)
+  assert.equal(JSON.parse(cli(0,'status',other).stdout).iap,true)
   assert.equal(JSON.parse(readFileSync(join(games,other,'game.json'),'utf8')).localOnly,false)
 })
 

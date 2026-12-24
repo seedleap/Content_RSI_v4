@@ -27,6 +27,7 @@ import {
   shapeCodec,
   textId,
 } from '../../_shared/project_runtime.ts';
+import { extend } from './extend.ts';
 
 type SaveRecord = {
   /** Null on initial lease placeholder rows (`hasData: false`) so `base_score_v1` ignores unplayed rows. */
@@ -147,6 +148,11 @@ function publicSave(row: SaveRecord | undefined): PublicSave | null {
 }
 
 export const handleVersionedBaseRoutes: ProjectHandler = async (request, context) => {
+  // The game's own routes. They never see /api/base/, so saves and the board stay as they are here.
+  if (extend && !context.path.startsWith('/api/base/')) {
+    const reply = await extend(request, context);
+    if (reply) return reply;
+  }
   const { scope, state, atomic, indexes } = await requireSdk(context);
   const saves = state.collection('base_saves', {
     table: 'user_objects',

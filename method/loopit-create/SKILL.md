@@ -23,6 +23,7 @@ description: 在当前 Claude 会话把一句创意、可选参考视频或已�
 
 - `src/Game.tsx` 画场景与控件。游戏自己有声音，可用已有 tone 和 game.audioContext。后台预加载完整画静态首帧，前台可操作后才报 useGameReady。暂停停循环，切正式保留镜头、手势和同一渲染器。保持底座像素比，优先减少重复绘制、分配、阴影和后处理。
 - `server/shared/protocol.ts` 定义输入，`server/rules.ts` 校验与结算，`src/view.ts` 只映射本人进度。默认单人即玩，同房玩家有可见、能回应的轻互动。参考 SharedScene 用 publishPose、latest 和 presence.draw，不对远端位置二次平滑。碰撞、抢夺、胜负要由服务端额外裁定。练习只反馈，正式确认后记 firstAction 和里程碑。成长用 cloudSave，离开和销毁时 flush。
+- 用户要求商店或内购时，按 `INTEGRATION.md` 的「内购（按需）」接入，用 `pnpm -s qa shop` 跑通。没提就不做。商品会随公开发布真实上架，发布前说明卖什么、多少币。
 - 在作品目录运行 `pnpm install`、`pnpm --dir server install`、`pnpm dev`，沿用终端打印的地址。共享电脑用静音无头浏览器。可用 `pnpm -s qa core room perf` 看真实触控、双端回座、性能数据，按需补 qa/game.mjs 的 together 和 loop。数字仅供优化，区分开发服模拟与真机。
 
 Creator 在首条快照之前也会调用 `toView(undefined, sessionId)`。使用 `room?.details?.get(sessionId)` 等空值保护，有进度的游戏此时保持 loading。在游戏装好依赖后，可用 `node --experimental-strip-types "$V" room "$GAME"` 直接跑官方本地双人检查，无需登录或上传。

@@ -300,6 +300,42 @@ test('a failed room check hands its redacted excerpt to the repair, other failur
   assert.doesNotMatch(seen[2],/报错摘录/)
   assert.ok(!existsSync(join(other.dir,'runs',other.g.run.runId,'repair-detail.md')))
 })
+// 商品随正式发布真实上架，所以两个方向都要拦：要求了却没做，没要求却自带。
+test('only a production created with --iap is asked for a shop, and only such a production may carry a catalog',async t=>{
+  const catalog='public/commerce.json'
+  const sell=(req:Request,enabled=true)=>writeFileSync(join(req.cwd,'loopit',catalog),JSON.stringify({products:[{enabled}]}))
+  const {root}=setup(t)
+  const run=async(id:string,iap:boolean|undefined,turn:(req:Request,n:number)=>void)=>{
+    const g=create(root,link,actor,{id,iap}), dir=gamePath(root,id), prompts:string[]=[]
+    t.after(()=>{if(g.draft)rmSync(dirname(g.draft),{recursive:true,force:true})})
+    const done=await runTurns(dir,g,signal,noop,async req=>{
+      req.onThread(a)
+      if(!req.thread){
+        watch(req)
+        writeFileSync(join(req.cwd,'index.html'),html)
+        assert.doesNotMatch(req.prompt,/内购/)
+      }else turn(req,prompts.length)
+      prompts.push(req.prompt)
+      return {id:a,result:'ok',tokens:undefined}
+    },passed)
+    return {done,prompts,saved:readGame(dir)}
+  }
+  const integration=readFileSync(join(repo,'method/prompts/integrate.md'),'utf8').trim()
+  const shop=await run('with-shop',true,(req,n)=>{if(n===2)sell(req)})
+  assert.equal(shop.saved.iap,true)
+  assert.ok(shop.prompts[1].startsWith(integration+'\n\n本作开启内购。') && shop.prompts[1].includes('内购（按需）'))
+  assert.match(shop.prompts[2],/本作要求内购，但没有 public\/commerce\.json/)
+  assert.equal(shop.done.run.repairs,1)
+  await assert.rejects(run('empty-shop',true,req=>sell(req,false)),/没有已上架的商品/)
+  const plain=await run('without-shop',undefined,(req,n)=>{
+    if(n===1)sell(req)
+    else rmSync(join(req.cwd,'loopit',catalog))
+  })
+  assert.equal(plain.saved.iap,undefined)
+  assert.equal(plain.prompts[1],integration)
+  assert.match(plain.prompts[2],/本作没有要求内购，请移除/)
+  assert.ok(!existsSync(join(gamePath(root,'without-shop'),'current',catalog)))
+})
 test('a repaired build is checked from scratch and archived once',async t=>{
   const {dir,g,author,events}=setup(t)
   const locations:string[]=[]

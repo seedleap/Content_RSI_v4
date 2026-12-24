@@ -7,13 +7,15 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url)), root = dirname(here)
 const out = join(root, '.screenshots', 'qa')
-const order = ['core', 'room', 'full', 'offline', 'layout']
+const order = ['core', 'room', 'full', 'offline', 'layout', 'shop']
 const load = async file => (await import(pathToFileURL(file).href)).default
 
 // suites/ 是底座的通用套件，own/ 是本作自写的套件，两边共用 kit.mjs。
 function suites() {
   const list = dir => existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.mjs')).map(f => f.slice(0, -4)).sort() : []
-  const base = list(join(here, 'suites')), own = list(join(here, 'own'))
+  // shop 只给开启内购的作品。
+  const sells = existsSync(join(root, 'public/commerce.json'))
+  const base = list(join(here, 'suites')).filter(name => name !== 'shop' || sells), own = list(join(here, 'own'))
   const clash = own.find(name => base.includes(name))
   if (clash) throw new Error('qa/own/' + clash + '.mjs 与通用套件同名，请换个名字')
   return [...order.filter(name => base.includes(name)), ...base.filter(name => !order.includes(name))]
