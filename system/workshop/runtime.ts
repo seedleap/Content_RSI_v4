@@ -11,7 +11,7 @@ export function safeLine(value: string) {
 }
 export type Report = (text: string) => void
 
-// 本机工具、资源或验收方法的问题，不是作品错误，不能占用返修。
+// 本机工具、资源或底座版本的问题，不是作品错误，不派发返修。
 export class SetupError extends Error {}
 const systemCodes = new Set(['ENOSPC','ENOMEM','EMFILE','ENFILE','EROFS','EACCES','EPERM'])
 export function environmentFailure(e: unknown) {

@@ -85,7 +85,7 @@ export function assertPinned(dir:string, current?:string) {
   const changed = changedPinned(dir,ref).filter(n=>!(n===events && ref===current && forward(ref,dir)))
   if (changed.length) throw new Error('1214 底座缺少或改动了 '+changed.join('、')+'。这些文件须与底座原版一致，本作改动请写在 Game.tsx、view.ts、rules.ts 等玩法文件中')
 }
-// 验收前由工坊把改动过的固定文件放回原版，再照常验收，不单独占用返修。
+// 验收前由工坊把改动过的固定文件放回原版，再照常验收，不单独派发返修。
 // 只沿真实目录逐级进入，原位置的软链接或目录只删除该项，不会写到副本以外。
 export function restorePinned(dir:string) {
   if (!lstatSync(dir).isDirectory()) throw new Error('工作副本不是普通目录')

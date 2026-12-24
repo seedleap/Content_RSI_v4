@@ -1,4 +1,4 @@
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 
 // One JSON line per viewer call: how many review frames went back to the production
 // session, or why none did. The viewer writes it, the workshop reads it after round one.
@@ -10,13 +10,9 @@ export function noteViewing(file:string, entry:Viewing) {
 
 const finite = (v:unknown):v is number => typeof v === 'number' && Number.isFinite(v)
 
-// undefined means the turn ran without a viewer record (an older production).
+// A missing record reads as an empty one: nothing reached the session.
 export function viewed(file:string) {
-  let text:string
-  try { text = readFileSync(file, 'utf8') } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-    throw e
-  }
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : ''
   let calls = 0, frames = 0, duration = 0, error:string|undefined
   const spans:[number, number][] = []
   for (const line of text.split('\n')) {

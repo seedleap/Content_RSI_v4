@@ -44,7 +44,7 @@ function sandbox(t:TestContext) {
 test('the CLI exposes its operations and rejects unsupported options before creation',t=>{
   const {cli,game}=sandbox(t)
   const usage=cli(0,'--help').stdout
-  for (const verb of ['make','resume','wait','check','status','play','publish','cover','recommend','login','revise','blind']) assert.match(usage,new RegExp('  '+verb+' '))
+  for (const verb of ['make','resume','wait','check','status','play','publish','cover','recommend','login','revise','blind','restore']) assert.match(usage,new RegExp('  '+verb+' '))
   assert.match(cli(1,'make',url,'--card',' ').stderr,/缺少实验草稿路径/)
   cli(1,'make',url,'--id',id,'--notify')
   cli(1,'make',url,'--id','../escape')
@@ -64,6 +64,8 @@ test('the CLI exposes its operations and rejects unsupported options before crea
   cli(1,'blind',id,'--publish')
   cli(1,'blind',id,'--status')
   cli(1,'blind','..')
+  cli(1,'restore','..')
+  cli(1,'restore',id,'1','2')
   assert.ok(!existsSync(game))
 })
 

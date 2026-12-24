@@ -52,9 +52,9 @@ function bridge(card:Card,pins?:ClientPins) {
   return useSupport(readFileSync(join(import.meta.dirname,'experiment-client.txt'),'utf8').replace('__CONFIG__',JSON.stringify(config)),pins)
 }
 const lf=(file:string)=>readFileSync(file,'utf8').replaceAll('\r\n','\n')
-export function preflight(dir:string,file?:string,first=false){
+function preflight(dir:string,file:string,first=false){
   const p=spawnSync(process.platform==='win32'?'python':'python3',['-B','-X','utf8',join(repo,'system/feedback.py'),
-    ...(file?['plan',...(first?['--first']:[basename(dir)]),'--card',file]:['identify',basename(dir)])],{encoding:'utf8',env:{...process.env,CONTENT_RSI_V4_GAMES_DIR:dirname(dir)}})
+    'plan',...(first?['--first']:[basename(dir)]),'--card',file],{encoding:'utf8',env:{...process.env,CONTENT_RSI_V4_GAMES_DIR:dirname(dir)}})
   check(p.status===0,p.stdout?.trim() || '请核对 Python 和实验卡')
   return JSON.parse(p.stdout).binding
 }
@@ -152,7 +152,7 @@ export function bindCard(dir:string,file:string,id:string,baseDigest?:string,fir
     return {startsAt:new Date(start).toISOString(),endsAt:new Date(end).toISOString(),maxUnits,maxPeople}
   }
   const tag=id.replaceAll('-','')
-  const card={...raw,firstRelease:firstGame?true:undefined,gameId:firstGame??basename(dir),project:b.project,baseDigest,baseRelease:b.release,localOnly:b.localOnly||false,
+  const card={...raw,firstRelease:firstGame?true:undefined,gameId:firstGame??basename(dir),project:b.project,baseDigest,baseRelease:b.release,localOnly:false,
     sourceTask:b.task,publication:undefined,revision:'r_'+tag,epoch:'e_'+tag,
     ...schedule(raw)}
   if(raw.parallel)card.parallel=raw.parallel.map((x,i)=>({

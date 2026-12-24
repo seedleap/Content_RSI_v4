@@ -5,7 +5,8 @@ import { assertDigest, copySource, readJSON, repo, sha, validGame, writeJSON } f
 import { foundationDigest } from './foundation.ts'
 
 export type Actor = { model:string, effort:string }
-// multiplayer 是第二轮本地多人的提示词，blind 是接入后盲玩的原句提示词。建档时启用才有，旧作品续作不补做。
+// multiplayer 是第二轮本地多人的提示词，blind 是接入后盲玩的原句提示词。建档时启用才有，没有就跳过这一步。
+// foundationHash 决定能否续作和签收。checksHash 只记录建档时的验收代码，不拦续作或复验。
 type Method = {
   actor:Actor, create:string, integrate:string, foundationHash:string, checksHash:string,
   multiplayer?:string, blind?:string
@@ -25,29 +26,18 @@ export type Game = {
   status:'creating'|'prototype'|'integrating'|'checking'|'ready'|'failed'|'blocked'|'interrupted',
   run:{
     runId:string, methodId:string, phase:'create'|'multiplayer'|'integrate'|'done',
-    repairs:number, inputTokens:number|null, outputTokens:number|null
+    // restored 是工作副本换回的快照，下一次返修完成后清除。
+    repairs:number, restored?:string, inputTokens:number|null, outputTokens:number|null
   },
   prototype?:Snapshot, current?:Snapshot, problem?:string, evidence?:Evidence & Legacy & {digest:string},
   launchTrial?:{runId:string,hash:string,clientHashes:Record<string,string>},
   blind?:BlindRecord
 }
 export const now = ()=>new Date().toISOString()
+// 验收代码的摘要，建档时记入方法记录。未签收的作品一律按当前验收核对。
 export function checkHash(){
   return sha(['check.ts','foundation.ts','publishedFoundation.ts','runtime.ts','touch.ts','roomCheck.ts'].map(f=>sha(readFileSync(join(import.meta.dirname,f)))).join('/'))
 }
-// 已被当前验收取代的旧方法。按它们建档、尚未签收的作品改用当前验收续作和复验。
-// e4e932f1 是 main 在 e1c63e5 至 f9ec566 之间的验收方法，底座与当前相同。当前验收只保留
-// 其中影响上线的几项。更早的方法搭配旧底座，仍由底座摘要拒绝。
-const superseded=new Set([
-  'f37f8f0ecd3d090b09c99ba736ecf6abbce5f3609711873864c8da4118fd4828', // 3c9f318，首次制作的底座和验收要求未变
-  '5b8c91dbb40eac9226aa580a727a2d909b6f7618813d4ee20da6bfb7ee637c44', // 651379e，改版按签收底座验收前
-  '70e30005df4b50f9e2781d8d97a60f5e5dff2a62b2298d3773ddbeabca707e9e', // ca19702，房间检查尚未附报错摘录
-  '4ac94cca760730d9f1727043fe42db5f1b3f65b38dc8f0ec9c75c805658b4244', // 1530c88，验收视口调整前
-  '31ff6e5392f515daf570e766792d48897658a1c96f11b73a934be69f650ea6e1',
-  'caa6d813f8f77e858da9f7d0937e5ee0b19e5c991d55e8a46978b21a01d538e3',
-  'e4e932f1a64465097176768b2efb7b94df19fbf7c0bf10e79d55caa18824e931',
-])
-export const knownChecks=(hash:string)=>hash===checkHash() || superseded.has(hash)
 export function evidenceOf(g:Game){
   return g.current && g.evidence?.digest===g.current.digest ? g.evidence : undefined
 }

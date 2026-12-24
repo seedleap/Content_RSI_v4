@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { autoRelease } from './release/automatic.ts'
 import { previousEventSet, upgradeRevisionEvents } from './workshop/foundation.ts'
@@ -16,7 +16,7 @@ import { logState, readGame, type Evidence, type Game, type Snapshot } from './w
 import { cleanEnv, run, safeLine, type Report } from './workshop/runtime.ts'
 import { verifyPlay } from './workshop/touch.ts'
 
-import { preflight, reschedule, bindCard, checkKit, prepareCard, verifyClient, experiments, groups, type Card } from './trial.ts'
+import { reschedule, bindCard, checkKit, prepareCard, verifyClient, experiments, groups, type Card } from './trial.ts'
 type State = {
   id:string, phase:'editing'|'checked'|'publishing'|'switching'|'done'|'cancelled',
   restoreFrom?:string|null
@@ -124,90 +124,6 @@ async function validate(path:string,signal:AbortSignal,log:Report,current:string
   return verifyPlay(path,signal,log)
 }
 
-// 只有历史档案的作品使用原构建链。在独立副本登记实验计划，不生成任何上线回执。
-type LegacyState={id:string,project:string,scope:string,base:string,cardHash?:string,phase:'editing'|'checked'|'cancelled',
-  task?:string,candidate?:string,checks?:string[]}
-async function reviseLegacy(dir:string,v:{card?:string,plain?:boolean,status?:boolean,check?:boolean,cancel?:boolean},signal:AbortSignal,log:Report){
-  const file=join(dir,'legacy-revision.json'),source=join(dir,'current')
-  let r=existsSync(file)?readJSON<LegacyState>(file):undefined
-  check(v.card || v.plain || v.status || v.cancel || v.check,'旧档仅支持本地改版，禁止发布或新建线上项目')
-  if(v.card || v.plain){
-    check(!r || r.phase==='cancelled','已有旧作实验副本，先查 --status')
-    const id=randomUUID(),path=folder(dir,id),work=join(path,'work')
-    const base=digestSource(source)
-    const plan=v.card?bindCard(dir,v.card,id,base):undefined
-    const b=plan?.b??preflight(dir)
-    check(b.localOnly && b.project,'历史记录已变化，请核对原作')
-    copySource(source,work)
-    assertDigest(work,base)
-    r={id,base,scope:b.scope,project:b.project,task:b.task,phase:'editing'}
-    if(plan){
-      const {card}=plan
-      writeJSON(join(path,'card.json'),card)
-      r.cardHash=sha(readFileSync(join(path,'card.json')))
-      const configs=experiments(card).map(c=>({id:c.id,unit:c.unit,epoch:c.epoch,revision:c.revision,start:Date.parse(c.startsAt),end:Date.parse(c.endsAt),...groups(c)}))
-      const config={...configs[0],parallel:configs.slice(1)}
-      check(existsSync(join(work,'src')),'旧作需提供可构建的 src 源码')
-      writeFileSync(join(work,'src/experiment-plan.ts'),'export const experimentPlan = '+JSON.stringify(config)+' as const\n',{flag:'wx'})
-    }
-    mkdirSync(join(path,'evidence'),{recursive:true})
-    writeJSON(file,r)
-  }
-  check(r && /^[a-f0-9-]{36}$/.test(r.id),'暂无旧作改版')
-  const path=folder(dir,r.id),work=join(path,'work'),card=r.cardHash?join(path,'card.json'):undefined
-  if(v.cancel){r.phase='cancelled';writeJSON(file,r);writeJSON(join(path,'cancelled.json'),{at:new Date().toISOString()})}
-  const metadata='public/loopit-project-metadata.json'
-  const meta=(path:string)=>existsSync(join(path,metadata))?readJSON<Record<string,unknown>>(join(path,metadata)):{}
-  const initial=meta(source),edited=meta(work)
-  const changedBindingFields=['projectId','referenceRuntimeVersion'].filter(k=>initial[k]!==edited[k])
-  if(changedBindingFields.length && v.check)log('发现本地构建元数据差异，交付前应分离 '+changedBindingFields.join(', '))
-  if(v.check){
-    check(r.phase!=='cancelled' && (!card || sha(readFileSync(card))===r.cardHash),'副本已取消或实验卡发生变化')
-    const b=preflight(dir,card)
-    check(b.localOnly && b.project===r.project && b.task===r.task && b.scope===r.scope,'旧作来源发生变化')
-    assertDigest(source,r.base)
-    const c=card?readJSON<Card>(card):undefined,digest=digestSource(work)
-    check(digest!==r.base,'成品没有改动')
-    r.phase='editing';delete r.candidate;delete r.checks
-    writeJSON(file,r)
-    const tmp=realpathSync(mkdtempSync(join(tmpdir(),'legacy-check-')))
-    try{
-      copySource(work,tmp)
-      const pkg=readJSON<{scripts?:Record<string,string>}>(join(tmp,'package.json'))
-      const custom=!!pkg.scripts?.['check:iteration']
-      check((custom || pkg.scripts?.build) && existsSync(join(tmp,'pnpm-lock.yaml')),'需要原项目 pnpm 锁与 build 或 check:iteration')
-      const checks:string[]=[]
-      const steps=[['install','--prefer-offline','--frozen-lockfile'],
-        ...(custom?[['run','check:iteration']]:[...(pkg.scripts?.test?[['test']]:[]),['build']])]
-      for(const args of steps){
-        log('旧作本地验收 pnpm '+args[0])
-        const tail:string[]=[]
-        try{
-          await run('pnpm',args,tmp,signal,line=>{
-            if(!line.trim())return
-            const msg=safeLine(line)
-            tail.push(msg)
-            if(tail.length>8)tail.shift()
-            if(args[0]==='test' && /listen.*(?:EPERM|EACCES)|(?:EPERM|EACCES).*listen/i.test(line)){
-              throw new Error('本机监听不可用，停止本次房间验收')
-            }
-            if(args[0]==='test' && /^(?:not ok \d+|✖ )/.test(line))log(msg)
-          },{env:{...cleanEnv(),CI:'true'},timeout:600000})
-        }catch(e){throw new Error('pnpm '+args[0]+' 未完成。'+String(e)+' '+tail.join(' '))}
-        checks.push(args.join(' '))
-      }
-      if(c)checkBundle(tmp,experiments(c).flatMap(x=>[x.id,x.epoch,x.revision]))
-      assertDigest(work,digest)
-      assertDigest(source,r.base)
-      r.checks=c?[...checks,'experiment markers']:checks
-      r.candidate=digest;r.phase='checked';writeJSON(file,r)
-    }finally{rmSync(tmp,{recursive:true,force:true})}
-  }
-  return {gameId:basename(dir),phase:r.phase,project:r.project,sourceTask:r.task,scope:r.scope,localOnly:true,mode:card?'experiment':'direct',changedBindingFields,work,card,
-    feedback:join(path,'feedback.md'),candidate:r.candidate,checks:r.checks,previous:undefined,releases:[] as {
-      target:string,status?:string,candidate:boolean}[]}
-}
-
 // 由调用方持有作品写锁。线上中断只续办原交付，本地换目录中断只完成签收。
 export async function revise(dir:string,args:string[],signal:AbortSignal,log:Report,
     deps={verify:validate,release:autoRelease}){
@@ -217,9 +133,6 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
   check(retire===undefined || ((v.plain||v.restore||v['restore-from']) && retire.trim()),'--retire 仅用于普通改版或回退')
   check(manual===undefined || (v.check && manual.trim()),'--core-evidence 和 --check 一起使用，并说明实测操作与证据位置')
   check(Object.keys(opts).length===1,'revise 只接受 --card 文件、--plain、--restore、--restore-from 改版编号、--reschedule 时间、--check、--publish、--status 或 --cancel')
-  if(existsSync(join(dir,'legacy-revision.json')) || (existsSync(join(dir,'origin/record.json')) &&
-      !existsSync(join(dir,'releases')) && !existsSync(join(dir,'releases.jsonl'))))
-    return await reviseLegacy(dir,v,signal,log)
   const g=readGame(dir), cur=join(dir,'current')
   let r=revisionState(dir)
   const prior=v['restore-from']

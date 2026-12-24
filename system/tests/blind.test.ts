@@ -238,7 +238,7 @@ test('an interrupted reply continues in the original thread without playing blin
   assert.equal(done.status, 'ready')
 })
 
-test('a failed first check after blind play still gets the one repair, and blind play is not repeated', async t => {
+test('a failed first check after blind play still gets a repair, and blind play is not repeated', async t => {
   const {g, dir} = production(t)
   const game = launcher(t)
   const {engine, calls} = sessions()
