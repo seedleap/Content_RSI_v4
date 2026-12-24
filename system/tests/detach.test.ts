@@ -156,15 +156,14 @@ test('make --detach hands the production to a background process that outlives i
   const actions:string[]=[]
   let cursor=two.seq, last
   release(3)
-  release(4)
   do {
     last=await waiting(cursor).done
     actions.push(...last.milestones.map((m:{action:string})=>m.action))
     cursor=last.seq
   } while (last.running)
-  assert.deepEqual(actions,['multiplayer','integrate','blocked'])
+  assert.deepEqual(actions,['integrate','blocked'])
   assert.match(last.result.problem,/盲玩所需的本机环境异常/)
-  assert.deepEqual(readFileSync(join(home,'calls'),'utf8').trim().split('\n'),['new','resume','resume','resume'])
+  assert.deepEqual(readFileSync(join(home,'calls'),'utf8').trim().split('\n'),['new','resume','resume'])
   await gone(again.pid)
   assert.equal(progress(game).seq,cursor)
 })

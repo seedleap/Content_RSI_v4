@@ -17,12 +17,13 @@ import { blindPlay, blindReport, readBlind, replyPrompt, saveBlind, type Launch 
 export const defaultActor = { model: 'gpt-6.3-astra', effort: 'max' }
 // Progressive disclosure. The outer layer only dispatches: these notes set the
 // workspace and its limits, never creative or integration requirements. Round
-// one gets the creative prompt and the review. The same session then turns a copy of
-// the sealed prototype into a local multiplayer game, still without the foundation, which
-// arrives with the integration prompt. Creation, multiplayer, integration and repair run
-// without a sandbox and choose how to play their own build. Every writing turn has the
-// review viewer, and how much to watch is the session's call. The boundary sentence is
-// the only limit on what they read.
+// one gets the creative prompt, which asks for a LAN multiplayer game, and the review. The
+// same session then integrates a copy of the sealed prototype, and the foundation arrives
+// with that prompt. Productions recorded with the older separate multiplayer round still
+// finish it in between, without the foundation. Writing rounds run without a sandbox
+// and choose how to play their own build. Every writing turn has the review viewer, and
+// how much to watch is the session's call. The boundary sentence is the only limit on
+// what they read.
 // The blind tester is a new session in an empty folder. It gets the address of a running
 // copy of the game and nothing about the review; how it plays in a browser is its call.
 // revise continues the original session on a same-game revision copy, whose root is what
@@ -216,9 +217,10 @@ function repairReason(dir:string,g:Game){
   return detail ? reason+'\n\n官方房间检查的报错摘录（已脱敏，路径相对 loopit/）：\n'+detail : reason
 }
 
-// One author, one isolated prototype, one multiplayer turn, one integration. Only a failed
-// check gets a repair. instructions() decides what each turn may see: round one before the
-// seal, the multiplayer prompt after it, the foundation only with the integration prompt.
+// One author, one isolated prototype, one integration. Only a failed check gets a repair.
+// instructions() decides what each turn may see: round one before the seal, the foundation
+// only with the integration prompt. The multiplayer turn in between is only for productions
+// recorded with it.
 export async function runTurns(dir:string,g:Game,signal:AbortSignal,log:Report,engine=invoke,verifier?:Verifier,launch?:Launch){
   if(g.run.phase!=='create' || g.threadId || g.draft || g.prototype || g.current)
     throw new Error('本作已开始制作或已交付，拒绝重复执行，请用 resume 续作')

@@ -105,7 +105,7 @@ export function mockCodex(review:string) {
   assert.ok(record, '观看工具缺少记录位置')
   if (firstRound) appendFileSync(JSON.parse(record), JSON.stringify({tool: 'review_watch', frames: 12, from: 0, to: 60, duration: 75}) + '\n')
   // Only a repair quotes the failed check, also when it is resumed.
-  const phase = firstRound ? 'create' : !existsSync(project) ? 'multiplayer' : prompt.includes('在原接入范围内修复以下验收问题') ? 'repair'
+  const phase = firstRound ? 'create' : prompt.includes('在原接入范围内修复以下验收问题') ? 'repair'
     : prompt.includes('试玩会话 ID：') ? 'reply' : 'integrate'
   const earlier = (existsSync(turns) ? readFileSync(turns, 'utf8').split('\n') : []).filter(l => l.split(' ')[0] === phase)
   assert.ok(earlier.every(line => line.includes(' ')), phase + ' 已完成，不应再次派发')
@@ -136,13 +136,8 @@ export function mockCodex(review:string) {
     }
     writeFileSync('index.html', stop ? '<p>draft</p>' :
       '<button>0</button><script>document.querySelector("button").onclick=e=>e.target.innerText++</script>')
-  } else if (phase === 'multiplayer') {
-    // The same session, the prototype copy and the round's own prompt. Nothing about the platform yet.
-    assert.equal(args[resume + 1], thread)
-    assert.equal(prompt, template('multiplayer').trim())
-    assert.doesNotMatch(prompt + instructions, /loopit|1214|底座|INTEGRATION|接入/i)
-    assert.deepEqual(readdirSync(work), ['index.html'])
-    writeFileSync('lan.mjs', 'export {}')
+    // Round one already hands in a LAN game. Integration follows with no round in between.
+    if (!stop) writeFileSync('lan.mjs', 'export {}')
   } else {
     assert.equal(args[resume + 1], thread)
     assert.ok(!prompt.includes(review))

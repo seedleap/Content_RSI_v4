@@ -190,7 +190,7 @@ test('round one sees only the review, round two only the prototype and foundatio
   assert.ok(!existsSync(dirname(first.cwd)))
 })
 
-test('the multiplayer round gets its verbatim prompt on the prototype copy, and the foundation only arrives with integration',posix,async t=>{
+test('a production recorded with the older multiplayer round gets its verbatim prompt on the prototype copy, and the foundation only arrives with integration',posix,async t=>{
   const f=fixture(t)
   const g=create(f.games,review,actor,{id:'game_1217_0001',multiplayer:true})
   const dir=gamePath(f.games,g.gameId)
@@ -204,7 +204,7 @@ test('the multiplayer round gets its verbatim prompt on the prototype copy, and 
   assert.equal(f.calls().length,3)
   for(const call of [first,joined,last])common(call,f.home,[g.gameId,g.run.runId,f.games])
   const wanted=template('multiplayer').trim()
-  assert.ok(!first.prompt.includes(wanted.slice(0,12)))
+  assert.equal(first.prompt,template('create').replace('{{review_url}}',review))
   assert.deepEqual(joined.args.slice(-3),['resume',A,'-'])
   assert.equal(joined.prompt,wanted)
   assert.deepEqual(joined.tree,['index.html'])

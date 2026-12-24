@@ -5,7 +5,7 @@ import { assertDigest, copySource, readJSON, repo, sha, validGame, writeJSON } f
 import { foundationDigest } from './foundation.ts'
 
 export type Actor = { model:string, effort:string }
-// multiplayer 是第二轮本地多人的提示词，blind 是接入后盲玩的原句提示词。建档时启用才有，旧作品续作不补做。
+// blind 是接入后盲玩的原句提示词，multiplayer 是旧三轮单独的本地多人提示词，新作不再有。建档时启用才有，续作不补做。
 type Method = {
   actor:Actor, create:string, integrate:string, foundationHash:string, checksHash:string,
   multiplayer?:string, blind?:string
