@@ -34,7 +34,7 @@ async function setup(c:Card, cleanup:(fn:()=>void)=>void,prod=true,legacy=false)
   else for(const name of ['events.ts','room-digest.ts','trial-schema.ts'])
     copyFileSync(join(repo,'method/foundation/1214/src',name),join(src,name))
   const pins={}
-  prepareCard(pins,c,work,kitDir,true)
+  prepareCard(pins,c,work,true)
   verifyClient(work,c,pins)
   const runtime=legacy?'trial-runtime/events.ts':'events.ts'
   const f=join(src,runtime)
@@ -141,7 +141,7 @@ test('空旧作和改期可加载，丢失依赖或同名冲突不静默覆盖',
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   const work=join(root,'work'),src=join(work,'src'),pins={},c={...card}
   mkdirSync(src,{recursive:true})
-  prepareCard(pins,c,work,kitDir,true)
+  prepareCard(pins,c,work,true)
   reschedule(c,work,'2034-01-01T00:00:00Z',pins)
   verifyClient(work,c,pins)
   assert.equal(typeof (await import(pathToFileURL(join(src,'experiment.ts')).href)).experiment,'function')
@@ -149,7 +149,7 @@ test('空旧作和改期可加载，丢失依赖或同名冲突不静默覆盖',
   rmSync(name)
   assert.throws(()=>verifyClient(work,c,pins),/依赖已改变/)
   writeFileSync(name,'export const privateGameCode = 1')
-  assert.throws(()=>prepareCard({},c,work,kitDir,true),/同名冲突/)
+  assert.throws(()=>prepareCard({},c,work,true),/同名冲突/)
   assert.equal(readFileSync(name,'utf8'),'export const privateGameCode = 1')
 })
 test('真实客户端两臂绑定原分配，更新房间和身份后不沿用；非目标事件不变',{skip},async t=>{

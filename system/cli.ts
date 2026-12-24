@@ -5,14 +5,13 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { gamePath, newGameId, recoverLock, repo, withLock } from './workshop/files.ts'
 import { create, localVideo, reviewLink } from './workshop/game.ts'
-import { evidenceOf, heldReason, readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
+import { endLocalMake, evidenceOf, heldReason, readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
 import { finished, productionActor, resumeCheck, runTurns } from './workshop/produce.ts'
 import { background, forgetBackground, noteBackground, progress, stopping, writer, type Background } from './workshop/progress.ts'
 import { canResume, resumePoint, resumeTurns } from './workshop/resume.ts'
 import { installedRoomCheck } from './workshop/roomCheck.ts'
 import { safeLine } from './workshop/runtime.ts'
 import { autoRelease } from './release/automatic.ts'
-import { finishLocalMake } from './release/localMake.ts'
 import { latest, type Receipt } from './release/index.ts'
 import { coverFile, readPin, replaceCover } from './release/pin.ts'
 import { launchPaths, refreshCatalog } from './trial.ts'
@@ -153,10 +152,10 @@ function print(row:{gameId:string,status?:string,url?:string,problem?:string,pla
 
 async function publish(dir:string, g:Game,expiredControl=false,explicit=false) {
   try {
-    await autoRelease(dir,g,signal,log,undefined,expiredControl)
+    const {staging} = await autoRelease(dir,g,signal,log,undefined,expiredControl)
     const result = summary(dir,g)
     if (result.publication!=='live') throw new Error(result.problem || '双号回执未对应当前成品，请核对原始回执')
-    if(explicit && !expiredControl && finishLocalMake(dir,g))result.localOnly=false
+    if(explicit && !expiredControl && staging && endLocalMake(dir,g))result.localOnly=false
     if(root===join(repo,'games'))refreshCatalog(root,log)
     return result
   } catch (e) {
@@ -424,7 +423,7 @@ async function main([command,value,...args]:string[]) {
   if (command==='check') return recheck(dir)
   if (command==='play') {
     const {preview} = await import('./workshop/preview.ts')
-    const server = await preview(dir,'current',signal)
+    const server = await preview(dir,signal)
     signal.addEventListener('abort',()=>void server.close(),{once:true})
     return print({gameId:value,url:server.url})
   }

@@ -29,51 +29,28 @@ const fingerprint = (dir:string, name:string) => {
   return lstatSync(file,{throwIfNoEntry:false})?.isFile() ? sha(readFileSync(file)) : undefined
 }
 const changedPinned = (dir:string, reference=base) => pinnedFiles.filter(name => fingerprint(dir,name) !== fingerprint(reference,name))
-// 10f83fa（SDK retry 更新前）的完整 1214 固定文件集合。只在改版时接受已经核过
-// 正式回执和源码摘要的 current；按整套匹配，不能逐文件混用两个底座。
-const beforeSdkRetry='40ab382efd9376b9f01a8c55ee12d10ccdb4537a1dbe58789668cf04a04c85c3'
-// 7b112c1（对方移动改为底座回放前）的完整固定文件集合，用法同上。
-const beforePoseTrack='6595a544cfe67beffaa4210bb29827d7128b76c6e6cd7ba8a35b82241d9caafe'
-// 2bc4c74（试玩转正式改为不重建场景前）的完整固定文件集合，用法同上。
-const beforeOneScene='e7088dccc01be5bcfe00d73a9b63a270172ad128a4d88c174cb30aa16a782992'
-// 3203619（读写档失败改为在房期间一直重试前）的完整固定文件集合，用法同上。
-const beforeSaveRetry='8398c594a7f7652e2ad889f0ea1d8c3de7efd4b1b6c9c9554f79efaf8bd13147'
-const previousEvents='9325b62e71ff8e28e15b9bf13900ec5a7563903dd076ef320535cebac01db88f'
-const positiveOnly='77c075507ad9a0892ba2aaca535f3a012cf940cf47e8e911e5be025fa5116627'
-const pairedRoom='119d39e3a9b5f1d854648782e87e2e23543715215ba34e5b4a172d0bd6ba4f32'
-const priorEvents=[previousEvents,positiveOnly,pairedRoom]
-const older=(hash?:string)=>!!hash && priorEvents.includes(hash)
 const events='src/events.ts'
-function forward(from:string, to:string) {
-  const i=priorEvents.indexOf(fingerprint(from,events)??'')
-  const target=fingerprint(to,events)
-  return i>=0 && !!target && (target===fingerprint(base,events) || priorEvents.indexOf(target)>i)
+// 已签收作品里仍在用的通用埋点旧版。基于这些作品新建改版时，只有这一个文件换成现行版。
+const priorEvents=[
+  'a13a75b9834a5860ad160d05889be0dd386035ec3d487528cceda7b3179dfc4a',
+  '9325b62e71ff8e28e15b9bf13900ec5a7563903dd076ef320535cebac01db88f',
+  '77c075507ad9a0892ba2aaca535f3a012cf940cf47e8e911e5be025fa5116627',
+]
+const outdated=(dir:string,file=events)=>priorEvents.includes(fingerprint(dir,file)??'')
+export function upgradeEvents(work:string,file=events) {
+  if(!outdated(work,file))return false
+  copyFileSync(join(base,events),join(work,file))
+  return true
 }
-// Only the known events file can be upgraded on a previously signed full foundation.
-function revisionReference(current?:string) {
-  if(!current)return base
-  const hash=fingerprint(current,events)
-  if(!older(hash) && hash!==fingerprint(base,events))return base
-  const digest=sha(JSON.stringify(pinnedFiles.map(name=>[name,name===events?previousEvents:fingerprint(current,name)])))
-  return [beforeSdkRetry,beforePoseTrack,beforeOneScene,beforeSaveRetry].includes(digest) || changedPinned(current).every(n=>n===events) ? current : base
-}
-export function upgradeOutcomeEvents(work:string, file=events) {
-  if(older(fingerprint(work,file)))copyFileSync(join(base,events),join(work,file))
-}
-// Called only while creating a fresh revision of the verified current source.
-// Restores, imported services and already open candidates keep their exact pins.
-export function upgradeRevisionEvents(work:string,current:string) {
-  if (older(fingerprint(current,events)) && revisionReference(current)===current &&
-      !changedPinned(work,current).length) upgradeOutcomeEvents(work)
-}
-// Only selects which signed archive to compare against. Never accepts a loose events.ts replacement.
-export function previousEventSet(work:string,current:string){
-  return forward(work,current) &&
-    revisionReference(current)===current && changedPinned(work,current).every(name=>name===events)
-}
-export function assertPinned(dir:string, current?:string) {
-  const ref=revisionReference(current)
-  const changed = changedPinned(dir,ref).filter(n=>!(n===events && ref===current && forward(ref,dir)))
+// 固定文件整套与现行底座一致，或整套与 signed 一致，不能逐个文件混用。signed 是调用方已核对摘要和
+// 正式回执的签收快照。快照用的是埋点旧版时，候选可以换成现行版。
+export function assertPinned(dir:string, signed?:string) {
+  let changed=changedPinned(dir)
+  if(signed && changed.length){
+    const upgraded=outdated(signed) && !changed.includes(events)
+    const rest=changedPinned(dir,signed).filter(name=>!(upgraded && name===events))
+    if(rest.length<changed.length)changed=rest
+  }
   if (changed.length) throw new Error('1214 底座缺少或改动了 '+changed.join('、')+'。这些文件须与底座原版一致，本作改动请写在 Game.tsx、view.ts、rules.ts 等玩法文件中')
 }
 // 验收前由工坊把改动过的固定文件放回原版，再照常验收，不单独占用返修。

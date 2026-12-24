@@ -57,7 +57,7 @@ async function hasContent(browser:Browser, png:Buffer) {
 
 // Up to `count` distinct 1080 × 1920 frames of the live first screen, oldest first.
 // They are only references for the artist and are never uploaded.
-export async function captureShots(source:string, folder:string, signal:AbortSignal, log:Report, count=3):Promise<string[]> {
+export async function captureShots(source:string, folder:string, signal:AbortSignal, log:Report):Promise<string[]> {
   signal.throwIfAborted()
   check(!lstatSync(folder,{throwIfNoEntry:false}),'实机截图目录已存在')
   for (const dir of [source, join(source,'server')]) {
@@ -94,7 +94,7 @@ export async function captureShots(source:string, folder:string, signal:AbortSig
         throw new Error(error || '游戏未就绪、房间未连接或仍有提示，无法截取实机画面')
       })
       const shots:string[] = [], seen = new Set<string>()
-      for (let attempt=0; attempt<count+3 && shots.length<count; attempt++) {
+      for (let attempt=0; attempt<6 && shots.length<3; attempt++) {
         await page.waitForTimeout(shots.length ? 1500 : 500)
         if (error) throw new Error(error)
         if (!await page.evaluate(ready)) continue

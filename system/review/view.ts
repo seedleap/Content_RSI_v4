@@ -1,11 +1,11 @@
 // The viewer command of one writing turn: watch [start] [seconds] | frame [at] [count] [interval].
-// It only shows the review link that make passed in, in this session's own window of the
-// workshop browser, which opens with the call and closes after it. Pictures go to .tmp/ in the
-// working directory. Every call is written to the viewing record, so the workshop can tell
-// whether the session actually received frames of the video.
+// It only shows the review link that make passed in, in a window of the workshop browser that
+// opens with the call and closes after it. Pictures go to .tmp/ in the working directory.
+// Every call is written to the viewing record, so the workshop can tell whether the session
+// actually received frames of the video.
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { BrokerClient, ensureBroker } from './client.ts'
+import { ensureBroker, type BrokerClient } from './client.ts'
 import { noteViewing } from './record.ts'
 import type { Frame } from './viewer.ts'
 
@@ -26,20 +26,14 @@ function about(info:Info, duration:number) {
     info.description ? '简介：' + info.description : '', parts].filter(Boolean).join('\n')
 }
 
-export type Target = {url:string, session:string, socket:string, profile:string, record:string}
-export async function connect({url, session, socket, profile}:Target) {
-  if (!url || !session || !socket || !profile) throw new Error('观看工具未配置本次测评')
-  const client = await ensureBroker(socket, profile)
-  await client.request('hello', {session, url}, 10000)
-  return client
-}
+export type Target = {url:string, record:string}
 // Room for starting Chrome and loading the page, on top of the playback itself.
 const wait = 120000
 type Watch = {start?:number, seconds?:number}
 type Still = {at?:number, count?:number, interval?:number}
 // The record is written before the result goes back, so it never claims less than was shown.
-export async function watch(client:BrokerClient, record:string, {start, seconds}:Watch):Promise<{text:string, frames:Frame[]}> {
-  const r = await client.request('watch', {start, seconds, info: true}, wait + (Number.isFinite(seconds) ? seconds! : 60) * 1500)
+export async function watch(client:BrokerClient, {url, record}:Target, {start, seconds}:Watch):Promise<{text:string, frames:Frame[]}> {
+  const r = await client.request('watch', {url, start, seconds}, wait + (Number.isFinite(seconds) ? seconds! : 60) * 1500)
   const lines = r.subtitles.lines.map((c:any) => '[' + clock(c.from) + '] ' + c.text)
   const text = [r.info ? about(r.info, r.duration) : '',
     '已看 ' + clock(r.from) + '–' + clock(r.to) + ' / ' + clock(r.duration) + (r.ended ? '，测评已播完' : ''),
@@ -47,8 +41,8 @@ export async function watch(client:BrokerClient, record:string, {start, seconds}
   noteViewing(record, {tool: 'review_watch', frames: r.frames.length, from: r.from, to: r.to, duration: r.duration})
   return {text, frames: r.frames}
 }
-export async function frame(client:BrokerClient, record:string, {at, count, interval}:Still):Promise<{text:string, frames:Frame[]}> {
-  const {status, frames, info} = await client.request('frame', {at, count, interval, info: true}, wait)
+export async function frame(client:BrokerClient, {url, record}:Target, {at, count, interval}:Still):Promise<{text:string, frames:Frame[]}> {
+  const {status, frames, info} = await client.request('frame', {url, at, count, interval}, wait)
   const end = frames.length < (count ?? 1) ? '，已到片尾，返回 ' + frames.length + ' 张' : ''
   const text = [info ? about(info, status.duration) : '', '当前 ' + clock(status.time) + ' / ' + clock(status.duration) + end]
     .filter(Boolean).join('\n')
@@ -58,14 +52,15 @@ export async function frame(client:BrokerClient, record:string, {at, count, inte
 
 async function main([op, ...values]:string[]) {
   const env = (key:string) => process.env['CONTENT_RSI_V4_REVIEW_' + key] ?? ''
-  const target = {url: env('URL'), session: env('SESSION'), socket: env('SOCKET'), profile: env('PROFILE'), record: env('RECORD')}
+  const target = {url: env('URL'), record: env('RECORD')}, socket = env('SOCKET'), profile = env('PROFILE')
   const [at, n, interval] = values.map(Number)
   let client:BrokerClient|undefined
   try {
     if (op !== 'watch' && op !== 'frame') throw new Error('用法：watch [起始秒] [时长] 或 frame [起始秒] [张数] [间隔秒]')
-    client = await connect(target)
-    const seen = op === 'watch' ? await watch(client, target.record, {start: at, seconds: n})
-      : await frame(client, target.record, {at, count: n, interval})
+    if (!target.url || !socket || !profile) throw new Error('观看工具未配置本次测评')
+    client = await ensureBroker(socket, profile)
+    const seen = op === 'watch' ? await watch(client, target, {start: at, seconds: n})
+      : await frame(client, target, {at, count: n, interval})
     console.log(seen.text)
     const output = mkdtempSync(join('.tmp', 'frames-'))
     for (const [i, f] of seen.frames.entries()) {

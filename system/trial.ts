@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { check, checkBundle } from './release/loopit.ts'
 import { copySource, readJSON, repo, sha, writeJSON } from './workshop/files.ts'
-import { upgradeOutcomeEvents } from './workshop/foundation.ts'
+import { upgradeEvents } from './workshop/foundation.ts'
 import type { Game } from './workshop/ledger.ts'
 import type { Receipt } from './release/index.ts'
 
@@ -173,8 +173,8 @@ export function checkKit(src=kitDir){
     return [name,body] as const
   })
 }
-export function prepareCard(r:ClientPins,card:Card,work:string,src=kitDir,revision=false){
-  const bodies=checkKit(src)
+export function prepareCard(r:ClientPins,card:Card,work:string,revision=false){
+  const bodies=checkKit()
   const registration=outcomeRegistration(card)
   const file=join(dirname(work),'card.json')
   writeJSON(file,card)
@@ -186,7 +186,7 @@ export function prepareCard(r:ClientPins,card:Card,work:string,src=kitDir,revisi
     const local=join(root,supportDir)
     if(!existsSync(local))mkdirSync(local)
     check(lstatSync(local).isDirectory(),'实验依赖目录冲突')
-    upgradeOutcomeEvents(work,'src/trial-runtime/events.ts')
+    upgradeEvents(work,'src/trial-runtime/events.ts')
     for(const name of support){
       const path=join(local,name),body=lf(join(repo,'method/foundation/1214/src',name))
       if(!existsSync(path))writeFileSync(path,body,{flag:'wx'})

@@ -100,7 +100,8 @@ function common(call:Call,hidden:string[]) {
 
 test('round one sees only the review, round two only the prototype and foundation, both in one session',posix,async t=>{
   const f=fixture(t)
-  const g=create(f.games,review,actor,{id:'game_1217_0001',title})
+  const g=create(f.games,review,actor,{id:'game_1217_0001'})
+  g.title=title
   const dir=gamePath(f.games,g.gameId)
   f.queue([
     {thread:A,write:{'index.html':html('甲')}},
@@ -148,7 +149,6 @@ test('round one sees only the review, round two only the prototype and foundatio
     assert.equal(call.review?.CONTENT_RSI_V4_REVIEW_URL,review)
     assert.equal(call.review?.CONTENT_RSI_V4_REVIEW_RECORD,record)
   }
-  assert.equal(new Set([first,second,repair].map(call=>call.review!.CONTENT_RSI_V4_REVIEW_SESSION)).size,3,'每个回合用新的观看窗口')
   assert.equal(readFileSync(record,'utf8').trim().split('\n').length,3)
 
   // The repair stays in round two: same session, same copy, the check result only.

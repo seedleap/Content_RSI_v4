@@ -46,6 +46,8 @@ export function latest(gameDir:string, target:Target) {
   return record
 }
 
+const visibleOrReady=(r:Readiness)=>r.stage==='ready'||r.stage==='already_visible'
+
 // 仅在作品写锁下调用。所有外部写入前先落盘，重启只检查已有任务。
 export async function publishTarget(product:Product, target:Target, account:{home:string;profile:string;accountId?:string},
   binary:string|undefined, signal:AbortSignal, report:Report, waitMs:number, refresh:boolean, tools=commands,
@@ -109,12 +111,14 @@ export async function publishTarget(product:Product, target:Target, account:{hom
     if(prev?.status==='live' && product.candidate && (probe || (singleProd && !cover && !listing))){
       // Read only until the exact production delivery and public baseline are confirmed.
       state.step='release-preflight'
+      // 续办时先清掉上次的查询结果，本次查询自身失败不会被说成未就绪。
+      delete state.readiness
       save(state)
       if(probe){
         const readiness=state.readiness=await probe(state,signal)
         save(state)
         report('原交付只读核实 '+readiness.stage+'，'+readiness.observations.length+' 次，'+readiness.waitedMs+' ms')
-        check(readiness.stage==='ready'||readiness.stage==='already_visible','原交付尚未证实就绪，未调用 release')
+        check(visibleOrReady(readiness),'原交付尚未证实就绪，未调用 release')
       }
       const read=()=>call(temp,'release-status','--project',state.projectId!)
       const raw=await read().catch(async err=>{
@@ -155,9 +159,10 @@ export async function publishTarget(product:Product, target:Target, account:{hom
       if(!uncertainUpload(state.diagnostic))state.resumeBlocked=true
     }
     save(state,true)
-    if(state.step==='release-preflight' && state.diagnostic?.code==='delivery_not_ready')
-      throw new Error('原交付尚未证实就绪（'+state.readiness?.stage+'），未调用 release。请核原任务，不要重复上传。')
-    throw new Error(state.step+' 阶段未确认，禁止自动重发。'+(diagnosticOf(e) ? (e as Error).message : '请先核对平台记录。'))
+    if(state.step==='release-preflight' && state.readiness && !visibleOrReady(state.readiness))
+      throw new Error('原交付尚未证实就绪（'+state.readiness.stage+'），未调用 release。请核原任务，不要重复上传。')
+    throw new Error(state.step+' 阶段未确认，禁止自动重发。'+(diagnosticOf(e) ? (e as Error).message :
+      (state.diagnostic.detail ? state.diagnostic.detail+'。' : '')+'请先核对平台记录。'))
   }
   try {
     const tags=releaseTags(digest,runId)

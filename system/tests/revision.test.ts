@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { dirname, join } from 'node:path'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
-import { copyFileSync, readFileSync, realpathSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, readFileSync, realpathSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { copySource, digestSource, repo, sha, writeJSON } from '../workshop/files.ts'
 import { readGame, type Game, type Evidence } from '../workshop/ledger.ts'
 import { commands, project } from '../release/loopit.ts'
@@ -142,43 +142,46 @@ function setup(auditRevision?: typeof audit){
     run:(...args:string[])=>revise(dir,args,new AbortController().signal,()=>{},deps)}
 }
 
-// 依次为 SDK retry 前、对方移动改为底座回放前、试玩转正式改为不重建场景前、读写档失败改为一直重试前的底座。
-for(const before of ['10f83fa91f5d11e4c7b9cc9994fe864990d4e741','7b112c1','2bc4c74','3203619'])
-test('改版只接受与原签收一致的整套旧版 1214，保留原作，发布续办不覆盖底座 '+before.slice(0,7),async t=>{
-  if(spawnSync('git',['cat-file','-e',before+'^{commit}'],{cwd:repo}).status!==0)
-    return t.skip('浅克隆未包含这一版历史底座')
-  const {dir,cur,run,remove}=setup(audit)
-  t.after(remove)
+const base1214=join(repo,'method/foundation/1214')
+// 把当前版换成签收过的 1214 作品，change 用来造出与现行底座不同的固定文件。
+function signFoundation({dir,cur}:{dir:string,cur:string},change:(work:string)=>void){
   installBase(dir)
   const template=join(dir,'loopit')
-  rmSync(cur,{recursive:true})
-  // 从历史提交还原受保护文件，测试运行时不联网，正式验收不依赖 Git。
-  for(const file of pinnedFiles)
-    writeFileSync(join(template,file),execFileSync('git',['show',before+':method/foundation/1214/'+file],{cwd:repo}))
+  change(template)
   writeProbe(template)
+  rmSync(cur,{recursive:true})
   renameSync(template,cur)
-  const digest=digestSource(cur), game=readGame(dir)
+  const digest=digestSource(cur),game=readGame(dir)
   game.current!.digest=digest
   writeJSON(join(dir,'game.json'),game)
   for(const target of ['staging','prod'] as const)
     writeJSON(join(dir,'releases',target+'.json'),{...latest(dir,target),digest})
+  return digest
+}
+const oldFiles=['src/events.ts','src/useSession.ts','server/room/persist.ts']
+const older=(work:string)=>{for(const file of oldFiles)appendFileSync(join(work,file),'\n// earlier foundation\n')}
+const usePinned=(from:string,to:string)=>{for(const file of pinnedFiles)copyFileSync(join(from,file),join(to,file))}
+
+test('改版的固定文件须整套与签收快照或现行底座一致，不能逐个混用，发布续办不覆盖底座',async t=>{
+  const f=setup(audit),{cur,run,remove}=f
+  t.after(remove)
+  const digest=signFoundation(f,older)
   const {work}=await run('--plain')
+  assert.equal(digestSource(work),digest)
   writeFileSync(join(work,'README.md'),'Play the new test round.')
+  // 没有签收快照可对照时只认现行底座。
   assert.throws(()=>audit(work),/1214 底座缺少或改动了/)
-  assert.throws(()=>audit(work,join(repo,'method/foundation/1214')),/1214 底座缺少或改动了/)
-  // 混入一个两版之间确实不同的现行文件。
-  const mixed=pinnedFiles.find(file=>file!=='src/events.ts' &&
-    !readFileSync(join(cur,file)).equals(readFileSync(join(repo,'method/foundation/1214',file))))
-  assert.ok(mixed)
-  copyFileSync(join(repo,'method/foundation/1214',mixed),join(work,mixed))
-  await assert.rejects(run('--check'),error=>String(error).includes(mixed))
-  // 相同的非法混合版即便被同时传入，也不能自行建立信任。
-  assert.throws(()=>audit(work,work),/1214 底座缺少或改动了/)
-  copyFileSync(join(cur,mixed),join(work,mixed))
-  const server='server/game.ts'
-  writeFileSync(join(work,server),'invalid')
-  await assert.rejects(run('--check'),/server\/game\.ts/)
-  copyFileSync(join(cur,server),join(work,server))
+  for(const mixed of oldFiles){
+    copyFileSync(join(base1214,mixed),join(work,mixed))
+    await assert.rejects(run('--check'),error=>String(error).includes('改动了 '+mixed+'。'))
+    copyFileSync(join(cur,mixed),join(work,mixed))
+  }
+  writeFileSync(join(work,'server/game.ts'),'invalid')
+  await assert.rejects(run('--check'),/改动了 server\/game\.ts。/)
+  // 整套换成现行底座可以，整套保持签收快照也可以。
+  usePinned(base1214,work)
+  assert.equal((await run('--check')).phase,'checked')
+  usePinned(cur,work)
   assert.equal((await run('--check')).phase,'checked')
   assert.equal(digestSource(cur),digest)
   await assert.rejects(run('--publish'),/paused/)
@@ -188,28 +191,37 @@ test('改版只接受与原签收一致的整套旧版 1214，保留原作，发
   assert.equal((await run('--check')).phase,'checked')
 })
 
-test('恢复跨埋点版本只允许同项目、已签收、完全一致的历史归档',async t=>{
-  const before='10f83fa91f5d11e4c7b9cc9994fe864990d4e741'
-  if(spawnSync('git',['cat-file','-e',before+'^{commit}'],{cwd:repo}).status!==0)
-    return t.skip('浅克隆未包含原始 1214 底座')
-  const {dir,cur,run,remove}=setup(audit)
+// 已签收作品里仍在用的三个埋点旧版，按首次提交取原文。
+for(const commit of ['d4e9033','93704e0','69bf435'])
+test('新建改版时只把埋点旧版换成现行版，其余固定文件不动 '+commit,async t=>{
+  const old=spawnSync('git',['show',commit+':method/foundation/1214/src/events.ts'],{cwd:repo})
+  if(old.status!==0)return t.skip('浅克隆未包含这一版埋点')
+  const f=setup(audit),{cur,run,remove}=f
   t.after(remove)
-  installBase(dir)
-  const template=join(dir,'loopit')
-  rmSync(cur,{recursive:true})
-  for(const file of pinnedFiles)
-    writeFileSync(join(template,file),execFileSync('git',['show',before+':method/foundation/1214/'+file],{cwd:repo}))
-  writeProbe(template)
-  renameSync(template,cur)
-  const digest=digestSource(cur),game=readGame(dir)
-  game.current!.digest=digest
-  writeJSON(join(dir,'game.json'),game)
-  for(const target of ['staging','prod'] as const)
-    writeJSON(join(dir,'releases',target+'.json'),{...latest(dir,target),digest})
-  const promoted=await run('--plain')
-  assert.deepEqual(readFileSync(join(promoted.work,'src/events.ts')),readFileSync(join(repo,'method/foundation/1214/src/events.ts')))
+  const digest=signFoundation(f,work=>{
+    older(work)
+    writeFileSync(join(work,'src/events.ts'),old.stdout)
+  })
+  const {work}=await run('--plain')
+  const events=join(work,'src/events.ts')
+  assert.deepEqual(readFileSync(events),readFileSync(join(base1214,'src/events.ts')))
+  for(const file of pinnedFiles.filter(file=>file!=='src/events.ts'))
+    assert.deepEqual(readFileSync(join(work,file)),readFileSync(join(cur,file)),file)
   assert.equal(digestSource(cur),digest)
-  writeFileSync(join(promoted.work,'README.md'),'New gameplay with a required fix.')
+  assert.equal((await run('--check')).phase,'checked')
+  copyFileSync(join(cur,'src/events.ts'),events)
+  writeFileSync(join(work,'README.md'),'Keep the signed set.')
+  assert.equal((await run('--check')).phase,'checked')
+  writeFileSync(events,'export {}')
+  await assert.rejects(run('--check'),/改动了 src\/events\.ts。/)
+})
+
+test('跨底座回退只认同项目、已签收、完全一致的归档',async t=>{
+  const f=setup(audit),{dir,cur,run,remove}=f
+  t.after(remove)
+  const digest=signFoundation(f,older)
+  const promoted=await run('--plain')
+  usePinned(base1214,promoted.work)
   await run('--check')
   await assert.rejects(run('--publish'),/paused/)
   await run('--publish')
@@ -246,8 +258,9 @@ test('恢复跨埋点版本只允许同项目、已签收、完全一致的历�
   writeFileSync(join(specific.work,'server/game.ts'),'illegal')
   await assert.rejects(run('--check'),/server\/game\.ts/)
   await run('--cancel')
+  // 手工拼出的同内容副本没有回退来源，同样不放行。
   const plain=await run('--plain')
-  for(const file of ['src/events.ts','README.md'])copyFileSync(join(archived,file),join(plain.work,file))
+  usePinned(archived,plain.work)
   assert.equal(digestSource(plain.work),digest)
   await assert.rejects(run('--check'),/events\.ts/)
 })

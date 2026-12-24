@@ -36,24 +36,23 @@ export class ReviewWindow {
   private subtitles:Subtitle[] = []
   private loaded = new Map<string, Cue[]>()
   private bodies = new Set<string>()
-  strayed = 0
+  private strayed = 0
   gone = false
   private chrome:Chrome
-  private onGone:()=>void
   readonly url:string
   readonly targetId:string
   readonly session:string
-  private constructor(chrome:Chrome, url:string, targetId:string, session:string, onGone:()=>void) {
-    this.chrome = chrome; this.url = url; this.targetId = targetId; this.session = session; this.onGone = onGone
+  private constructor(chrome:Chrome, url:string, targetId:string, session:string) {
+    this.chrome = chrome; this.url = url; this.targetId = targetId; this.session = session
   }
 
   // Headless windows are never minimized, covered or on another desktop, so each plays on its own.
-  static async open(chrome:Chrome, url:string, onGone:()=>void) {
+  static async open(chrome:Chrome, url:string) {
     const {targetId} = await chrome.send('Target.createTarget', {url: 'about:blank', newWindow: true, width: 1280, height: 720})
     let view:ReviewWindow|undefined
     try {
       const {sessionId} = await chrome.send('Target.attachToTarget', {targetId, flatten: true})
-      view = new ReviewWindow(chrome, url, targetId, sessionId, onGone)
+      view = new ReviewWindow(chrome, url, targetId, sessionId)
       await view.prepare()
       return view
     } catch (e) {
@@ -65,6 +64,7 @@ export class ReviewWindow {
 
   private async prepare() {
     const {chrome, session} = this
+    void chrome.closed.then(() => this.dispose())
     this.stops.push(
       chrome.on('Target.detachedFromTarget', ({sessionId}) => { if (sessionId === session) this.dispose() }),
       chrome.on('Target.targetDestroyed', ({targetId}) => { if (targetId === this.targetId) this.dispose() }),
@@ -107,7 +107,6 @@ export class ReviewWindow {
     if (this.gone) return
     this.gone = true
     for (const stop of this.stops.splice(0)) stop()
-    this.onGone()
   }
 
   private async collect(requestId:string) {
@@ -171,17 +170,16 @@ export class ReviewWindow {
     return {time: r.time, data: shot.data, width: Math.round(r.width * scale), height: Math.round(r.height * scale)}
   }
 
-  async stills(opts:{at?:number, count:number, interval:number, width:number}) {
+  async stills(opts:{at:number, count:number, interval:number, width:number}) {
     const since = this.mark()
     let status = await this.ready()
     if (!status.paused) status = await this.page<PageStatus>('stop')
-    const from = opts.at ?? status.time
     const frames:Frame[] = []
     for (let i = 0; i < opts.count; i++) {
       // Seek from the original start so rounding in the player never accumulates.
-      const target = from + i * opts.interval
+      const target = opts.at + i * opts.interval
       if (i > 0 && target >= status.duration) break
-      if (opts.at !== undefined || i > 0) status = await this.page<PageStatus>('seek', target)
+      status = await this.page<PageStatus>('seek', target)
       this.assertOnReview(since)
       frames.push(await this.frame(opts.width, 0.8))
       this.assertOnReview(since)
@@ -210,11 +208,11 @@ export class ReviewWindow {
     return {...meta, subtitles: this.subtitles.map(s => s.name).slice(0, 10)}
   }
 
-  async watch(opts:{start?:number, seconds:number, frames:number, width:number}) {
+  async watch(opts:{start:number, seconds:number, frames:number, width:number}) {
     const since = this.mark()
     this.assertOnReview(since)
-    let status = await this.ready()
-    if (opts.start !== undefined) status = await this.page<PageStatus>('seek', opts.start)
+    await this.ready()
+    let status = await this.page<PageStatus>('seek', opts.start)
     const from = status.time, to = Math.min(status.duration || Infinity, from + opts.seconds)
     const marks = Array.from({length: opts.frames}, (_, i) => from + (to - from) * (i + 0.5) / opts.frames)
     const frames:Frame[] = []
@@ -251,8 +249,8 @@ export class ReviewWindow {
 
   // A short look before any model is called: the review must play on and show real pictures.
   // Three seconds from a fifth of the way in, then stills at half and four fifths.
-  async probe(timeout:number) {
-    const {duration} = await this.ready(timeout)
+  async probe() {
+    const {duration} = await this.ready()
     const watched = await this.watch({start: duration * 0.2, seconds: 3, frames: 2, width: 320})
     if (watched.to - watched.from < Math.min(1, (duration - watched.from) / 2))
       throw new Error('测评视频无法连续播放' + (watched.notes.length ? '：' + watched.notes.join('；') : ''))

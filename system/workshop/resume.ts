@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { knownChecks, knownFoundation, logState, readMethod, type Game } from './ledger.ts'
+import { knownFoundation, logState, readMethod, type Game } from './ledger.ts'
 import { invoke, supported } from './opus.ts'
 import { blindStep, finished, produce, type Turn } from './produce.ts'
 import type { Report } from './runtime.ts'
@@ -30,7 +30,6 @@ export function resumePoint(dir:string, g:Game) {
     if (step==='recheck') throw new Error('返修后验收仍未通过，返修次数已用完，不再续作'+reason)
     if (step==='seal') throw new Error('首轮结果未能封存为原型，不再续作'+reason)
   }
-  if (!knownChecks(method.checksHash)) throw new Error('验收方法已变化，无法按原方法续作，请核对原任务')
   // 每个阶段都须与建档时的底座一致，或只差已登记的兼容更新。验收必定拒绝的作品不能先派发模型。
   if (!knownFoundation(method.foundationHash)) throw new Error('1214 底座已变化，无法按原方法续作')
   if (g.run.phase==='create') {

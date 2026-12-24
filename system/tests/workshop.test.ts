@@ -72,12 +72,13 @@ test('dated game directories use local month and day, four digits and no zero ID
   }
   assert.ok(validGame.test('first-game')&&!newGameId.test('first-game'))
   const lastDay=new Date(2026,11,31,23,59)
-  mkdirSync(join(root,'game_1231_0001'))
-  assert.equal(nextGameId(root,lastDay,['game_1231_0002']),'game_1231_0003')
+  for(const id of ['game_1231_0001','game_1231_0002'])mkdirSync(join(root,id))
+  assert.equal(nextGameId(root,lastDay),'game_1231_0003')
   assert.equal(nextGameId(root,new Date(2027,0,1,0,1)),'game_0101_0001')
-  const used=Array.from({length:9998},(_,i)=>'game_1231_'+String(i+1).padStart(4,'0'))
-  assert.equal(nextGameId(root,lastDay,used),'game_1231_9999')
-  assert.throws(()=>nextGameId(root,lastDay,[...used,'game_1231_9999']),/已用完/)
+  for(let n=3;n<=9998;n++)writeFileSync(join(root,'game_1231_'+String(n).padStart(4,'0')),'')
+  assert.equal(nextGameId(root,lastDay),'game_1231_9999')
+  mkdirSync(join(root,'game_1231_9999'))
+  assert.throws(()=>nextGameId(root,lastDay),/已用完/)
 })
 test('public references only, stable link and method across fresh productions',t=>{
   assert.equal(reviewLink('https://bilibili.com/video/BV1234567890?share=x&p=2'),'https://www.bilibili.com/video/BV1234567890/?p=2')
@@ -92,8 +93,6 @@ test('public references only, stable link and method across fresh productions',t
   assert.throws(()=>gamePath(root,'..'))
   assert.throws(()=>create(root,link,actor,{id:'../a'}))
   assert.equal(readMethod(dir,g.run.methodId).checksHash,checkHash())
-  for(const title of ['   ','  --new','甲\n乙'])assert.throws(()=>create(root,link,actor,{title}),/标题无效/)
-  assert.equal(create(root,link,actor,{title:'  云上小岛 '}).title,'云上小岛')
 })
 test('round one sees only the creative prompt and review, the sealed prototype then opens integration to the same session',async t=>{
   const {dir,g,events,root}=setup(t)
@@ -349,7 +348,7 @@ test('an altered archive never boots, even when work/ is valid',async t=>{
   integrate(dir,g)
   await check(dir,g,signal,noop,passed)
   writeFileSync(join(dir,'current','README.md'),'tampered')
-  await assert.rejects(preview(dir,'current',signal),/存档与验收记录不符/)
+  await assert.rejects(preview(dir,signal),/存档与验收记录不符/)
 })
 test('a changed original or source edits during checks block acceptance',async t=>{
   const {dir,first,work,g}=setup(t)

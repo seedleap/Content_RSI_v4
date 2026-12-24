@@ -164,7 +164,7 @@ for(const failure of ['conflict','rejected','deploy-lost']){
   test('keeps the original delivery but refuses review after '+failure,posix,t=>{
     const f=interrupted(t,failure)
     if(failure==='conflict')assert.equal(f.pending.diagnostic?.reason,'validation')
-    if(failure==='rejected')assert.equal(f.pending.diagnostic?.code,'source_changed')
+    if(failure==='rejected')assert.equal(f.pending.diagnostic?.detail,'source_changed …')
     const before=f.calls()
     f.invoke('committed',false)
     assert.deepEqual(f.calls(),before)
