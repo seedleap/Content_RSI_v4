@@ -1,4 +1,4 @@
-// 盲玩：另开一个全新的 AI 会话试玩本作，提示词原样使用 method/prompts/blind.md。工坊只负责
+// 制作中的盲玩：接入后另开一个全新的 AI 会话试玩本作，提示词原样使用 method/prompts/blind.md。工坊只负责
 // 在临时副本上启动游戏并确认它能正常打开，浏览器里怎么玩由试玩会话自己决定。报告和试玩
 // 会话 ID 交给原制作会话，是否优化由它决定。改版、验收和发布不在这里。
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -10,7 +10,6 @@ import type { Actor } from '../workshop/ledger.ts'
 import { SetupError, environmentFailure, safeLine, type Report } from '../workshop/runtime.ts'
 import { launch as preview } from '../workshop/preview.ts'
 
-export const blindPrompt = () => readFileSync(join(repo, 'method/prompts/blind.md'), 'utf8').trim()
 type Tokens = {input_tokens:number, output_tokens:number}
 export type Engine = (req:Request) => Promise<{id:string, result:string, tokens?:Tokens}>
 export type Launch = (source:string, digest:string, signal:AbortSignal) => Promise<{url:string, close:() => Promise<void>}>

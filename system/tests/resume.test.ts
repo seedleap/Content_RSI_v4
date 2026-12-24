@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { bind, create, instructions, integrate, savePrototype } from '../workshop/game.ts'
 import { openDraft } from '../workshop/workspace.ts'
 import { codexArgs, resumeCheck, runTurns, type Request } from '../workshop/codex.ts'
-import { resumeTurns } from '../workshop/resume.ts'
+import { canResume, resumeTurns } from '../workshop/resume.ts'
 import { foundationDigest } from '../workshop/foundation.ts'
 import { copySource, digestSource, gamePath, repo, sha, writeJSON } from '../workshop/files.ts'
 import { checkHash, evidenceOf, logState, priorFoundations, readGame, readMethod, type Game } from '../workshop/ledger.ts'
@@ -31,10 +31,10 @@ async function blind(req:Request){
   return {id:a,result:'无法观看测评',tokens:undefined}
 }
 
-function setup(t:TestContext,multiplayer=false){
+function setup(t:TestContext){
   const root=mkdtempSync(join(tmpdir(),'Content_RSI_v4-resume-'))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
-  const g=create(root,link,actor,{id:'sample',localOnly:true,multiplayer})
+  const g=create(root,link,actor,{id:'sample',localOnly:true})
   const dir=gamePath(root,g.gameId)
   const events=()=>readFileSync(join(dir,'runs.jsonl'),'utf8').trim().split('\n').map(s=>JSON.parse(s))
   const ledger=()=>readFileSync(join(dir,'game.json'))
@@ -86,7 +86,6 @@ test('an interrupted first turn continues in the original thread and draft',asyn
   },passed)
   assert.deepEqual(calls.map(c=>[c.phase,c.thread]),[['create',a],['integrate',a]])
   assert.deepEqual(calls.map(c=>c.resumed),[true,false])
-  assert.deepEqual(calls.map(c=>c.compact),[false,true])
   // Frames seen before the stop count. Both turns keep the same viewer and record.
   for(const c of calls)assert.deepEqual(c.review,{url:link,record:join(dir,'runs',g.run.runId,'review.jsonl')})
   // The real argument builder must accept both: round one may only go back to its own session.
@@ -105,48 +104,6 @@ test('an interrupted first turn continues in the original thread and draft',asyn
   assert.ok(!existsSync(draft))
 })
 
-// Before viewing records, round one opened its session and was stopped with no record on disk.
-function legacyRoundOne(t:TestContext){
-  const s=setup(t)
-  openDraft(s.dir,s.g)
-  removeDraft(t,s.g.draft)
-  bind(s.g,a)
-  s.g.status='interrupted'
-  logState(s.dir,s.g,'interrupted')
-  writeFileSync(join(instructions(s.dir,s.g).work,'index.html'),'<p>half</p>')
-  return {...s,record:join(s.dir,'runs',s.g.run.runId,'review.jsonl')}
-}
-test('a first round dispatched before viewing records resumes with the viewer and its old verdict',async t=>{
-  const finish=(seen:boolean,result:string)=>async(req:Request)=>{
-    req.onThread(a)
-    if(req.phase==='create'){
-      assert.equal(req.resumed,true)
-      if(seen)watch(req)
-      writeFileSync(join(req.cwd,'index.html'),html)
-    }
-    return {id:a,result,tokens:undefined}
-  }
-  // It did not look again: the report decides, as it did before the record.
-  {
-    const {dir,record}=legacyRoundOne(t)
-    const done=await resumeTurns(dir,readGame(dir),signal,noop,finish(false,'ok'),passed)
-    assert.equal(done.status,'ready')
-    assert.ok(!existsSync(record))
-  }
-  {
-    const {dir,record}=legacyRoundOne(t)
-    await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,finish(false,'无法观看测评'),passed),/测评无法观看/)
-    assert.equal(readGame(dir).status,'blocked')
-    assert.ok(!existsSync(join(dir,'prototype')) && !existsSync(record))
-  }
-  // It looked again: the record decides, whatever the report says.
-  {
-    const {dir,record}=legacyRoundOne(t)
-    const done=await resumeTurns(dir,readGame(dir),signal,noop,finish(true,'后半段无法观看测评'),passed)
-    assert.equal(done.status,'ready')
-    assert.match(readFileSync(record,'utf8'),/"frames":3/)
-  }
-})
 test('a first round that started with the viewer keeps the record rule after a stop',async t=>{
   const {dir,g,stop}=setup(t)
   const halt=stop()
@@ -164,32 +121,46 @@ test('a first round that started with the viewer keeps the record rule after a s
   assert.equal(readGame(dir).status,'blocked')
 })
 
-const stricterChecks='e4e932f1a64465097176768b2efb7b94df19fbf7c0bf10e79d55caa18824e931'
-const beforeRoomDiagnostics='70e30005df4b50f9e2781d8d97a60f5e5dff2a62b2298d3773ddbeabca707e9e'
-function superseded(dir:string,g:Game,checksHash=stricterChecks){
-  const old={...readMethod(dir,g.run.methodId),checksHash}
+// 新验收取代 main 上的验收时，game_1224_0001 等在途作品按这份摘要建档，底座与当前相同。
+const inFlight='1b958eb7ccf35cd1ed0b8c2b4ff506e5c3735787c7421d9c0d5f8fc1ac25968e'
+function superseded(dir:string,g:Game){
+  const old={...readMethod(dir,g.run.methodId),checksHash:inFlight}
   assert.notEqual(old.checksHash,checkHash())
   writeJSON(join(dir,'method.json'),old)
   g.run.methodId=sha(JSON.stringify(old))
   logState(dir,g,'started')
   return old
 }
-const beforeRevisionPins='5b8c91dbb40eac9226aa580a727a2d909b6f7618813d4ee20da6bfb7ee637c44'
-const beforePublishedFoundation='f37f8f0ecd3d090b09c99ba736ecf6abbce5f3609711873864c8da4118fd4828'
-for(const hash of [stricterChecks,beforeRoomDiagnostics,beforeRevisionPins,beforePublishedFoundation])
-test(`a production recorded under ${hash.slice(0,8)} continues under the current acceptance`,async t=>{
-  const {dir,g,author}=setup(t)
-  const old=superseded(dir,g,hash)
-  await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
-    if(req.thread)throw Error('integration dropped')
-    return author(req)
-  },passed),/integration dropped/)
+for(const stage of ['create','integrate','check'] as const)
+test(`a production recorded under ${inFlight.slice(0,8)} and stopped at ${stage} continues under the current acceptance`,async t=>{
+  const {dir,g,author,stop}=setup(t)
+  const old=superseded(dir,g), halt=stop()
+  assert.equal(old.foundationHash,foundationDigest())
+  await assert.rejects(runTurns(dir,g,halt.signal,noop,async req=>{
+    const reply=await author(req)
+    return req.phase===stage?halt.now():reply
+  },async()=>halt.now()),/任务已停止/)
   removeDraft(t,g.draft)
-  const done=await resumeTurns(dir,readGame(dir),signal,noop,author,passed)
+  assert.ok(canResume(dir,readGame(dir)))
+  const calls:Request[]=[]
+  const done=await resumeTurns(dir,readGame(dir),signal,noop,async req=>{calls.push(req);return author(req)},passed)
+  assert.deepEqual(calls.map(c=>c.phase),{create:['create','integrate'],integrate:['integrate'],check:[]}[stage])
   assert.equal(done.status,'ready')
+  assert.equal(done.run.repairs,0)
   assert.equal(done.current!.methodId,g.run.methodId)
   assert.equal(readMethod(dir,done.run.methodId).checksHash,old.checksHash)
-  assert.match(readFileSync(join(dir,'runs',g.run.runId,'events.jsonl'),'utf8'),/本作按精简前的验收方法建档，改按当前验收核对/)
+  assert.match(readFileSync(join(dir,'runs',g.run.runId,'events.jsonl'),'utf8'),/本作按旧验收方法建档，改按当前验收核对/)
+})
+test('a production recorded under an unlisted acceptance is refused before any dispatch',async t=>{
+  const {dir,g,ledger}=setup(t)
+  const old={...readMethod(dir,g.run.methodId),checksHash:'0'.repeat(64)}
+  writeJSON(join(dir,'method.json'),old)
+  g.run.methodId=sha(JSON.stringify(old))
+  logState(dir,g,'started')
+  const before=ledger()
+  assert.ok(!canResume(dir,readGame(dir)))
+  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed),/验收方法已变化/)
+  assert.deepEqual(ledger(),before)
 })
 
 function onFoundation(dir:string,g:Game,foundationHash:string){
@@ -225,10 +196,22 @@ test(`a production recorded on foundation ${hash.slice(0,8)} and stopped ${stopp
   assert.equal(done.status,'ready')
   assert.equal(readMethod(dir,done.run.methodId).foundationHash,hash)
 })
-test('a production recorded on an unlisted foundation is still refused before any dispatch',async t=>{
-  const {dir,g,ledger}=setup(t)
-  onFoundation(dir,g,'0'.repeat(64))
+// 停在接入或验收的旧底座作品，验收必定拒绝。续作须在派发模型之前就停下，且不再提示可续作。
+for(const stage of ['create','integrate','check'] as const)
+test(`a production on an unlisted foundation stopped at ${stage} is refused before any dispatch`,async t=>{
+  const {dir,g,author,stop,ledger}=setup(t)
+  const halt=stop()
+  await assert.rejects(runTurns(dir,g,halt.signal,noop,async req=>{
+    const reply=await author(req)
+    return req.phase===stage?halt.now():reply
+  },async()=>halt.now()),/任务已停止/)
+  removeDraft(t,g.draft)
+  const stopped=readGame(dir)
+  assert.equal(stopped.run.phase,stage==='create'?'create':'integrate')
+  assert.ok(canResume(dir,stopped))
+  onFoundation(dir,stopped,'0'.repeat(64))
   const before=ledger()
+  assert.ok(!canResume(dir,readGame(dir)))
   await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed),/底座已变化/)
   assert.deepEqual(ledger(),before)
 })
@@ -275,7 +258,6 @@ test('finished turns are skipped and an unfinished integration continues in work
   },passed),/任务已停止/)
   assert.deepEqual(calls.map(c=>c.phase),['integrate'])
   assert.equal(calls[0].prompt,integration)
-  assert.equal(calls[0].compact,true)
   assert.equal(readGame(dir).status,'interrupted')
   const again:Request[]=[]
   const done=await resumeTurns(dir,readGame(dir),signal,noop,async req=>{
@@ -287,43 +269,8 @@ test('finished turns are skipped and an unfinished integration continues in work
   assert.equal(again[0].thread,a)
   assert.equal(again[0].cwd,join(dir,'work'))
   assert.ok(continued(again[0],integration))
-  // A continued integration keeps the work it already did in context.
-  assert.equal(again[0].compact,false)
   assert.equal(done.status,'ready')
   assert.equal(readFileSync(join(dir,'current','README.md'),'utf8'),'partial')
-})
-
-test('an interrupted multiplayer round continues in work/, and a finished one is never sent again',async t=>{
-  const {dir,g,author,stop,events}=setup(t,true)
-  const wanted=readFileSync(join(repo,'method/prompts/multiplayer.md'),'utf8').trim()
-  const work=join(dir,'work'), halt=stop()
-  await assert.rejects(runTurns(dir,g,halt.signal,noop,async req=>{
-    if(req.phase==='create')return author(req)
-    writeFileSync(join(req.cwd,'lan.mjs'),'half')
-    return halt.now()
-  },passed),/任务已停止/)
-  assert.equal(readGame(dir).run.phase,'multiplayer')
-  await assert.rejects(resumeCheck(dir,readGame(dir),signal,noop,never,passed),/接入回合已完成/)
-  // The round finishes, but its output occupies the folder reserved for the foundation.
-  const second:Request[]=[]
-  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,async req=>{
-    second.push(req)
-    assert.equal(readFileSync(join(req.cwd,'lan.mjs'),'utf8'),'half')
-    mkdirSync(join(req.cwd,'loopit'))
-    writeFileSync(join(req.cwd,'loopit','own.txt'),'mine')
-    return author(req)
-  },passed),/预留的 loopit/)
-  assert.deepEqual(second.map(c=>[c.phase,c.cwd,c.resumed,c.compact]),[['multiplayer',work,true,false]])
-  assert.ok(continued(second[0],wanted))
-  assert.equal(readFileSync(join(work,'loopit','own.txt'),'utf8'),'mine')
-  // Moved aside, integration starts fresh without repeating the multiplayer round.
-  rmSync(join(work,'loopit'),{recursive:true})
-  const last:Request[]=[]
-  const done=await resumeTurns(dir,readGame(dir),signal,noop,async req=>{last.push(req);return author(req)},passed)
-  assert.deepEqual(last.map(c=>[c.phase,c.cwd,c.resumed,c.compact]),[['integrate',work,false,true]])
-  assert.equal(last[0].prompt,integration)
-  assert.equal(done.status,'ready')
-  assert.equal(events().filter(e=>e.action==='multiplayer').length,1)
 })
 
 test('an interrupted check reruns locally without dispatching or spending the repair',async t=>{
@@ -462,7 +409,7 @@ test('a seal or work copy left by a crash is adopted only when identical',async 
     writeFileSync(join(draft,'index.html'),html)
     mkdirSync(join(dir,'runs',g.run.runId),{recursive:true})
     writeFileSync(join(dir,'runs',g.run.runId,'create.md'),'ok')
-    // Like a round one from before the viewing record: no record, so no frame check.
+    noteViewing(join(dir,'runs',g.run.runId,'review.jsonl'),{tool:'review_watch',frames:3,from:0,to:30,duration:80})
     // The rename landed, the ledger did not.
     copySource(draft,join(dir,'prototype'))
     if(changed)writeFileSync(join(dir,'prototype','index.html'),'<p>other</p>')

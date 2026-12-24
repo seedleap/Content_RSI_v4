@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -37,21 +37,6 @@ function fixture(t:TestContext) {
   writeFileSync(join(bin, 'codex'), `#!/usr/bin/env node
 const fs = require('node:fs')
 const mock = JSON.parse(fs.readFileSync('mock.json','utf8'))
-if (process.argv[2] === 'app-server') {
-  const seen = []
-  require('node:readline').createInterface({input:process.stdin}).on('line', line => {
-    const msg = JSON.parse(line)
-    seen.push(msg)
-    fs.writeFileSync('compact.json', JSON.stringify({args:process.argv.slice(2), seen}))
-    const reply = value => console.log(JSON.stringify(value))
-    if (msg.id === 1) reply({id:1, result:{}})
-    if (msg.id === 2) reply(mock.compact === 'missing' ? {id:2, error:{message:'no rollout token=mockvalue'}} : {id:2, result:{}})
-    if (msg.id === 3) {
-      reply({id:3, result:{}})
-      reply({method:'thread/compacted', params:{threadId:msg.params.threadId, turnId:'turn'}})
-    }
-  })
-} else {
 fs.writeFileSync('call.json', JSON.stringify({
   args:process.argv.slice(2), cwd:process.cwd(), prompt:fs.readFileSync(0,'utf8'),
   home:process.env.HOME, path:process.env.PATH, keys:Object.keys(process.env), room:process.env.LOOPIT_ROOM_CHECK
@@ -59,7 +44,6 @@ fs.writeFileSync('call.json', JSON.stringify({
 for (const line of mock.lines) console.log(typeof line === 'string' ? line : JSON.stringify(line))
 if (mock.stderr) console.error(mock.stderr)
 process.exitCode = mock.code
-}
 `, { mode:0o700 })
 
   const ids:string[] = [], logs:string[] = []
@@ -68,9 +52,9 @@ process.exitCode = mock.code
     prompt:'第一行\n「空格」 $TEST & --help\n', signal:new AbortController().signal,
     log:s => logs.push(s), onThread:value => ids.push(value),
   }
-  function run(lines:unknown[], thread?:string, code=0, stderr='', review?:Viewer, phase?:Request['phase'], compact?:'ok'|'missing') {
-    writeFileSync(join(cwd, 'mock.json'), JSON.stringify({lines,code,stderr,compact}))
-    return invoke({ ...request, thread, review, phase, compact:Boolean(compact) })
+  function run(lines:unknown[], thread?:string, code=0, stderr='', review?:Viewer, phase?:Request['phase']) {
+    writeFileSync(join(cwd, 'mock.json'), JSON.stringify({lines,code,stderr}))
+    return invoke({ ...request, thread, review, phase })
   }
   function call() {
     const recorded = JSON.parse(readFileSync(join(cwd, 'call.json'),'utf8'))
@@ -95,18 +79,13 @@ process.exitCode = mock.code
 
 test('each round gets only its dispatch note and integration resumes the original session', () => {
   const actor = { model:'fixture-only', effort:'high' }
-  const first = codexArgs('/draft', actor), joined = codexArgs('/work', actor, id, 'multiplayer'), next = codexArgs('/work', actor, id, 'integrate')
+  const first = codexArgs('/draft', actor), next = codexArgs('/work', actor, id, 'integrate')
   assert.ok(!first.includes('resume'))
   assert.deepEqual(next.slice(-3), ['resume', id, '-'])
   assert.doesNotMatch(note(first), /1214|loopit|底座|接入|INTEGRATION/i)
   assert.match(note(next), /封存.*loopit\//)
-  // The multiplayer round continues the same session and still hears nothing about the platform.
-  assert.deepEqual(joined.slice(-3), ['resume', id, '-'])
-  assert.match(note(joined), /封存/)
-  assert.doesNotMatch(note(joined), /1214|loopit|底座|接入|INTEGRATION|ROOM_CHECK/i)
-  assert.throws(() => codexArgs('/work', actor, undefined, 'multiplayer'), /原会话/)
   // Writers run without a sandbox or play instructions. The original sentence is their reading boundary.
-  for (const args of [first, joined, next]) {
+  for (const args of [first, next]) {
     assert.equal(args[args.indexOf('--sandbox') + 1], 'danger-full-access')
     assert.ok(!args.some(arg => arg.startsWith('sandbox_workspace_write.')))
     assert.ok(note(args).endsWith(boundary))
@@ -117,11 +96,11 @@ test('each round gets only its dispatch note and integration resumes the origina
   assert.match(note(next), /需要时可用 review_watch 和 review_frame 回看测评原视频/)
   for (const text of [note(first), note(next)]) assert.doesNotMatch(text, /review_open|review_close/)
   // The outer layer only dispatches. Neither note repeats a sentence of the prompts.
-  const sentences = ['create', 'multiplayer', 'integrate'].flatMap(name =>
+  const sentences = ['create', 'integrate'].flatMap(name =>
     readFileSync(join(repo, 'method/prompts', name + '.md'), 'utf8').split(/[。\n]/))
     .map(s => s.trim()).filter(s => s.length >= 8)
   assert.ok(sentences.length > 20)
-  for (const text of [note(first), note(joined), note(next)]) for (const s of sentences) assert.ok(!text.includes(s), s)
+  for (const text of [note(first), note(next)]) for (const s of sentences) assert.ok(!text.includes(s), s)
   assert.throws(() => codexArgs('/draft', actor, id, 'create'), /新开会话/)
   assert.throws(() => codexArgs('/work', actor, undefined, 'integrate'), /原会话/)
   // resume hands an interrupted round one back to its own session, with the same closed note.
@@ -155,28 +134,6 @@ test('resume uses the exact thread and keeps unavailable usage unknown', posix, 
   assert.deepEqual(stub.call().slice(-3), ['resume',id,'-'])
   assert.deepEqual(stub.ids, [id])
   assert.equal(reply.tokens, undefined)
-})
-
-test('the first integration turn compacts the original session first and a failed compaction does not block it', posix, async t => {
-  const stub = fixture(t)
-  await stub.run([started, finished], id, 0, '', undefined, 'integrate', 'ok')
-  const compacted = JSON.parse(readFileSync(join(stub.cwd, 'compact.json'), 'utf8'))
-  assert.equal(compacted.args[0], 'app-server')
-  assert.ok(compacted.args.includes('mcp_servers.loopit.enabled=false'))
-  assert.deepEqual(compacted.seen.map((m:{method:string}) => m.method), ['initialize','initialized','thread/resume','thread/compact/start'])
-  assert.deepEqual(compacted.seen[2].params, {threadId:id, cwd:stub.cwd, model:'fixture-only'})
-  assert.deepEqual(compacted.seen[3].params, {threadId:id})
-  assert.deepEqual(stub.call().slice(-3), ['resume',id,'-'])
-  assert.deepEqual(stub.logs, ['已压缩原会话上下文'])
-  stub.logs.length = 0
-  rmSync(join(stub.cwd, 'compact.json'))
-  await stub.run([started, finished], id, 0, '', undefined, 'integrate', 'missing')
-  assert.deepEqual(stub.logs, ['原会话上下文压缩失败，照常接入：no rollout token [已隐藏]'])
-  assert.deepEqual(stub.call().slice(-3), ['resume',id,'-'])
-  // Other turns never compact.
-  rmSync(join(stub.cwd, 'compact.json'))
-  await stub.run([started, finished], id, 0, '', undefined, 'integrate')
-  assert.ok(!existsSync(join(stub.cwd, 'compact.json')))
 })
 
 test('wrong or changing thread is rejected before binding the offending ID', posix, async t => {
@@ -236,7 +193,7 @@ test('every writing turn gets a review viewer bound to its own link, record and 
   assert.deepEqual(config(stub.call()), [])
 })
 
-test('integration and revision turns run the official room check before delivery, round one never hears of it', posix, async t => {
+test('integration turns run the official room check before delivery, round one never hears of it', posix, async t => {
   const stub = fixture(t)
   const script = join(stub.cwd, '..', 'check-room.mjs')
   writeFileSync(script, '')
@@ -258,14 +215,11 @@ test('integration and revision turns run the official room check before delivery
   assert.doesNotMatch(note(stub.call()), /LOOPIT_ROOM_CHECK/)
   assert.ok(!recorded().keys.includes('LOOPIT_ROOM_CHECK'))
   const actor = { model:'fixture-only', effort:'high' }
-  const revision = note(codexArgs('/work', actor, id, 'revise', [], false, undefined, undefined, true))
-  assert.match(revision, /--workspace <当前目录的绝对路径>/)
-  assert.ok(revision.endsWith(boundary))
   for (const phase of ['cover', 'create'] as const)
     assert.doesNotMatch(note(codexArgs('/x', actor, phase==='cover'?id:undefined, phase, [], false, undefined, undefined, true)), /LOOPIT_ROOM_CHECK/)
 })
 
-test('the blind tester opens a new session told only where the game runs, and the revision turn resumes the original', () => {
+test('the blind tester opens a new session told only where the game runs', () => {
   const actor = { model:'fixture-only', effort:'high' }
   const url = 'http://127.0.0.1:5173/'
   const review = {url:'https://example.org/review', record:'/r.jsonl', session:'s', socket:'/tmp/s.sock', profile:'/p'}
@@ -278,16 +232,6 @@ test('the blind tester opens a new session told only where the game runs, and th
   assert.throws(() => codexArgs('/play', actor, id, 'blind', [], false, undefined, url), /盲玩必须新开会话/)
   assert.throws(() => codexArgs('/play', actor, undefined, 'blind', [], true, undefined, url), /盲玩必须新开会话/)
   assert.throws(() => codexArgs('/play', actor, undefined, 'blind'), /游戏地址/)
-  const revision = codexArgs('/work', actor, id, 'revise', [], false, review)
-  assert.deepEqual(revision.slice(-3), ['resume', id, '-'])
-  assert.equal(revision[revision.indexOf('--sandbox') + 1], 'danger-full-access')
-  assert.ok(revision.some(arg => arg.startsWith('mcp_servers.content_rsi_review.env=')))
-  assert.match(note(revision), /同作改版副本.*只修改当前目录内的文件/)
-  assert.ok(note(revision).endsWith(boundary))
-  assert.throws(() => codexArgs('/work', actor, undefined, 'revise'), /原制作会话/)
-  const sentences = ['create', 'integrate'].flatMap(name =>
-    readFileSync(join(repo, 'method/prompts', name + '.md'), 'utf8').split(/[。\n]/)).map(s => s.trim()).filter(s => s.length >= 8)
-  for (const s of sentences) assert.ok(!note(revision).includes(s), s)
 })
 
 test('a blind turn passes the game address and time limit to the CLI and never opens the review', posix, async t => {

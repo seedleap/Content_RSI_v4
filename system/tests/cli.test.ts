@@ -44,12 +44,13 @@ function sandbox(t:TestContext) {
 test('the CLI exposes its operations and rejects unsupported options before creation',t=>{
   const {cli,game}=sandbox(t)
   const usage=cli(0,'--help').stdout
-  for (const verb of ['make','resume','wait','check','status','play','publish','cover','recommend','login','revise','blind']) assert.match(usage,new RegExp('  '+verb+' '))
+  for (const verb of ['make','resume','wait','check','status','play','publish','cover','recommend','login','revise']) assert.match(usage,new RegExp('  '+verb+' '))
   assert.match(cli(1,'make',url,'--card',' ').stderr,/缺少实验草稿路径/)
   cli(1,'make',url,'--id',id,'--notify')
   cli(1,'make',url,'--id','../escape')
   cli(1,'make',url,'--local-only','false')
   cli(1,'publish',id,'--target','prod')
+  cli(1,'blind',id)
   cli(1,'resume',id,'--local-only')
   cli(1,'resume',id,'--detach','--local-only')
   cli(1,'make',url,'--id',id,'--detach','extra')
@@ -96,13 +97,6 @@ test('the make-game skill routes dispatch through real commands and keeps AGENTS
   const cli_=text('system/cli.ts')
   for (const field of ['publication','releases','acceptance','play','resume','problem','blind','seq','milestones','running','result','background'])
     assert.ok(skill.includes('`'+field) && cli_.includes(field),field)
-  // Blind play of a signed game is routed by the iteration skill, through the real command.
-  const iteration=text('.agents/skills/loopit-content-iteration/SKILL.md')
-  const blind=[...iteration.matchAll(/`(npm run -s v4 -- blind [^`]+)`/g)].map(m=>m[1])
-  assert.ok(blind.length && blind.every(s=>s.startsWith('npm run -s v4 -- blind "$GAME"')),'迭代 Skill 应给出 blind 命令')
-  assert.match(usage,/  blind <编号> /)
-  // The outer layer prepares the revision copy first. blind itself neither checks nor publishes.
-  assert.match(iteration,/blind "\$GAME"`[^|\n]*revise[^|\n]*--plain/)
 })
 
 test('make rejects invalid inputs and ambiguous links before starting a game',t=>{

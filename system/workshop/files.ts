@@ -55,18 +55,11 @@ export function copySource(from: string, to: string) {
     copyFileSync(file,dest)
   })
 }
-function digestFiles(dir:string, include:(name:string)=>boolean) {
+export function digestSource(dir:string) {
   const rows:[string,string][] = []
-  walk(dir,(file,name)=>{ if(include(name))rows.push([name,sha(readFileSync(file))]) })
+  walk(dir,(file,name)=>{ rows.push([name,sha(readFileSync(file))]) })
   rows.sort(([a],[b])=>a<b?-1:a>b?1:0)
   return sha(JSON.stringify(rows))
-}
-export function digestSource(dir:string) {
-  return digestFiles(dir,()=>true)
-}
-// Used only for a reconciled service baseline. Never substitute for a full source digest.
-export function nonClientDigest(dir:string) {
-  return digestFiles(dir,name=>!name.startsWith('src/') || name.startsWith('src/room/'))
 }
 export function assertDigest(dir:string, digest:string) {
   if (!existsSync(dir) || digestSource(dir) !== digest) throw new Error('存档与验收记录不符，停止操作：'+dir)

@@ -119,7 +119,7 @@ test('each game sets its own room size: nothing in the foundation or its guide f
     audit(cwd)
   }
   assert.ok(!existsSync(join(cwd, 'server/capacity.test.ts')))
-  for (const file of [join(cwd, 'INTEGRATION.md'), ...['create', 'multiplayer', 'integrate'].map(name => join(repo, 'method/prompts', name + '.md'))])
+  for (const file of [join(cwd, 'INTEGRATION.md'), ...['create', 'integrate'].map(name => join(repo, 'method/prompts', name + '.md'))])
     assert.doesNotMatch(readFileSync(file, 'utf8'), /\d+ 人|\d+ 个(座位|独立客户端)|MAX_PLAYERS_PER_ROOM/, file)
 })
 

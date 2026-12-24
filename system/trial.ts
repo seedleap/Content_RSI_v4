@@ -152,7 +152,7 @@ export function bindCard(dir:string,file:string,id:string,baseDigest?:string,fir
     return {startsAt:new Date(start).toISOString(),endsAt:new Date(end).toISOString(),maxUnits,maxPeople}
   }
   const tag=id.replaceAll('-','')
-  const card={...raw,firstRelease:firstGame?true:undefined,gameId:firstGame??basename(dir),project:b.project,baseDigest,baseRelease:b.release,localOnly:b.localOnly||false,
+  const card={...raw,firstRelease:firstGame?true:undefined,gameId:firstGame??basename(dir),project:b.project,baseDigest,baseRelease:b.release,localOnly:false,
     sourceTask:b.task,publication:undefined,revision:'r_'+tag,epoch:'e_'+tag,
     ...schedule(raw)}
   if(raw.parallel)card.parallel=raw.parallel.map((x,i)=>({

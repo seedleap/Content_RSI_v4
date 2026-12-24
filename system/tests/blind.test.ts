@@ -1,24 +1,21 @@
-// Blind play in a production and on a signed game, with stand-in sessions and a stand-in game
-// launcher that serves a real local page. No model, package manager or platform runs here:
+// Blind play in a production, with stand-in sessions and a stand-in game launcher
+// that serves a real local page. No model, package manager or platform runs here:
 // the real game and CLI are covered by the workflow test.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
-import { randomUUID } from 'node:crypto'
 import { test, type TestContext } from 'node:test'
-import { blindExisting, latestBlind } from '../blind/standalone.ts'
 import type { Launch } from '../blind/session.ts'
 import { codexArgs, resumeCheck, runTurns, type Request } from '../workshop/codex.ts'
-import { digestSource, gamePath, repo, writeJSON } from '../workshop/files.ts'
+import { digestSource, gamePath, repo } from '../workshop/files.ts'
 import { create } from '../workshop/game.ts'
-import { logState, readGame, readMethod, type Evidence } from '../workshop/ledger.ts'
+import { readGame, readMethod, type Evidence } from '../workshop/ledger.ts'
 import { resumePoint, resumeTurns } from '../workshop/resume.ts'
 import { SetupError } from '../workshop/runtime.ts'
 import { noteViewing } from '../review/record.ts'
-import { revise, revisionState } from '../revision.ts'
 
 const A = 'ab000000-1234-1234-1234-123456789abc'
 const B = 'bb000000-1234-1234-1234-123456789abc'
@@ -253,121 +250,8 @@ test('a failed first check after blind play still gets the one repair, and blind
   assert.equal(game.launches.length, 1)
 })
 
-// A signed game published on both accounts. The original session is A.
-function signed(t:TestContext) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'Content_RSI_v4-blind-game-')))
-  t.after(() => rmSync(root, {recursive: true, force: true}))
-  const g = create(root, link, actor, {id: 'game_1217_0001'})
-  const dir = join(root, g.gameId), cur = join(dir, 'current')
-  mkdirSync(join(cur, 'src'), {recursive: true})
-  writeFileSync(join(cur, 'index.html'), 'baseline')
-  writeFileSync(join(cur, 'src', 'app.ts'), 'export {}')
-  const base = {runId: g.run.runId, methodId: g.run.methodId, digest: digestSource(cur)}
-  Object.assign(g, {threadId: A, current: base, status: 'ready', run: {...g.run, phase: 'done'}})
-  logState(dir, g, 'accepted')
-  mkdirSync(join(dir, 'releases'))
-  for (const target of ['staging', 'prod'])
-    writeJSON(join(dir, 'releases', target + '.json'), {...base, target, gameId: g.gameId, projectId: randomUUID(), profile: target,
-      releaseId: randomUUID(), taskId: randomUUID(), coverDigest: 'a'.repeat(64), step: 'release-status', status: 'live', checkedAt: 'now'})
-  // The outer layer decides to revise and prepares the copy itself.
-  const prepare = () => revise(dir, ['--plain'], signal, noop)
-  return {root, dir, cur, g, base, prepare}
-}
-
-test('a signed game is played on the revision copy the outer layer prepared, and nothing is checked or published', async t => {
-  const {root, dir, cur, base, prepare} = signed(t)
-  const {work} = await prepare()
-  const game = launcher(t)
-  const {engine, calls} = sessions([{}], req => {
-    if (req.phase === 'revise') writeFileSync(join(req.cwd, 'index.html'), 'improved')
-  })
-  const result = await blindExisting(dir, signal, noop, {engine, launch: game.launch})
-  assert.deepEqual(calls.map(c => [c.phase, c.thread]), [['blind', undefined], ['revise', A]])
-  const [blind, reply] = calls
-  assert.equal(blind.prompt, sentence)
-  assert.deepEqual(game.launches.map(l => [l.source, l.digest]), [[work, base.digest]])
-  assert.equal(blind.game, game.launches[0].url)
-  assert.equal(blind.review, undefined)
-  for (const path of [repo, root]) assert.ok(!inside(blind.cwd, path))
-  // The original session continues in its own thread on that copy, with its original model.
-  assert.equal(reply.cwd, work)
-  assert.deepEqual(reply.actor, actor)
-  assert.ok(reply.prompt.includes('试玩会话 ID：' + B) && reply.prompt.includes(report))
-  assert.match(note(reply), /同作改版副本/)
-  assert.deepEqual(reply.review, {url: link, record: join(dir, 'blind', result.id, 'review.jsonl')})
-  // The outer layer decides what comes next: the copy is still being edited and the signed build is untouched.
-  assert.equal(revisionState(dir)?.phase, 'editing')
-  assert.equal(revisionState(dir)?.next, undefined)
-  assert.equal(digestSource(cur), base.digest)
-  assert.deepEqual(readGame(dir).current, base)
-  assert.deepEqual(result, {gameId: 'game_1217_0001', id: result.id, revision: revisionState(dir)!.id, status: 'played',
-    thread: B, problem: undefined, report: join(dir, 'blind', result.id, 'blind.md'), reply: join(dir, 'blind', result.id, 'reply.md'), changed: true})
-  assert.equal(readFileSync(result.report!, 'utf8'), report)
-  const {gameId: _, ...rest} = result
-  assert.deepEqual(latestBlind(dir), rest)
-})
-
-test('a reply that changes nothing leaves the copy as the outer layer prepared it', async t => {
-  const {dir, prepare} = signed(t)
-  await prepare()
-  const result = await blindExisting(dir, signal, noop, {engine: sessions().engine, launch: launcher(t).launch})
-  assert.equal(result.changed, false)
-  assert.equal(revisionState(dir)?.phase, 'editing')
-})
-
-test('without a revision copy in flight, standalone blind play refuses before any session', async t => {
-  const {dir, prepare} = signed(t)
-  const {engine, calls} = sessions()
-  const game = launcher(t)
-  await assert.rejects(blindExisting(dir, signal, noop, {engine, launch: game.launch}), /没有在途的改版副本.*revise -- game_1217_0001 --plain/)
-  assert.equal(revisionState(dir), undefined, '不替外层准备副本')
-  const ready = readGame(dir)
-  writeJSON(join(dir, 'game.json'), {...ready, threadId: undefined})
-  await prepare().catch(noop)
-  await assert.rejects(blindExisting(dir, signal, noop, {engine, launch: game.launch}), /缺少原制作会话/)
-  writeJSON(join(dir, 'game.json'), {...ready, current: undefined, status: 'integrating', run: {...ready.run, phase: 'integrate'}})
-  await assert.rejects(blindExisting(dir, signal, noop, {engine, launch: game.launch}), /还没有签收成品/)
-  assert.equal(calls.length, 0)
-  assert.equal(game.launches.length, 0)
-})
-
-test('an interrupted standalone reply continues where it stopped, without a second blind session', async t => {
-  const {dir, prepare} = signed(t)
-  await prepare()
-  const game = launcher(t)
-  const halt = new AbortController()
-  const first = sessions([{}], req => {
-    if (req.phase === 'revise') { halt.abort(); throw new Error('任务已停止') }
-  })
-  await assert.rejects(blindExisting(dir, halt.signal, noop, {engine: first.engine, launch: game.launch}), /任务已停止/)
-  assert.equal(latestBlind(dir)?.status, 'played')
-  assert.equal(latestBlind(dir)?.reply, undefined)
-  const later = sessions([])
-  const result = await blindExisting(dir, signal, noop, {engine: later.engine, launch: game.launch})
-  assert.deepEqual(later.calls.map(c => [c.phase, c.resumed]), [['revise', true]])
-  assert.match(later.calls[0].prompt, /^本轮此前可能已部分执行[\s\S]*试玩会话 ID：bb000000/)
-  assert.ok(result.reply)
-  assert.equal(game.launches.length, 1)
-  // A finished run is not continued: the next call plays again.
-  await blindExisting(dir, signal, noop, {engine: sessions().engine, launch: game.launch})
-  assert.equal(game.launches.length, 2)
-  assert.equal(readdirSync(join(dir, 'blind')).length, 2)
-})
-
-test('a signed game that does not open is reported, and nothing is sent to the original session', async t => {
-  const {dir, prepare} = signed(t)
-  await prepare()
-  const {engine, calls} = sessions()
-  const result = await blindExisting(dir, signal, noop, {engine, launch: launcher(t, 'broken').launch})
-  assert.equal(calls.length, 0)
-  assert.equal(result.status, 'skipped')
-  assert.match(result.problem!, /游戏未能正常打开/)
-  assert.equal(result.reply, undefined)
-})
-
-// Through the CLI: status shows where the latest blind report and reply are, and blind
-// refuses an unsigned game or extra options before any session.
-test('status points to the latest blind report and reply', {skip: process.platform === 'win32'}, async t => {
+// Through the CLI: status shows where the production's blind report and reply are.
+test('status points to the blind report and reply', {skip: process.platform === 'win32'}, async t => {
   const {g, dir, root} = production(t)
   await runTurns(dir, g, signal, noop, sessions().engine, passed, launcher(t).launch)
   const cli = (...args:string[]) => spawnSync(process.execPath, ['--experimental-strip-types', join(repo, 'system/cli.ts'), ...args],
@@ -380,9 +264,4 @@ test('status points to the latest blind report and reply', {skip: process.platfo
   assert.equal(row.blind.changed, false)
   assert.equal(readFileSync(row.blind.report, 'utf8'), report)
   assert.ok(existsSync(row.blind.reply))
-  const unsigned = create(root, link, actor, {id: 'other', blind: true})
-  const refused = cli('blind', unsigned.gameId)
-  assert.equal(refused.status, 1)
-  assert.match(JSON.parse(refused.stdout).problem, /还没有签收成品/)
-  assert.equal(cli('blind', g.gameId, '--status').status, 1)
 })

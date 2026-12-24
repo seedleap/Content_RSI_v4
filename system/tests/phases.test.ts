@@ -190,38 +190,6 @@ test('round one sees only the review, round two only the prototype and foundatio
   assert.ok(!existsSync(dirname(first.cwd)))
 })
 
-test('a production recorded with the older multiplayer round gets its verbatim prompt on the prototype copy, and the foundation only arrives with integration',posix,async t=>{
-  const f=fixture(t)
-  const g=create(f.games,review,actor,{id:'game_1217_0001',multiplayer:true})
-  const dir=gamePath(f.games,g.gameId)
-  f.queue([
-    {thread:A,write:{'index.html':html('甲')}},
-    {write:{'index.html':html('联机'),'lan.mjs':'export {}'},read:['index.html']},
-    {read:['index.html','lan.mjs']},
-  ])
-  const ready=await runTurns(dir,g,signal,()=>{},invoke,async()=>verified)
-  const [first,joined,last]=f.calls()
-  assert.equal(f.calls().length,3)
-  for(const call of [first,joined,last])common(call,f.home,[g.gameId,g.run.runId,f.games])
-  const wanted=template('multiplayer').trim()
-  assert.equal(first.prompt,template('create').replace('{{review_url}}',review))
-  assert.deepEqual(joined.args.slice(-3),['resume',A,'-'])
-  assert.equal(joined.prompt,wanted)
-  assert.deepEqual(joined.tree,['index.html'])
-  assert.equal(joined.files['index.html'],html('甲'))
-  for(const text of [joined.prompt,instructions(joined)])assert.doesNotMatch(text,foundation)
-  // Integration keeps its own prompt and works on the multiplayer version in the same folder.
-  assert.deepEqual(last.args.slice(-3),['resume',A,'-'])
-  assert.equal(last.prompt,template('integrate').trim())
-  assert.equal(last.cwd,joined.cwd)
-  assert.deepEqual([last.files['index.html'],last.files['lan.mjs']],[html('联机'),'export {}'])
-  assert.ok(last.tree.includes('loopit/INTEGRATION.md'))
-  // The sealed prototype is still round one.
-  assert.equal(readFileSync(join(dir,'prototype','index.html'),'utf8'),html('甲'))
-  assert.equal(digestSource(join(dir,'prototype')),ready.prototype?.digest)
-  assert.equal(ready.status,'ready')
-})
-
 test('the same review made twice opens a new session that cannot see the earlier game',posix,async t=>{
   const f=fixture(t)
   const make=async(id:string,thread:string,body:string)=>{

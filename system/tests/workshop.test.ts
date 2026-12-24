@@ -152,8 +152,6 @@ test('round one sees only the creative prompt and review, the sealed prototype t
     return {id:a,tokens:{input_tokens:42,output_tokens:1},result:'ok'}
   },passed)
   assert.equal(calls.length,2)
-  // Only the first integration dispatch compacts the original session.
-  assert.deepEqual(calls.map(c=>c.compact),[false,true])
   assert.notEqual(calls[0].cwd,calls[1].cwd)
   assert.ok(!existsSync(calls[0].cwd))
   assert.equal(calls[1].cwd,join(dir,'work'))
