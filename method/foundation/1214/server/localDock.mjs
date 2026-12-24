@@ -215,7 +215,7 @@ function host(bridge) {
   let uid = query.get('local_uid')
   try {
     uid ??= localStorage.getItem(key)
-    if (!/^[1-9][0-9]{0,18}$/.test(uid ?? '')) uid = String(100000000 + Math.floor(Math.random() * 900000000))
+    if (!/^[1-9][0-9]{0,18}$/.test(uid ?? '')) uid = String(1000000000 + crypto.getRandomValues(new Uint32Array(1))[0])
     localStorage.setItem(key, uid)
     localStorage.setItem('colyseus-auth-token', 'local.' + uid)
   } catch { uid ??= '1' }
