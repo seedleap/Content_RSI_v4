@@ -4,6 +4,16 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { cleanEnv } from '../workshop/runtime.ts'
 
+// Strip shell proxy variables for the workshop's own review Chrome so site traffic uses normal
+// host routing rather than inheriting an outer session's dedicated proxy.
+export function reviewBrowserEnv(source: Record<string, string | undefined> = cleanEnv()) {
+  return Object.fromEntries(
+    Object.entries(source).filter(([key, value]) =>
+      value !== undefined && !/^(?:https?|all)_proxy$/i.test(key),
+    ),
+  ) as Record<string, string>
+}
+
 // The workshop's own browser profile, apart from the user's everyday Chrome. Logins
 // made with `login` and the sites' own cookie refreshes are kept here by Chrome itself.
 export function reviewProfile() {
@@ -83,7 +93,7 @@ export class Chrome {
       // covered window never got past its title. Covered windows stay visible instead.
       ...(opts.headless ? ['--headless=new', '--mute-audio', '--disable-backgrounding-occluded-windows'] : []),
       opts.url ?? 'about:blank']
-    const child = spawn(binary, args, {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], env: cleanEnv(), windowsHide: true})
+    const child = spawn(binary, args, {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], env: reviewBrowserEnv(), windowsHide: true})
     const exited = new Promise<number|null>(ok => {
       child.once('exit', code => ok(code))
       child.once('error', () => ok(null))

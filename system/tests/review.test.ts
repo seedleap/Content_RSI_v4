@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { after, before, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { Chrome } from '../review/cdp.ts'
+import { Chrome, reviewBrowserEnv } from '../review/cdp.ts'
 import { endReview, probeReview, reviewSocket } from '../review/client.ts'
 import { login } from '../review/login.ts'
 import { viewed } from '../review/record.ts'
@@ -484,6 +484,27 @@ test('login takes over the workshop profile only when no production is watching 
   for (const t of (await observer.send('Target.getTargets')).targetInfos)
     if (t.type === 'page') await observer.send('Target.closeTarget', {targetId: t.targetId})
   assert.deepEqual(await again, {profile, bilibili: true})
+})
+
+test('reviewBrowserEnv strips proxy variables while keeping standard environment', () => {
+  const env = reviewBrowserEnv({
+    PATH: '/usr/bin',
+    HOME: '/tmp/home',
+    HTTP_PROXY: 'http://127.0.0.1:18081',
+    HTTPS_PROXY: 'http://127.0.0.1:18081',
+    http_proxy: 'http://127.0.0.1:18081',
+    https_proxy: 'http://127.0.0.1:18081',
+    ALL_PROXY: 'socks5://127.0.0.1:18081',
+    NO_PROXY: 'localhost,127.0.0.1',
+  })
+  assert.equal(env.PATH, '/usr/bin')
+  assert.equal(env.HOME, '/tmp/home')
+  assert.equal(env.NO_PROXY, 'localhost,127.0.0.1')
+  assert.equal(env.HTTP_PROXY, undefined)
+  assert.equal(env.HTTPS_PROXY, undefined)
+  assert.equal(env.http_proxy, undefined)
+  assert.equal(env.https_proxy, undefined)
+  assert.equal(env.ALL_PROXY, undefined)
 })
 
 test('a missing Chrome is reported to the session and recorded', {skip}, async () => {
