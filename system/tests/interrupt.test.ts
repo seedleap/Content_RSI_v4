@@ -24,7 +24,6 @@ const actor={model:'claude-fixture',effort:'high'}
 const html='<button>0</button><script>document.querySelector("button").onclick=e=>e.target.innerText++</script>'
 const foundation=/loopit|1214|底座|INTEGRATION|接入/i
 const posix={skip:process.platform==='win32' && 'Signals and the fake CLI require POSIX'}
-const signal=new AbortController().signal
 
 type Call={args:string[],cwd:string,prompt:string,env:Record<string,string>,review?:Record<string,string>,files:Record<string,string|null>}
 type Step={write?:Record<string,string>,read?:string[],message?:string,interrupt?:'sigint'|'kill'}
@@ -162,7 +161,6 @@ for(const interrupt of ['sigint','kill'] as const){
     // Resuming must not leak round two into round one.
     assert.equal(developer(next),developer(first))
     for(const call of [first,next])assert.equal(call.review?.CONTENT_RSI_V4_REVIEW_URL,review)
-    assert.notEqual(first.review!.CONTENT_RSI_V4_REVIEW_SESSION,next.review!.CONTENT_RSI_V4_REVIEW_SESSION,'首轮续作用新的观看窗口连接同一测评')
     assert.doesNotMatch(next.prompt,foundation)
     // Ctrl+C also closes the interactive session, which outlives its launcher otherwise.
     if(interrupt==='sigint')assert.equal(readFileSync(join(f.home,'stopped'),'utf8'),'test:'+A+'\n')

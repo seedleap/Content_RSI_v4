@@ -32,12 +32,12 @@ export function stopGroup(pid?:number, sig: NodeJS.Signals='SIGTERM') {
 const packageArgs = ['install','ci','build','test','run','check:iteration','--prefer-offline','--offline','--frozen-lockfile',
   '--ignore-scripts','--no-audit','--no-fund']
 export function run(cmd:string,args:string[],cwd:string,signal:AbortSignal,onLine:Report,
-  options:{env?:Record<string,string>,input?:string,error?:Report,timeout?:number,onIpc?:(child:ChildProcess)=>void}={}) {
+  options:{env?:Record<string,string>,input?:string,error?:Report,timeout?:number}={}) {
   signal.throwIfAborted()
   return new Promise<void>((ok,fail)=>{
     const config:SpawnOptions = {
       cwd, detached:!windows, windowsHide:true, shell:false, env:options.env ?? cleanEnv(),
-      stdio:options.onIpc?['pipe','pipe','pipe','ipc']:['pipe','pipe','pipe'],
+      stdio:['pipe','pipe','pipe'],
     }
     let child:ChildProcess
     const shim = windows && (cmd==='pnpm' ? 'pnpm' : cmd==='npm' ? 'npm' : undefined)
@@ -53,7 +53,6 @@ export function run(cmd:string,args:string[],cwd:string,signal:AbortSignal,onLin
       // Script and workspace paths are passed as literal arguments, including on Windows.
       child = spawn(cmd, args, config)
     }
-    options.onIpc?.(child)
     let issue:Error|undefined, killTimer:NodeJS.Timeout|undefined,tail=''
     function terminate(e:Error) {
       if(issue) return

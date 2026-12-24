@@ -1,17 +1,17 @@
 import { randomUUID } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { autoRelease } from './release/automatic.ts'
-import { previousEventSet, upgradeRevisionEvents } from './workshop/foundation.ts'
+import { upgradeEvents } from './workshop/foundation.ts'
 import { latest, type Receipt } from './release/index.ts'
 import { check, checkBundle } from './release/loopit.ts'
 import { readPin } from './release/pin.ts'
 import { readListing } from './release/listing.ts'
 import { publicationRev } from './release/revs.ts'
 import { verify } from './workshop/check.ts'
-import { assertDigest, copySource, digestSource, readJSON, repo, sha, writeJSON } from './workshop/files.ts'
+import { assertDigest, copySource, digestSource, readJSON, sha, writeJSON } from './workshop/files.ts'
 import { logState, readGame, type Evidence, type Game, type Snapshot } from './workshop/ledger.ts'
 import { cleanEnv, run, safeLine, type Report } from './workshop/runtime.ts'
 import { verifyPlay } from './workshop/touch.ts'
@@ -57,9 +57,10 @@ export function noRevision(dir:string) {
   check(!r || ['done','cancelled'].includes(r.phase),'有在途改版，请用 revise 原编号 --status 查看')
 }
 
-function validationReference(dir:string,cur:string,work:string,r:State,digest:string) {
+// 候选的固定文件默认对照当前版。原样回退时改为对照已签收并核过双端回执的归档。
+function signedReference(dir:string,cur:string,r:State,digest:string) {
   const id=r.restoreFrom
-  if (r.cardHash || !id || !/^[a-f0-9-]{36}$/.test(id) || !previousEventSet(work,cur))return cur
+  if (r.cardHash || !id || !/^[a-f0-9-]{36}$/.test(id))return cur
   const root=folder(dir,id), archive=join(root,'previous'), file=join(root,'completed.json')
   if (!existsSync(file) || !existsSync(archive) || realpathSync(archive)!==archive || realpathSync(file)!==file)return cur
   const record=readJSON<State>(file)
@@ -117,8 +118,8 @@ async function validateLegacyBuild(path:string,signal:AbortSignal,log:Report):Pr
   }
   return {core:'verified',action:'legacy-build',steps:steps.length}
 }
-async function validate(path:string,signal:AbortSignal,log:Report,current:string){
-  await verify(path,signal,log,current)
+async function validate(path:string,signal:AbortSignal,log:Report,signed:string){
+  await verify(path,signal,log,signed)
   return verifyPlay(path,signal,log)
 }
 
@@ -172,14 +173,7 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
     if(plan)checkKit()
     mkdirSync(dirname(work),{recursive:true})
     copySource(source,work)
-    if(source===cur)upgradeRevisionEvents(work,cur)
-    // 在候选内同步已知旧底座，恢复时也必须满足现行固定文件检查。归档原件始终不变。
-    const events=join(work,'src/events.ts')
-    if(existsSync(events) &&
-        sha(readFileSync(events,'utf8').replaceAll('\r\n','\n'))==='a13a75b9834a5860ad160d05889be0dd386035ec3d487528cceda7b3179dfc4a'){
-      copyFileSync(join(repo,'method/foundation/1214/src/events.ts'),events)
-      log('已在改版副本同步通用埋点底座，保留原件')
-    }
+    if(source===cur && upgradeEvents(work))log('已在改版副本换上现行通用埋点，原件不变')
     if(plan){
       if(existsSync(join(work,'src/experiment.ts'))){
         // 只替换上一个已验收的生成器产物。手写入口、未知来源及原版一律不动。
@@ -203,7 +197,7 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
         }
         for(const file of ['experiment.ts','trial-state.ts','trial-client.ts'])rmSync(join(work,'src',file))
       }
-      prepareCard(r,plan.card,work,undefined,true)
+      prepareCard(r,plan.card,work,true)
     }
     mkdirSync(join(dirname(work),'evidence'),{recursive:true})
     writeJSON(statePath(dir),r)
@@ -219,8 +213,7 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
       const err=x?.diagnostic?.releaseResult
       return {target,project:x?.projectId,task:x?.taskId,status:x?.status,step:x?.step,
         ...(x?.readiness ? {readiness:x.readiness.stage} : {}),
-        ...(err?.code==='NOT_PUBLISHABLE' ? {releaseCode:err.code,
-          blockReason:'blockReason' in err ? err.blockReason : undefined} : {}),
+        ...(err?.code==='NOT_PUBLISHABLE' ? {releaseCode:err.code,blockReason:err.blockReason} : {}),
         candidate:!!r.next && x?.runId===r.next.runId && x?.digest===r.next.digest}
     })})
   if(v.status || v.card || v.plain || v.restore || prior)return info()
@@ -259,9 +252,8 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
       copySource(work,temp)
       const useLegacy=!r.staging && deps.verify===validate &&
         !existsSync(join(cur,'scripts/check-workshop.mjs')) && !existsSync(join(temp,'scripts/check-workshop.mjs'))
-      const reference=useLegacy?cur:validationReference(dir,cur,temp,r,digest)
-      if(reference!==cur)log('已核验原签收快照，按整套历史底座复验恢复副本')
-      r.evidence=useLegacy ? await validateLegacyBuild(temp,signal,log) : await deps.verify(temp,signal,log,reference)
+      r.evidence=useLegacy ? await validateLegacyBuild(temp,signal,log) :
+        await deps.verify(temp,signal,log,signedReference(dir,cur,r,digest))
       if(c)checkBundle(temp,experiments(c).flatMap(x=>[x.epoch,x.revision]))
       if(r.evidence.core!=='verified')log(r.evidence.problem)
       check(r.evidence.core==='verified' || manual,'首个操作未自动证实，人工实测后可随 --check 给出 --core-evidence')

@@ -32,15 +32,10 @@ export type Game = {
   blind?:BlindRecord
 }
 export const now = ()=>new Date().toISOString()
+// 只记录建档时用的是哪一版验收，便于追溯。验收更新后，在途作品照常续作，按当前验收核对。
 export function checkHash(){
   return sha(['check.ts','foundation.ts','runtime.ts','touch.ts','roomCheck.ts'].map(f=>sha(readFileSync(join(import.meta.dirname,f)))).join('/'))
 }
-// 已被当前验收取代的旧方法。按它们建档、尚未签收的作品改用当前验收续作和复验。只登记底座仍被接受的
-// 旧方法，搭配旧底座的一律由底座摘要拒绝。没有这样的在途作品后即可移除。
-const superseded=new Set([
-  '1b958eb7ccf35cd1ed0b8c2b4ff506e5c3735787c7421d9c0d5f8fc1ac25968e', // 0b222b4，去掉 1214 前十款的改版核验和旧首操标记前，新作验收相同
-])
-export const knownChecks=(hash:string)=>hash===checkHash() || superseded.has(hash)
 // 底座更新只影响本机自测、不改变成品内容和验收标准时，在新摘要下登记仍可续作的旧摘要。
 // 底座再次变化后新摘要不在表里，旧作照常拒绝，须重新判断能否兼容。没有这样的在途作品时留空。
 const sameFoundation:Record<string,readonly string[]>={
@@ -90,6 +85,15 @@ export function logState(dir:string,g:Game,action:string) {
   const entry={at:g.updatedAt,action,status:g.status,gameId:g.gameId,threadId:g.threadId,
     ...g.run,elapsedMs:Date.parse(g.updatedAt)-Date.parse(g.createdAt),current:g.current,problem:g.problem}
   appendFileSync(join(dir,'runs.jsonl'),JSON.stringify(entry)+'\n',{mode:0o600,flush:true})
+}
+
+// 显式发布已确认双端公开后调用。只解除本次 make --local-only 留下的标记，人工暂停和交接来的旧档不动。
+export function endLocalMake(dir:string,g:Game){
+  if(g.localOnly!==true || g.pendingLocalMake!==g.run.runId || g.problem || existsSync(join(dir,'origin')))return false
+  g.localOnly=false
+  delete g.pendingLocalMake
+  logState(dir,g,'local-make-published')
+  return true
 }
 
 // A new game has exactly one accepted snapshot. A crash can leave it just before

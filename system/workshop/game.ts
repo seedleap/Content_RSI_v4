@@ -1,8 +1,8 @@
-import { constants, copyFileSync, realpathSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { constants, copyFileSync, realpathSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assertDigest, copySource, digestSource, nextGameId, validGame } from './files.ts'
-import { checkHash, knownChecks, knownFoundation, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
+import { checkHash, knownFoundation, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
 import { foundationDigest, installBase, restorePinned } from './foundation.ts'
 import { verify } from './check.ts'
 import { verifyPlay } from './touch.ts'
@@ -42,18 +42,16 @@ export function bind(g:Game, id?:string){
 }
 
 // blind 在接入后自动盲玩，make 总是开启。提示词都随方法记录固定。
-export function create(root:string,link:string,actor:Actor,opts:{id?:string,title?:string,localOnly?:boolean,card?:string,blind?:boolean}={}){
+export function create(root:string,link:string,actor:Actor,opts:{id?:string,localOnly?:boolean,card?:string,blind?:boolean}={}){
   const video=localVideo(link), url=video?'':reviewLink(link)
   mkdirSync(root,{recursive:true})
   const at=now(), gameId=opts.id??nextGameId(root,new Date(at))
   if(!validGame.test(gameId))throw new Error('无效的游戏编号')
-  const title=opts.title?.trim()??gameId
-  if(!title || title.startsWith('--') || /[\p{Cc}]/u.test(title))throw new Error('游戏标题无效')
   const dir=join(root,gameId)
   if(lstatSync(dir,{throwIfNoEntry:false}))throw new Error('该编号已存在，请换新编号')
   const temp=mkdtempSync(join(root,'.new-'))
   try{
-    const g:Game={schemaVersion:1,gameId,title,url,localOnly:opts.localOnly,createdAt:at,updatedAt:at,status:'creating',
+    const g:Game={schemaVersion:1,gameId,title:gameId,url,localOnly:opts.localOnly,createdAt:at,updatedAt:at,status:'creating',
       run:beginRun(temp,actor,{blind:opts.blind})}
     if(video){
       copyFileSync(link,join(temp,video),constants.COPYFILE_FICLONE)
@@ -179,7 +177,6 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
   try {
     assertDigest(join(dir,'prototype'),g.prototype.digest)
     const method=readMethod(dir,g.run.methodId)
-    if(!knownChecks(method.checksHash))throw new SetupError('验收方法已变化，请核对原任务')
     if(!knownFoundation(method.foundationHash))throw new SetupError('1214 底座已变化，请核对原任务')
     if(method.checksHash!==checkHash())log('本作按旧验收方法建档，改按当前验收核对')
     const restored=restorePinned(input)

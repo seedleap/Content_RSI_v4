@@ -159,14 +159,13 @@ test('each kind of turn gets its own note and only the tools it needs',posix,asy
   assert.deepEqual([first,next,blind].map(call=>call.args[0]),['run','reply','run'])
   assert.equal(next.args[next.args.indexOf('--session')+1],thread)
   assert.equal(blind.args[blind.args.indexOf('--timeout-sec')+1],'60')
-  // Both writing turns look at the same review, each in a window of its own.
+  // Both writing turns look at the same review and share one viewing record.
   for(const call of [first,next]){
     assert.equal(call.review.CONTENT_RSI_V4_REVIEW_URL,link)
     assert.equal(call.review.CONTENT_RSI_V4_REVIEW_RECORD,record)
     assert.equal(call.review.CONTENT_RSI_V4_REVIEW_PROFILE,join(home,'profile'))
     assert.match(call.review.CONTENT_RSI_V4_REVIEW_SOCKET,/Content_RSI_v4-review-\d+-[0-9a-f]{12}\/broker\.sock$/)
   }
-  assert.notEqual(first.review.CONTENT_RSI_V4_REVIEW_SESSION,next.review.CONTENT_RSI_V4_REVIEW_SESSION)
   // Round one never hears of the foundation or its room check.
   assert.doesNotMatch(split(first.prompt).note,/1214|loopit|底座|接入|TWO-PLAYER/i)
   assert.equal(first.room,undefined)

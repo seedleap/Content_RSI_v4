@@ -77,9 +77,8 @@ function install(key:string) {
     const el = pick()
     if (!el) return null
     return {time: +el.currentTime || 0, duration: Number.isFinite(el.duration) ? el.duration : 0,
-      paused: !!el.paused, ended: !!el.ended, ready: el.readyState ?? 0, rate: el.playbackRate ?? 1,
-      width: el.videoWidth ?? 0, height: el.videoHeight ?? 0, external: s.external, hidden: document.visibilityState === 'hidden',
-      href: location.href, title: document.title}
+      paused: !!el.paused, ended: !!el.ended, ready: el.readyState ?? 0,
+      external: s.external, hidden: document.visibilityState === 'hidden', title: document.title}
   }
   const api = {
     status,
@@ -185,6 +184,6 @@ export async function hasPicture(images:string[]) {
 
 export const pageKey = 'content-rsi-v4.review'
 export const guardSource = `(${install.toString()})(${JSON.stringify(pageKey)})`
-export type PageStatus = {time:number, duration:number, paused:boolean, ended:boolean, ready:number, rate:number,
-  width:number, height:number, external:number, hidden:boolean, href:string, title:string}
+export type PageStatus = {time:number, duration:number, paused:boolean, ended:boolean, ready:number,
+  external:number, hidden:boolean, title:string}
 export type Cue = {from:number, to:number, text:string}

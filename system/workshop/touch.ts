@@ -102,7 +102,7 @@ function seat() {
 // 首个核心操作未证实交给返修或人工确认。页面报错只附在问题里供返修参考，不单独判定。
 export async function verifyPlay(cwd: string, signal: AbortSignal, log: Report): Promise<Evidence> {
   signal.throwIfAborted()
-  const local = openGame(cwd, signal, log, true)
+  const local = openGame(cwd, signal, log)
   try {
     const url = await local.ready
     const browser = await chromium.launch({channel: process.env.CONTENT_RSI_V4_BROWSER || 'chrome', env: cleanEnv()})

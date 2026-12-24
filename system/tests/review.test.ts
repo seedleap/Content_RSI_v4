@@ -13,10 +13,11 @@ import { dirname, join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Chrome, reviewBrowserEnv } from '../review/cdp.ts'
-import { endReview, probeReview, reviewSocket, type BrokerClient } from '../review/client.ts'
+import { ensureBroker, probeReview, reviewSocket, type BrokerClient } from '../review/client.ts'
 import { login } from '../review/login.ts'
 import { viewed } from '../review/record.ts'
-import { connect, frame, label, watch } from '../review/view.ts'
+import { frame, label, watch } from '../review/view.ts'
+import { ReviewWindow } from '../review/viewer.ts'
 
 const binary = process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
   : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'].find(existsSync) ?? ''
@@ -26,7 +27,7 @@ const profile = join(root, 'profile'), wrapper = join(root, 'chrome')
 const socket = reviewSocket(profile)
 const host = 'review.example.test'
 let server:ReturnType<typeof createServer>|undefined
-let site = '', review = '', observer:Chrome|undefined, observed = ''
+let site = '', review = '', observer:Awaited<ReturnType<typeof attach>>|undefined, observed = ''
 const clients:BrokerClient[] = []
 const env = process.env
 
@@ -107,7 +108,7 @@ exec ${JSON.stringify(binary)} --headless=new --ignore-certificate-errors --use-
 after(async () => {
   process.env = env
   for (const client of clients) client.close()
-  await observer?.close()
+  observer?.close()
   server?.close()
   if (process.platform!=='win32') {
     for (let i = 0; i < 60 && existsSync(socket); i++) await sleep(100)
@@ -116,6 +117,31 @@ after(async () => {
   rmSync(root, {recursive: true, force: true})
 })
 
+// A bare CDP socket on the debugging port the wrapper opens, for looking inside the broker's Chrome.
+async function attach(url:string) {
+  const ws = new WebSocket(url), waiting = new Map<number, {ok:(v:any)=>void, fail:(e:Error)=>void}>()
+  let next = 1
+  await new Promise<void>((ok, fail) => {
+    ws.addEventListener('open', () => ok(), {once: true})
+    ws.addEventListener('error', () => fail(new Error('无法连接 Chrome')), {once: true})
+  })
+  ws.addEventListener('message', ({data}) => {
+    const msg = JSON.parse(String(data)), p = waiting.get(msg.id)
+    waiting.delete(msg.id)
+    if (msg.error) p?.fail(new Error(msg.error.message))
+    else p?.ok(msg.result)
+  })
+  ws.addEventListener('close', () => { for (const p of waiting.values()) p.fail(new Error('Chrome 已关闭')) }, {once: true})
+  return {
+    get open() { return ws.readyState === WebSocket.OPEN },
+    send: (method:string, params:object = {}, sessionId?:string) => new Promise<any>((ok, fail) => {
+      if (ws.readyState !== WebSocket.OPEN) return fail(new Error('Chrome 已关闭'))
+      waiting.set(next, {ok, fail})
+      ws.send(JSON.stringify({id: next++, method, params, sessionId}))
+    }),
+    close: () => ws.close(),
+  }
+}
 // The broker's current Chrome, found by the port file it writes into the profile.
 async function observe() {
   for (let i = 0; i < 100; i++) {
@@ -123,8 +149,8 @@ async function observe() {
       const [port, path] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').trim().split('\n')
       const url = 'ws://127.0.0.1:' + port + path
       if (observer?.open && observed === url) return observer
-      await observer?.close()
-      observer = await Chrome.connect(url, 2000)
+      observer?.close()
+      observer = await attach(url)
       observed = url
       return observer
     } catch { await sleep(100) }
@@ -132,21 +158,21 @@ async function observe() {
   throw new Error('工坊浏览器没有启动')
 }
 
-// One turn's viewing session over a connection that stays open, so the test can look
-// inside its window between calls. The command itself connects anew for every call.
+// One connection that stays open over several looks, so the test can look inside its window
+// between them. The command itself connects anew for every call.
 type Look = {start?:number, seconds?:number, at?:number, count?:number, interval?:number}
 function viewer(url = review) {
-  const session = randomUUID(), record = join(root, session + '.jsonl')
+  const record = join(root, randomUUID() + '.jsonl')
   let client:Promise<BrokerClient>|undefined
   const tool = async (name:'watch'|'frame', args:Look = {}) => {
     try {
-      const c = await (client ??= connect({url, session, socket, profile, record}))
+      const c = await (client ??= ensureBroker(socket, profile))
       if (!clients.includes(c)) clients.push(c)
-      const seen = await (name === 'watch' ? watch : frame)(c, record, args)
+      const seen = await (name === 'watch' ? watch : frame)(c, {url, record}, args)
       return {error: false, text: [seen.text, ...seen.frames.map(label)].join('\n'), images: seen.frames.map(f => f.data)}
     } catch (e) { return {error: true, text: (e as Error).message, images: []} }
   }
-  return {session, record, tool, close: async () => (await client)?.close()}
+  return {record, tool, close: async () => (await client)?.close()}
 }
 // The command as a session runs it: its own process, in the session's working directory.
 function command(args:string[], extra:Record<string, string> = {}) {
@@ -155,7 +181,7 @@ function command(args:string[], extra:Record<string, string> = {}) {
   return new Promise<{cwd:string, record:string, code:number, stdout:string, stderr:string}>(ok => {
     execFile(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../review/view.ts'), ...args], {cwd, env: {
       PATH: env.PATH ?? '', HOME: root, TMPDIR: root, CONTENT_RSI_V4_REVIEW_CHROME: wrapper, CONTENT_RSI_V4_REVIEW_PROFILE: profile,
-      CONTENT_RSI_V4_REVIEW_URL: review, CONTENT_RSI_V4_REVIEW_SESSION: randomUUID(), CONTENT_RSI_V4_REVIEW_SOCKET: socket,
+      CONTENT_RSI_V4_REVIEW_URL: review, CONTENT_RSI_V4_REVIEW_SOCKET: socket,
       CONTENT_RSI_V4_REVIEW_RECORD: record, CONTENT_RSI_V4_REVIEW_LINGER_MS: '1500', ...extra,
     }}, (e, stdout, stderr) => ok({cwd, record, code: e ? Number(e.code) : 0, stdout, stderr}))
   })
@@ -170,6 +196,11 @@ async function windows() {
     return window ? [{...t, windowId: window.windowId}] : []
   }))
   return found.flat()
+}
+// Windows close with their connection, shortly after the call that used them returns.
+async function settle(count:number) {
+  for (let i = 0; i < 50 && (await windows()).length !== count; i++) await sleep(100)
+  return (await windows()).length
 }
 // Read the native media state from an isolated world, where the page cannot patch prototypes.
 async function inspect(targetId:string) {
@@ -219,7 +250,7 @@ test('parallel productions share the headless workshop Chrome, each in its own w
   }
   const open = await windows()
   assert.equal(open.length, 2)
-  assert.notEqual(open[0].windowId, open[1].windowId, '每个会话独立开窗')
+  assert.notEqual(open[0].windowId, open[1].windowId, '每个连接独立开窗')
   const observer = await observe()
   const {targetId: user} = await observer.send('Target.createTarget', {url: review.replace('/review/', '/mine/'), newWindow: true})
   const {sessionId: userSession} = await observer.send('Target.attachToTarget', {targetId: user, flatten: true})
@@ -277,28 +308,19 @@ test('parallel productions share the headless workshop Chrome, each in its own w
   const target = (await windows()).find(w => w.url.includes('/review/'))
   assert.equal((await inspect(target.targetId)).href, '/review/')
 
-  // A window closed from outside reopens on the next call, at the last position.
-  const mineWindow = (await windows()).find(w => w.url === review)
-  await observer.send('Target.closeTarget', {targetId: mineWindow.targetId})
-  for (let i = 0; i < 50 && (await windows()).length > 1; i++) await sleep(100)
-  assert.equal((await windows()).length, 1)
-  const reopened = await a.tool('frame')
-  assert.match(reopened.text, /当前 00:05\.000/, '重新打开时回到上次位置')
-  assert.equal((await windows()).length, 2)
+  // Closing one connection closes its window only. A window lost from outside ends its connection's looks.
   await b.close()
-  for (let i = 0; i < 50 && (await windows()).length > 1; i++) await sleep(100)
-  assert.equal((await windows()).length, 1, '观看连接断开后自动关闭其窗口')
-  assert.equal(await endReview(socket, a.session), true)
-  assert.equal((await windows()).length, 0)
-  assert.equal(await endReview(socket, a.session), false)
-  assert.match((await a.tool('frame')).text, /观看已结束/)
+  assert.equal(await settle(1), 1, '观看连接断开后自动关闭其窗口')
+  await observer.send('Target.closeTarget', {targetId: (await windows())[0].targetId})
+  assert.equal(await settle(0), 0)
+  assert.match((await a.tool('frame')).text, /测评窗口已关闭/)
   await a.close()
   // The record lists every frame that went back to the session.
   const lines = readFileSync(a.record, 'utf8').trim().split('\n').map(l => JSON.parse(l))
   assert.deepEqual(lines.map(l => [l.tool, l.frames]),
-    [['review_frame', 1], ['review_watch', 12], ['review_frame', 1], ['review_frame', 1]])
+    [['review_frame', 1], ['review_watch', 12], ['review_frame', 1]])
   const seen = viewed(a.record)!
-  assert.equal(seen.frames, 15)
+  assert.equal(seen.frames, 14)
   assert.equal(seen.duration, 12)
   assert.ok(seen.played > 2 && seen.played <= 3.2, String(seen.played))
   assert.equal(viewed(b.record)!.frames, 1 + 12 + 12)
@@ -348,8 +370,7 @@ test('the viewer command prints what it saw and leaves labelled pictures in .tmp
   }
   assert.match(segment.stdout, /已看 00:01\.125–00:0[23]\.\d{3} \/ 00:12\.000/)
   assert.match(still.stdout, /画面 00:05\.000\n.*\n画面 00:05\.500/)
-  for (let i = 0; i < 50 && (await windows()).length; i++) await sleep(100)
-  assert.equal((await windows()).length, 0, '命令结束即关闭窗口')
+  assert.equal(await settle(0), 0, '命令结束即关闭窗口')
   assert.match((await command(['open'])).stderr, /观看工具出错：用法：watch .* 或 frame/)
 })
 
@@ -376,13 +397,13 @@ test('frames come from a paused video on its own timeline and stop at the end', 
   assert.ok(burst.images.every(jpeg))
   assert.equal(new Set(burst.images).size, 8, '测试视频为每秒十帧，间隔 100 毫秒应取得不同画面')
   assert.equal((await inspect((await windows())[0].targetId)).paused, true)
-  const next = await v.tool('frame', {count: 2, interval: 0.025})
+  const next = await v.tool('frame', {at: 1.825, count: 2, interval: 0.025})
   assert.deepEqual(times(next.text), ['00:01.825', '00:01.850'])
   const tail = await v.tool('frame', {at: 11.875, count: 8})
   assert.deepEqual(times(tail.text), ['00:11.875', '00:11.975'])
   assert.equal(tail.images.length, 2)
   assert.match(tail.text, /片尾/)
-  assert.deepEqual(times((await v.tool('frame')).text), ['00:11.975'])
+  assert.deepEqual(times((await v.tool('frame')).text), ['00:00.000'], '省略起始秒时从头开始')
   for (const args of [{count: 0}, {count: 1.5}, {count: 17}, {interval: 0}])
     assert.ok((await v.tool('frame', args)).error)
 })
@@ -395,8 +416,12 @@ test('a probe plays the review and checks its pictures, and stops on a black or 
   assert.equal(seen.frames, 4)
   assert.equal(seen.login, undefined, '只有 B 站核对登录')
   await assert.rejects(probeReview(site + '/black/', {profile}), /画面全黑或没有内容/)
-  await assert.rejects(probeReview(site + '/other/', {profile, ready: 2000}), /没有出现可播放的视频：其他作品/)
-  assert.equal((await windows()).length, 0, '试看结束即关闭窗口')
+  assert.equal(await settle(0), 0, '试看结束即关闭窗口')
+  const chrome = await Chrome.launch(join(root, 'bare-profile'), {headless: true})
+  try {
+    const view = await ReviewWindow.open(chrome, site + '/other/')
+    await assert.rejects(view.ready(2000), /没有出现可播放的视频：其他作品/)
+  } finally { await chrome.close() }
 })
 
 test('probe inspects screenshots when cross-origin video cannot be read via canvas', {skip}, async () => {
@@ -418,13 +443,11 @@ test('cancelling a stalled probe promptly closes just that window', {skip}, asyn
     await watcher.close()
   })
   assert.equal((await watcher.tool('frame')).images.length, 1)
-  const waiting = probeReview(site + '/other/', {profile, signal: controller.signal, ready: 15000})
+  const waiting = probeReview(site + '/other/', {profile, signal: controller.signal})
   const closed = assert.rejects(waiting, /观看代理连接已断开|已取消|abort/i)
-  for (let i = 0; i < 50 && (await windows()).length !== 2; i++) await sleep(100)
-  assert.equal((await windows()).length, 2)
+  assert.equal(await settle(2), 2)
   controller.abort()
-  for (let i = 0; i < 50 && (await windows()).length !== 1; i++) await sleep(100)
-  assert.equal((await windows()).length, 1)
+  assert.equal(await settle(1), 1)
   await closed
   assert.equal((await watcher.tool('frame', {at: 1})).images.length, 1)
 })

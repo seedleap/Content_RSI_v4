@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { lstatSync, mkdirSync } from 'node:fs'
 import { connect, type Socket } from 'node:net'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
@@ -11,7 +11,7 @@ export const frameCount = {minimum: 1, default: 1, maximum: 16} as const
 export const frameInterval = {minimum: 0.001, default: 0.1} as const
 
 // One broker per workshop profile. The address depends only on the profile, so make,
-// login and every writing turn reach the same one whatever their temporary directory.
+// login and every viewer command reach the same one whatever their temporary directory.
 // Unix socket paths are short, so it lives in a private per-user directory in /tmp.
 export function reviewSocket(profile = reviewProfile()) {
   const tag = createHash('sha256').update(profile).digest('hex').slice(0, 12)
@@ -96,31 +96,13 @@ export async function ensureBroker(path:string, profile:string, signal?:AbortSig
   throw new Error('无法启动观看代理')
 }
 
-// Called after every writing turn: close this session's window if one is left.
-export async function endReview(path:string, session:string) {
-  if (process.platform !== 'win32' && !existsSync(path)) return false
-  let client:BrokerClient|undefined
-  try {
-    client = await BrokerClient.open(path)
-    return (await client.request<{closed:boolean}>('end', {session}, 15000)).closed
-  } catch { return false }
-  finally { client?.close() }
-}
-
 export type Probe = {title?:string, duration:number, frames:number, subtitles?:string[], login?:boolean}
 // Before any model is called: open the review in the workshop browser, play a few seconds and
 // look at frames across it. Rejects with the reason when the review cannot be watched.
-export async function probeReview(url:string, opts:{profile?:string, ready?:number, signal?:AbortSignal} = {}) {
+export async function probeReview(url:string, opts:{profile?:string, signal?:AbortSignal} = {}) {
   const profile = opts.profile ?? reviewProfile()
   const client = await ensureBroker(reviewSocket(profile), profile, opts.signal)
-  const session = randomUUID()
-  try {
-    await client.request('hello', {session, url}, 10000)
-    return await client.request<Probe>('probe', {ready: opts.ready}, 240000)
-  } finally {
-    if (!opts.signal?.aborted) await client.request('end', {session}, 15000).catch(() => {})
-    client.close()
-  }
+  try { return await client.request<Probe>('probe', {url}, 240000) } finally { client.close() }
 }
 
 // login needs the profile to itself: an idle broker closes its Chrome and exits, a busy one refuses.

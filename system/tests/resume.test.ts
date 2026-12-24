@@ -122,10 +122,9 @@ test('a first round that started with the viewer keeps the record rule after a s
   assert.equal(readGame(dir).status,'blocked')
 })
 
-// 新验收取代 main 上的验收时，game_1224_0001 等在途作品按这份摘要建档，底座与当前相同。
-const inFlight='1b958eb7ccf35cd1ed0b8c2b4ff506e5c3735787c7421d9c0d5f8fc1ac25968e'
+// 验收方法摘要只作记录，任何旧值都不拦续作。
 function superseded(dir:string,g:Game){
-  const old={...readMethod(dir,g.run.methodId),checksHash:inFlight}
+  const old={...readMethod(dir,g.run.methodId),checksHash:'0'.repeat(64)}
   assert.notEqual(old.checksHash,checkHash())
   writeJSON(join(dir,'method.json'),old)
   g.run.methodId=sha(JSON.stringify(old))
@@ -133,7 +132,7 @@ function superseded(dir:string,g:Game){
   return old
 }
 for(const stage of ['create','integrate','check'] as const)
-test(`a production recorded under ${inFlight.slice(0,8)} and stopped at ${stage} continues under the current acceptance`,async t=>{
+test(`a production recorded under an older acceptance and stopped at ${stage} continues under the current one`,async t=>{
   const {dir,g,author,stop}=setup(t)
   const old=superseded(dir,g), halt=stop()
   assert.equal(old.foundationHash,foundationDigest())
@@ -152,18 +151,6 @@ test(`a production recorded under ${inFlight.slice(0,8)} and stopped at ${stage}
   assert.equal(readMethod(dir,done.run.methodId).checksHash,old.checksHash)
   assert.match(readFileSync(join(dir,'runs',g.run.runId,'events.jsonl'),'utf8'),/本作按旧验收方法建档，改按当前验收核对/)
 })
-test('a production recorded under an unlisted acceptance is refused before any dispatch',async t=>{
-  const {dir,g,ledger}=setup(t)
-  const old={...readMethod(dir,g.run.methodId),checksHash:'0'.repeat(64)}
-  writeJSON(join(dir,'method.json'),old)
-  g.run.methodId=sha(JSON.stringify(old))
-  logState(dir,g,'started')
-  const before=ledger()
-  assert.ok(!canResume(dir,readGame(dir)))
-  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed),/验收方法已变化/)
-  assert.deepEqual(ledger(),before)
-})
-
 function onFoundation(dir:string,g:Game,foundationHash:string){
   const old={...readMethod(dir,g.run.methodId),foundationHash}
   writeJSON(join(dir,'method.json'),old)
@@ -453,16 +440,4 @@ test('a seal or work copy left by a crash is adopted only when identical',async 
     assert.equal(calls[0].prompt,integration)
     assert.equal(done.status,'ready')
   }
-})
-
-test('a changed acceptance method stops resume before any dispatch',async t=>{
-  const {dir,g,ledger}=setup(t)
-  const stale={...readMethod(dir,g.run.methodId),checksHash:'stale'}
-  writeJSON(join(dir,'method.json'),stale)
-  g.run.methodId=sha(JSON.stringify(stale))
-  logState(dir,g,'started')
-  const before=ledger()
-  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed),/验收方法已变化/)
-  assert.deepEqual(ledger(),before)
-  assert.equal(readGame(dir).draft,undefined)
 })

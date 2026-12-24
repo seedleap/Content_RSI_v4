@@ -1,11 +1,33 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { createInterface } from 'node:readline'
 import { chromium, type Browser, type Locator, type Page } from 'playwright'
-import { openGame } from '../workshop/check.ts'
 import { cleanEnv } from '../workshop/runtime.ts'
 
 // 底座回归，只跑 writeProbe 的样例。连接、练习和回座都由固定的底座文件实现，
 // 逐作验收不再重复检查。
 type Link = (action:'drop'|'online') => Promise<void>
+
+// 底座开发服自带断网开关，只经这条本机进程通道使用。
+async function openLinked(cwd:string) {
+  const child = spawn(process.execPath, ['server/dev.mjs'],
+    {cwd, env:{...cleanEnv(),CONTENT_RSI_V3_PROBE:'1'}, stdio:['ignore','pipe','inherit','ipc']})
+  const exit = once(child, 'exit')
+  const close = async () => { child.kill(); await exit }
+  const link:Link = async action => {
+    const acked = once(child, 'message', {signal:AbortSignal.timeout(4000)})
+    child.send(action)
+    assert.deepEqual((await acked)[0], {link:action})
+  }
+  const lines = createInterface({input:child.stdout!})
+  const url = new Promise<string>((ok, fail) => {
+    lines.on('line', line => { if (line.startsWith('{')) ok(JSON.parse(line).url) })
+    void exit.then(() => fail(new Error('预览服务已退出')))
+    setTimeout(() => fail(new Error('预览服务启动超时')), 45000).unref()
+  })
+  try { return {url:await url, link, close} } catch (e) { await close(); throw e }
+}
 const roomId = (page:Page) => new URL(page.url()).searchParams.get('roomId')
 const stage = '[data-game-stage][data-lp-version="1214"]'
 async function mode(page:Page, value:'practice'|'live', timeout=40000) {
@@ -206,9 +228,9 @@ async function move(page:Page, actor:Actor) {
 
 // Only for writeProbe's temporary game. Neither the host network nor any real account is used.
 export async function checkSharedScene(cwd:string, home:string) {
-  const local = openGame(cwd, new AbortController().signal, console.log, true)
+  const local = await openLinked(cwd)
   try {
-    const url = await local.ready
+    const {url} = local
     const browser = await chromium.launch({
       channel:process.env.CONTENT_RSI_V4_BROWSER || 'chrome', env:{...cleanEnv(),HOME:home,TMPDIR:home},
     })

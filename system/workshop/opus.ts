@@ -1,6 +1,5 @@
 // Use the local interactive Claude launcher. The session UUID, not the terminal,
 // is the durable handle. A reply can move from the draft into the sealed copy.
-import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
@@ -8,7 +7,7 @@ import type { Actor } from './ledger.ts'
 import { installedRoomCheck } from './roomCheck.ts'
 import { type Report, run, safeLine, SetupError } from './runtime.ts'
 import { reviewProfile } from '../review/cdp.ts'
-import { endReview, reviewSocket } from '../review/client.ts'
+import { reviewSocket } from '../review/client.ts'
 
 export type Phase='create'|'integrate'|'blind'
 // record is the game's viewing log. The viewer appends one line per call to it.
@@ -54,11 +53,12 @@ export function brief(req:Request){
   if(phase==='blind' && (thread || resumed || !game))throw new Error('盲玩必须新开会话，并给出游戏地址')
   return notes[phase](req)
 }
-// Each writing turn looks at this production's link in its own window of the workshop
-// browser, which every production shares.
-function reviewEnv(review:Viewer & {session:string, socket:string, profile:string}){
-  const env:Record<string,string>={CONTENT_RSI_V4_REVIEW_URL:review.url,CONTENT_RSI_V4_REVIEW_SESSION:review.session,
-    CONTENT_RSI_V4_REVIEW_SOCKET:review.socket,CONTENT_RSI_V4_REVIEW_PROFILE:review.profile,CONTENT_RSI_V4_REVIEW_RECORD:review.record}
+// Every viewer command of the turn opens this production's link in its own window of the
+// workshop browser, which all productions share.
+function reviewEnv({url,record}:Viewer){
+  const profile=reviewProfile()
+  const env:Record<string,string>={CONTENT_RSI_V4_REVIEW_URL:url,CONTENT_RSI_V4_REVIEW_RECORD:record,
+    CONTENT_RSI_V4_REVIEW_SOCKET:reviewSocket(profile),CONTENT_RSI_V4_REVIEW_PROFILE:profile}
   for(const key of ['CONTENT_RSI_V4_REVIEW_CHROME','CONTENT_RSI_V4_REVIEW_LINGER_MS'])
     if(process.env[key])env[key]=process.env[key]!
   return env
@@ -87,19 +87,11 @@ function tool(dir:string,cwd:string,name:string,script:string,args:string[],env:
 
 export async function invoke(req:Request){
   supported(req.actor)
-  const note=brief(req)
-  const profile=reviewProfile()
-  const review=req.review && req.phase!=='blind' ? {...req.review,session:randomUUID(),profile,socket:reviewSocket(profile)} : undefined
+  let note=brief(req)
+  const review=req.review && req.phase!=='blind' ? reviewEnv(req.review) : undefined
   // make、resume 和 check 在派发前已确认工具包可用。找不到时这一回合不提自检，验收仍会拦下。
   let room:string|undefined
   if(req.phase==='integrate')try{room=installedRoomCheck()}catch{}
-  try{return await dispatch(req,note,room,review && reviewEnv(review))}
-  finally{
-    // The window normally closes with each viewer call. Make sure of it.
-    if(review && await endReview(review.socket,review.session))req.log('已关闭本会话的测评窗口')
-  }
-}
-async function dispatch(req:Request,note:string,room?:string,review?:Record<string,string>){
   req.signal.throwIfAborted()
   const {phase}=req
   const launcher=hub()

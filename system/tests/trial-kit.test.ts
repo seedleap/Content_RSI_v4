@@ -48,14 +48,12 @@ test('私有分流客户端固定在本机忽略目录，不进公开仓库，�
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   const saved=process.env.LOOPIT_TRIAL_SOURCE
   t.after(()=>{if(saved===undefined)delete process.env.LOOPIT_TRIAL_SOURCE;else process.env.LOOPIT_TRIAL_SOURCE=saved})
-  // 环境变量不再生效，缺件或文件被改都在写副本前拒绝。
+  // 环境变量不再生效，缺件或文件被改都拒绝。
   process.env.LOOPIT_TRIAL_SOURCE=root
   for(const name of Object.keys(kit))writeFileSync(join(root,name),'export {}\n')
-  const missing=join(root,'missing'), work=join(root,'batch','client')
-  mkdirSync(join(work,'src'),{recursive:true})
-  assert.throws(()=>prepareCard({},card,work,missing),/缺少私有分流客户端/)
+  const missing=join(root,'missing')
+  assert.throws(()=>checkKit(missing),/缺少私有分流客户端/)
   assert.throws(()=>checkKit(root),/与已测接口不同/)
-  assert.ok(!existsSync(join(root,'batch','card.json')))
 })
 
 test('本机私有客户端生成的副本与历史批次逐字节相同',
