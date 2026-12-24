@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { continuation, defaultActor, invoke } from '../workshop/codex.ts'
+import { continuation, productionActor, invoke } from '../workshop/codex.ts'
 import { digestSource, readJSON, writeJSON } from '../workshop/files.ts'
 import { now, readGame, readMethod } from '../workshop/ledger.ts'
 import type { Report } from '../workshop/runtime.ts'
@@ -57,7 +57,7 @@ export async function blindExisting(dir:string, signal:AbortSignal, log:Report, 
   }
   const f = folder(dir, run.id)
   let seen = readBlind(f)
-  if (!seen) seen = saveBlind(f, await blindPlay({source: work, library: dirname(dir), actor: defaultActor, prompt: run.prompt,
+  if (!seen) seen = saveBlind(f, await blindPlay({source: work, library: dirname(dir), actor: productionActor, prompt: run.prompt,
     signal, log, engine, launch: deps.launch, onThread: id => log('盲玩会话 ' + id)}))
   if (seen.status === 'skipped') {
     log(seen.problem)
@@ -70,7 +70,7 @@ export async function blindExisting(dir:string, signal:AbortSignal, log:Report, 
     writeJSON(join(f, 'run.json'), run)
     const prompt = replyPrompt(seen.thread, blindReport(f), run.prompt)
     const reply = await engine({cwd: work, actor: method.actor, phase: 'revise', thread: g.threadId, resumed,
-      prompt: resumed ? continuation(prompt) : prompt, review: {url: g.url, record: join(f, 'review.jsonl')}, signal, log,
+      prompt: resumed ? continuation(prompt) : prompt, review: g.video ? undefined : {url: g.url, record: join(f, 'review.jsonl')}, signal, log,
       onThread: id => { if (id !== g.threadId) throw new Error('会话与原制作记录不一致') }})
     if (reply.id !== g.threadId) throw new Error('会话与原制作记录不一致')
     writeFileSync(join(f, 'reply.md'), reply.result, {mode: 0o600})

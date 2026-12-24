@@ -31,7 +31,7 @@ function sandbox(t:TestContext) {
     CONTENT_RSI_V4_REVIEW_PROFILE:profile}
   // Only the fixture executable is on PATH. No external model or platform can run.
   function cli(exit:number, ...args:string[]) {
-    const result=spawnSync(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),...args],{
+    const result=spawnSync(process.execPath,['--experimental-strip-types','--import',new URL('./fixtures/legacy-codex.ts',import.meta.url).href,join(repo,'system/cli.ts'),...args],{
       cwd:home,encoding:'utf8',timeout:20000,env,
     })
     assert.ifError(result.error)
@@ -105,7 +105,7 @@ test('the make-game skill routes dispatch through real commands and keeps AGENTS
   assert.match(iteration,/blind "\$GAME"`[^|\n]*revise[^|\n]*--plain/)
 })
 
-test('make requires exactly one public URL before starting a game',t=>{
+test('make rejects invalid inputs and ambiguous links before starting a game',t=>{
   const {home,games,cli}=sandbox(t)
   const file=join(home,'review.txt')
   writeFileSync(file,url)
@@ -162,7 +162,7 @@ require('node:fs').writeFileSync(__dirname+'/called','yes')
 test('Ctrl+C during a successful but slow probe leaves no game or draft', {skip:process.platform==='win32'}, async t=>{
   const {home,games,env,review}=sandbox(t)
   writeFileSync(join(home,'probe.json'),JSON.stringify({...watchable,delay:5000}))
-  const child=spawn(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),'make',url,'--local-only'],{
+  const child=spawn(process.execPath,['--experimental-strip-types','--import',new URL('./fixtures/legacy-codex.ts',import.meta.url).href,join(repo,'system/cli.ts'),'make',url,'--local-only'],{
     cwd:home,env,stdio:'ignore',timeout:10000,killSignal:'SIGKILL',
   })
   t.after(()=>{if(child.exitCode===null && !child.signalCode)child.kill('SIGKILL')})

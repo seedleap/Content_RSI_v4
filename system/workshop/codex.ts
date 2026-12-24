@@ -13,7 +13,11 @@ import { reviewProfile } from '../review/cdp.ts'
 import { endReview, reviewSocket } from '../review/client.ts'
 import { viewed } from '../review/record.ts'
 import { blindPlay, blindReport, readBlind, replyPrompt, saveBlind, type Launch } from '../blind/session.ts'
+import { invokeOpus } from './opus.ts'
 
+const opusModel='claude-opus-5-6'
+export const productionActor = { model: opusModel, effort: 'xhigh' }
+// The image studio stays on Codex. Previously recorded actors are never rewritten.
 export const defaultActor = { model: 'gpt-6.3-astra', effort: 'max' }
 // Progressive disclosure. The outer layer only dispatches: these notes set the
 // workspace and its limits, never creative or integration requirements. Round
@@ -48,11 +52,15 @@ type Review=Viewer & {session:string, socket:string, profile:string}
 const viewer='content_rsi_review'
 // Each writing turn gets a viewer bound to this production's link, in its own window
 // of the workshop browser, which every production shares.
-function reviewServer(review:Review){
+function reviewEnv(review:Review){
   const env:Record<string,string>={CONTENT_RSI_V4_REVIEW_URL:review.url,CONTENT_RSI_V4_REVIEW_SESSION:review.session,
     CONTENT_RSI_V4_REVIEW_SOCKET:review.socket,CONTENT_RSI_V4_REVIEW_PROFILE:review.profile,CONTENT_RSI_V4_REVIEW_RECORD:review.record}
   for(const key of ['CONTENT_RSI_V4_REVIEW_CHROME','CONTENT_RSI_V4_REVIEW_LINGER_MS','CONTENT_RSI_V4_REVIEW_IDLE_MS'])
     if(process.env[key])env[key]=process.env[key]!
+  return env
+}
+function reviewServer(review:Review){
+  const env=reviewEnv(review)
   const key=(name:string)=>'mcp_servers.'+viewer+'.'+name
   // A 180 s segment at 0.25x can use the 1,200 s broker budget including Chrome startup.
   return ['-c',key('command')+'='+JSON.stringify(process.execPath),
@@ -65,11 +73,14 @@ function reviewServer(review:Review){
 // back to the session it opened, still with the round-one note and nothing more.
 // Only the cover studio keeps the offline workspace-write sandbox. The blind tester always
 // opens a new session, told only where the game runs, and never gets the review.
-export function codexArgs(cwd:string, actor:Actor, thread?:string, phase:Phase=thread?'integrate':'create', images:string[]=[], resumed=false, review?:Review, game?:string, room=false){
+function validateTurn(phase:Phase,thread?:string,resumed=false,game?:string){
   if(((phase==='multiplayer' || phase==='integrate') && !thread) || (phase==='create' && Boolean(thread)!==resumed))
     throw new Error('首轮必须新开会话，只有续作中断的首轮可接回本作会话；本地多人和接入只能续接原会话')
   if(phase==='revise' && !thread)throw new Error('同作改版只能续接原制作会话')
   if(phase==='blind' && (thread || resumed || !game))throw new Error('盲玩必须新开会话，并给出游戏地址')
+}
+export function codexArgs(cwd:string, actor:Actor, thread?:string, phase:Phase=thread?'integrate':'create', images:string[]=[], resumed=false, review?:Review, game?:string, room=false){
+  validateTurn(phase,thread,resumed,game)
   const cover=phase==='cover', blind=phase==='blind'
   const checked=room && (phase==='integrate' || phase==='revise')
   const note=phase==='blind' ? '试玩的游戏已在本机运行：'+game+' 。'+boundary :
@@ -143,10 +154,11 @@ export async function invoke(req:Request){
   let id='', result='', error='', completed=false
   let tokens:{input_tokens:number,output_tokens:number}|undefined
   const phase=req.phase??(req.thread?'integrate':'create')
+  const opus=req.actor.model===opusModel
   const profile=reviewProfile()
   const review=req.review && phase!=='cover' && phase!=='blind' ? {...req.review,session:randomUUID(),profile,socket:reviewSocket(profile)} : undefined
   // 压缩只为省 token，失败不挡接入。
-  if(req.compact && req.thread)try{
+  if(!opus && req.compact && req.thread)try{
     await compactThread(req.thread,resolve(req.cwd),req.actor,req.signal)
     req.log('已压缩原会话上下文')
   }catch(e){
@@ -159,6 +171,14 @@ export async function invoke(req:Request){
     // make、resume 和 check 在派发前已确认工具包可用。找不到时这一回合不提自检，验收仍会拦下。
     let room:string|undefined
     if(phase==='integrate' || phase==='revise')try{room=installedRoomCheck()}catch{}
+    if(opus){
+      validateTurn(phase,req.thread,req.resumed,req.game)
+      if(phase==='cover')throw new Error('封面使用 Codex 绘制')
+      const note=phase==='blind' ? '试玩地址 '+req.game!.replace('127.0.0.1','localhost')+'。' :
+        phase==='create' ? shared :
+        dispatch[phase].replace('需要时可用 '+viewers+' 回看测评原视频。','').replace(boundary,'')
+      return await invokeOpus(req,phase,note,boundary,room,review && reviewEnv(review))
+    }
     const args=codexArgs('.',req.actor,req.thread,req.phase,req.images,req.resumed,review,req.game,Boolean(room))
     await run('codex',args,req.cwd,req.signal,line=>{
       let evt
@@ -268,7 +288,7 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
     const request=override??prompt
     const response=await engine({cwd:work,actor,phase,thread:g.threadId,resumed:label===resumed,
       compact:label==='integrate' && label!==resumed,
-      review:{url:g.url,record:viewing},
+      review:g.video ? undefined : {url:g.url,record:viewing},
       prompt:label===resumed?continuation(request):request,
       signal,log:record,onThread:id=>{
         bind(g,id)
@@ -325,11 +345,11 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
         if(!finished(dir,g,'create')){
           // An existing record marks a round one that had the viewer from its first dispatch.
           // A session bound before records existed gets one only once it watches again.
-          if(!g.threadId || existsSync(viewing))appendFileSync(viewing,'',{mode:0o600})
+          if(!g.video && (!g.threadId || existsSync(viewing)))appendFileSync(viewing,'',{mode:0o600})
           await turn('create')
         }
         // Judge the stored record, so a stop right after the turn cannot skip the verdict.
-        sawReview(viewing,join(reports,'create.md'),record)
+        if(!g.video)sawReview(viewing,join(reports,'create.md'),record)
         savePrototype(dir,g)
       }
       if(readMethod(dir,g.run.methodId).multiplayer)startMultiplayer(dir,g)

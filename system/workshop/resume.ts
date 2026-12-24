@@ -36,7 +36,7 @@ export function resumePoint(dir:string, g:Game) {
   if (g.run.phase==='create') {
     // workPath refuses a missing or relocated draft. Never open a replacement.
     if (!g.prototype && g.draft) {
-      const touched = readdirSync(workPath(dir,g)).length>0
+      const touched = readdirSync(workPath(dir,g)).some(name=>name!==g.video && name!=='.tmp')
       if (touched && !g.threadId) throw new Error('首轮工作区已有文件但没有会话记录，无法按原会话续作')
     }
   } else if (!lstatSync(g.run.phase==='multiplayer' ? join(dir,'work') : join(dir,'work','loopit'),{throwIfNoEntry:false})?.isDirectory()) {
