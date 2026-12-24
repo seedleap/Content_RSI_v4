@@ -1,11 +1,13 @@
 import { strict as assert } from 'node:assert'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { repo } from '../workshop/files.ts'
 import { readGame, readMethod } from '../workshop/ledger.ts'
+import { brief, invoke, type Request } from '../workshop/opus.ts'
+import { boundary, fakeHub, split } from './fake-hub.ts'
 import { fakeReview } from './fake-review.ts'
 
 const id='game_1224_0001'
@@ -110,4 +112,118 @@ test('missing video and a directory cannot create a production record',t=>{
   mkdirSync(file)
   assert.match(start('make',file,'--id',id).stderr,/本地视频/)
   assert.ok(!existsSync(game))
+})
+
+// One turn at a time, dispatched from this process to a fake hub in a temporary home.
+const posix={skip:process.platform==='win32' && 'The fake home requires POSIX'}
+const other='11111111-2222-3333-4444-666666666666'
+const link='https://www.bilibili.com/video/BV1234567890/?p=2'
+function turns(t:TestContext){
+  const home=realpathSync(mkdtempSync(join(tmpdir(),'v4-turn-')))
+  const cwd=join(home,'空 工作区'),room=join(home,'check-room.mjs'),record=join(home,'观看 记录.jsonl')
+  mkdirSync(join(cwd,'loopit'),{recursive:true})
+  writeFileSync(room,"import {writeFileSync} from 'node:fs'\nwriteFileSync('checked',process.argv.slice(2).join(' ')+' '+process.env.CI)")
+  const original=process.env
+  process.env={PATH:home,HOME:home,TMPDIR:home,CONTENT_RSI_V4_ROOM_CHECK:room,CONTENT_RSI_V4_REVIEW_PROFILE:join(home,'profile'),GH_TOKEN:'gh-fixture-token'}
+  t.after(()=>{
+    process.env=original
+    rmSync(home,{recursive:true,force:true})
+  })
+  // reply decides what comes back. Every call is recorded with the tools the turn received.
+  const answer=(reply:string)=>fakeHub(home,`
+fs.appendFileSync(home+'/calls',JSON.stringify({args,prompt,cwd,keys:Object.keys(process.env),review,room:tool('room')})+'\\n')
+${reply}
+`,true)
+  answer(`started(session??'${thread}');finished(session??'${thread}','完成',{input_tokens:5,output_tokens:2})`)
+  const ids:string[]=[]
+  const request=(req:Partial<Request>):Request=>({cwd,actor:{model:'claude-test',effort:'high'},phase:'create',prompt:'第一行\n「空格」 $TEST & --help',
+    signal:new AbortController().signal,log:()=>{},onThread:id=>{ids.push(id)},review:{url:link,record},...req})
+  const calls=()=>existsSync(join(home,'calls'))?readFileSync(join(home,'calls'),'utf8').trim().split('\n').map(s=>JSON.parse(s)):[]
+  return {home,cwd,record,answer,ids,calls,turn:(req:Partial<Request>={})=>invoke(request(req)),request}
+}
+
+test('each kind of turn gets its own note and only the tools it needs',posix,async t=>{
+  const {home,cwd,record,ids,calls,turn}=turns(t)
+  const reply=await turn()
+  assert.deepEqual(reply,{id:thread,result:'完成',tokens:{input_tokens:5,output_tokens:2}})
+  await turn({phase:'integrate',thread})
+  await turn({phase:'blind',game:'http://127.0.0.1:5173/',timeout:60000})
+  await turn({review:undefined})
+  const [first,next,blind,local]=calls()
+  assert.deepEqual(ids,[thread,thread,thread,thread])
+  for(const call of [first,next,blind,local]){
+    assert.equal(split(call.prompt).request,'第一行\n「空格」 $TEST & --help')
+    assert.equal(call.cwd,cwd)
+    assert.ok(!call.keys.some((key:string)=>/^CONTENT_RSI|^GH_/.test(key)))
+  }
+  assert.deepEqual([first,next,blind].map(call=>call.args[0]),['run','reply','run'])
+  assert.equal(next.args[next.args.indexOf('--session')+1],thread)
+  assert.equal(blind.args[blind.args.indexOf('--timeout-sec')+1],'60')
+  // Both writing turns look at the same review, each in a window of its own.
+  for(const call of [first,next]){
+    assert.equal(call.review.CONTENT_RSI_V4_REVIEW_URL,link)
+    assert.equal(call.review.CONTENT_RSI_V4_REVIEW_RECORD,record)
+    assert.equal(call.review.CONTENT_RSI_V4_REVIEW_PROFILE,join(home,'profile'))
+    assert.match(call.review.CONTENT_RSI_V4_REVIEW_SOCKET,/Content_RSI_v4-review-\d+-[0-9a-f]{12}\/broker\.sock$/)
+  }
+  assert.notEqual(first.review.CONTENT_RSI_V4_REVIEW_SESSION,next.review.CONTENT_RSI_V4_REVIEW_SESSION)
+  // Round one never hears of the foundation or its room check.
+  assert.doesNotMatch(split(first.prompt).note,/1214|loopit|底座|接入|TWO-PLAYER/i)
+  assert.equal(first.room,undefined)
+  assert.match(split(next.prompt).note,/只修改 loopit\/ 内的文件.*room\.mjs，确认 TWO-PLAYER CHECK PASSED 后交付/)
+  assert.deepEqual(next.room,{CI:'true'})
+  // A local video needs no viewer. The blind tester learns only where the game runs.
+  assert.doesNotMatch(split(local.prompt).note,/review\.mjs/)
+  assert.equal(split(blind.prompt).note,'试玩地址 http://localhost:5173/。'+boundary)
+  assert.deepEqual([blind.review,blind.room],[undefined,undefined])
+  assert.deepEqual(readdirSync(join(cwd,'.tmp')),[],'临时命令用完即删')
+})
+
+test('the room check command runs on loopit/, and a missing toolkit leaves it out of the note',posix,async t=>{
+  const {cwd,answer,calls,turn}=turns(t)
+  answer(`import('node:child_process').then(({execFileSync})=>{
+  const file=prompt.match(/node (\\S+room\\.mjs)/)?.[1]
+  if(file)execFileSync(process.execPath,[file])
+  started(session);finished(session)
+})`)
+  await turn({phase:'integrate',thread})
+  assert.equal(readFileSync(join(cwd,'checked'),'utf8'),'--workspace '+join(cwd,'loopit')+' true')
+  // Without the toolkit the turn still runs. The workshop check stops the build instead.
+  delete process.env.CONTENT_RSI_V4_ROOM_CHECK
+  process.env.CONTENT_RSI_V4_LOOPIT_BIN=join(cwd,'missing')
+  await turn({phase:'integrate',thread})
+  assert.equal(calls().at(-1).room,undefined)
+  assert.doesNotMatch(calls().at(-1).prompt,/TWO-PLAYER/)
+})
+
+test('a turn that fails, answers for another session or hands in nothing is rejected',posix,async t=>{
+  const {home,answer,ids,turn}=turns(t)
+  answer(`started('${other}');finished('${other}')`)
+  await assert.rejects(turn({phase:'integrate',thread}),/会话与原记录不一致/)
+  assert.deepEqual(ids,[])
+  assert.equal(readFileSync(join(home,'stopped'),'utf8'),'test:'+other+'\n','未交付的会话要关闭')
+  answer(`started(session);finished(session,'  ')`)
+  await assert.rejects(turn({phase:'integrate',thread}),/未收到原 Claude 会话的完整交付/)
+  answer(`started(session);console.error(JSON.stringify({error:'失败 token=mockvalue'}));process.exitCode=1`)
+  await assert.rejects(turn({phase:'integrate',thread}),/Claude 回合未完成 失败 token \[已隐藏\]/)
+})
+
+test('only the original session continues a game, and a retired Codex actor is refused before dispatch',posix,async t=>{
+  const {calls,turn,request}=turns(t)
+  await assert.rejects(turn({thread}),/首轮必须新开会话/)
+  await assert.rejects(turn({resumed:true}),/首轮必须新开会话/)
+  await assert.rejects(turn({phase:'integrate'}),/只能续接原会话/)
+  for(const req of [{thread},{resumed:true},{}])await assert.rejects(turn({phase:'blind',...req}),/盲玩必须新开会话/)
+  assert.equal(brief(request({thread,resumed:true})),brief(request({})),'首轮续作不多给说明')
+  await assert.rejects(turn({actor:{model:'gpt-6.3-astra',effort:'max'}}),/旧 Codex 会话制作/)
+  assert.deepEqual(calls(),[])
+})
+
+test('the outer notes never repeat a sentence of the prompts',()=>{
+  const base={cwd:'/',actor:{model:'claude-test',effort:'high'},prompt:'',signal:new AbortController().signal,log:()=>{},onThread:()=>{}}
+  const notes=[brief({...base,phase:'create'}),brief({...base,phase:'integrate',thread})]
+  const sentences=['create','integrate'].flatMap(name=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8').split(/[。\n]/))
+    .map(s=>s.trim()).filter(s=>s.length>=8)
+  assert.ok(sentences.length>20)
+  for(const text of notes)for(const s of sentences)assert.ok(!text.includes(s),s)
 })

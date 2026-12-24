@@ -1,6 +1,6 @@
 // 底座统一画面清晰度。入口 main.tsx 最先导入，作品代码运行前生效。
 // 按设备原生像素比渲染，低于 2 按 2，高于 3 按 3，区间内保留原值。WebGL 一律开启抗锯齿。
-// three.js（含 R3F、scene3d）和 Babylon 的像素比在引擎内固定为这个倍率，作品自己封顶、
+// three.js（含 R3F、scene3d）的像素比在引擎内固定为这个倍率，作品自己封顶、
 // 降档或关闭抗锯齿都不生效。其他画布读取 window.devicePixelRatio，它已是这个倍率。
 
 export const MIN_RENDER_SCALE = 2
@@ -90,14 +90,6 @@ export function installRenderQuality(host: Host = globalThis): () => number {
       sync(renderer)
     })
     return { value(this: ThreeRenderer) { sync(this) }, writable: true, enumerable: true, configurable: true }
-  })
-
-  // Babylon 的渲染尺寸、拾取和 GUI 都读 _hardwareScalingLevel（倍率的倒数）。改为实时读取，
-  // adaptToDeviceRatio、setHardwareScalingLevel 和场景优化器的降档都不再改变它。
-  claim('_hardwareScalingLevel', target => {
-    const engine = target as { getHardwareScalingLevel?: unknown, setHardwareScalingLevel?: unknown }
-    if (typeof engine.getHardwareScalingLevel !== 'function' || typeof engine.setHardwareScalingLevel !== 'function') return
-    return { get: () => 1 / scale(), set() {}, enumerable: true, configurable: true }
   })
   return scale
 }

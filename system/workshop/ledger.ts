@@ -43,7 +43,10 @@ const superseded=new Set([
 export const knownChecks=(hash:string)=>hash===checkHash() || superseded.has(hash)
 // 底座更新只影响本机自测、不改变成品内容和验收标准时，在新摘要下登记仍可续作的旧摘要。
 // 底座再次变化后新摘要不在表里，旧作照常拒绝，须重新判断能否兼容。没有这样的在途作品时留空。
-const sameFoundation:Record<string,readonly string[]>={}
+const sameFoundation:Record<string,readonly string[]>={
+  // a469a0b，去掉 Babylon 和角色模型脚本前。旧作沿用副本里的原构建脚本，验收标准相同
+  c05db6d90b5b7e4e37980de4cc9f3acaef6109753fc29a7a9e39427ab8d66af4:['ef22b0698a59859463bf2a44ec0f82038449ae9bb06bd93c5d325f8e59611248'],
+}
 export const priorFoundations=()=>sameFoundation[foundationDigest()]??[]
 export const knownFoundation=(hash:string)=>hash===foundationDigest() || priorFoundations().includes(hash)
 export function evidenceOf(g:Game){

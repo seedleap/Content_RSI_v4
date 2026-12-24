@@ -210,7 +210,7 @@ export class ReviewWindow {
     return {...meta, subtitles: this.subtitles.map(s => s.name).slice(0, 10)}
   }
 
-  async watch(opts:{start?:number, seconds:number, frames:number, rate:number, width:number}) {
+  async watch(opts:{start?:number, seconds:number, frames:number, width:number}) {
     const since = this.mark()
     this.assertOnReview(since)
     let status = await this.ready()
@@ -218,11 +218,11 @@ export class ReviewWindow {
     const from = status.time, to = Math.min(status.duration || Infinity, from + opts.seconds)
     const marks = Array.from({length: opts.frames}, (_, i) => from + (to - from) * (i + 0.5) / opts.frames)
     const frames:Frame[] = []
-    const deadline = Date.now() + (to - from) / opts.rate * 1500 + 20000
+    const deadline = Date.now() + (to - from) * 1500 + 20000
     const notes:string[] = []
     let stalled = 0
     try {
-      status = await this.page<PageStatus>('start', opts.rate)
+      status = await this.page<PageStatus>('start')
       for (;;) {
         this.assertOnReview(since)
         while (marks.length && status.time >= marks[0] - 0.05) {
@@ -232,7 +232,7 @@ export class ReviewWindow {
         // A segment that reaches the end keeps playing until the video reports it ended.
         const tail = status.duration > 0 && to >= status.duration - 0.05
         if (status.ended || (!tail && status.time >= to - 0.05) || Date.now() > deadline) break
-        await sleep(Math.max(50, Math.min(250, ((marks[0] ?? to) - status.time) / opts.rate * 1000)))
+        await sleep(Math.max(50, Math.min(250, ((marks[0] ?? to) - status.time) * 1000)))
         const next = await this.page<PageStatus>('status')
         stalled = next.time > status.time ? 0 : stalled + 1
         status = next
@@ -240,7 +240,7 @@ export class ReviewWindow {
     } finally {
       if (!this.gone) status = await this.page<PageStatus>('stop').catch(() => status)
     }
-    if (!frames.length && opts.frames) frames.push(await this.frame(opts.width))
+    if (!frames.length) frames.push(await this.frame(opts.width))
     if (status.time < to - 0.5 && !status.ended && status.time < status.duration - 0.1) notes.push('本段未播完，可能在缓冲')
     if (stalled > 8) notes.push('播放曾停滞')
     if (status.external) notes.push('页面或系统共 ' + status.external + ' 次尝试改动播放，已按本会话的操作恢复')
@@ -253,7 +253,7 @@ export class ReviewWindow {
   // Three seconds from a fifth of the way in, then stills at half and four fifths.
   async probe(timeout:number) {
     const {duration} = await this.ready(timeout)
-    const watched = await this.watch({start: duration * 0.2, seconds: 3, frames: 2, rate: 1, width: 320})
+    const watched = await this.watch({start: duration * 0.2, seconds: 3, frames: 2, width: 320})
     if (watched.to - watched.from < Math.min(1, (duration - watched.from) / 2))
       throw new Error('测评视频无法连续播放' + (watched.notes.length ? '：' + watched.notes.join('；') : ''))
     const {frames} = await this.stills({at: duration * 0.5, count: 2, interval: duration * 0.3, width: 320})

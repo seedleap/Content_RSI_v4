@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { repo } from '../workshop/files.ts'
 import { progress, writer } from '../workshop/progress.ts'
+import { fakeHub } from './fake-hub.ts'
 import { fakeReview } from './fake-review.ts'
 
 // make/resume --detach 和 wait。会话是替身：每个回合停在闸门前，测试放行后才结束，
@@ -25,30 +26,27 @@ function sandbox(t:TestContext) {
   const review=fakeReview(profile,join(home,'probe.json'))
   const env:Record<string,string>={HOME:home,PATH:home,TMPDIR:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
     CONTENT_RSI_V4_REVIEW_PROFILE:profile}
-  writeFileSync(join(home,'codex'),`#!${process.execPath}
-const fs = require('node:fs'), args = process.argv.slice(2)
-fs.readFileSync(0,'utf8')
-fs.appendFileSync(__dirname+'/calls',(args.includes('resume')?'resume':'new')+'\\n')
-const turn = fs.readFileSync(__dirname+'/calls','utf8').trim().split('\\n').length
-console.log(JSON.stringify({type:'thread.started',thread_id:'11111111-2222-3333-4444-555555555555'}))
-const viewer=(args.find(a=>a.startsWith('mcp_servers.content_rsi_review.env='))||'').match(/CONTENT_RSI_V4_REVIEW_RECORD=("[^"]*")/)
-if (viewer) fs.appendFileSync(JSON.parse(viewer[1]),JSON.stringify({tool:'review_watch',frames:6,from:0,to:60,duration:60})+'\\n')
-const gate = __dirname+'/go-'+turn
+  fakeHub(home,`
+fs.appendFileSync(home+'/calls',args[0]+'\\n')
+const turn = fs.readFileSync(home+'/calls','utf8').trim().split('\\n').length
+const id='11111111-2222-3333-4444-555555555555'
+started(id)
+look(6)
+const gate = home+'/go-'+turn
 ;(function hold() {
   if (!fs.existsSync(gate)) return setTimeout(hold,40)
   if (fs.readFileSync(gate,'utf8')==='drop') process.exit(3)
   if (!fs.existsSync('loopit')) fs.writeFileSync('index.html','<p>game</p>')
-  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'done'}}))
-  console.log(JSON.stringify({type:'turn.completed'}))
+  finished(id,'done')
 })()
-`,{mode:0o700})
+`)
   const pids:number[]=[]
   t.after(()=>{
     for (const pid of pids) try { process.kill(pid,'SIGKILL') } catch { /* 已退出 */ }
     review.stop()
     rmSync(home,{recursive:true,force:true})
   })
-  const node=(args:string[])=>['--experimental-strip-types','--import',new URL('./fixtures/legacy-codex.ts',import.meta.url).href,cliFile,...args]
+  const node=(args:string[])=>['--experimental-strip-types',cliFile,...args]
   function cli(exit:number, ...args:string[]) {
     const result=spawnSync(process.execPath,node(args),{cwd:home,encoding:'utf8',timeout:30000,env})
     assert.ifError(result.error)
@@ -80,7 +78,7 @@ const gate = __dirname+'/go-'+turn
 test('make --detach hands the production to a background process that outlives its caller, and wait returns each milestone once', {skip:process.platform==='win32'}, async t=>{
   const {home,game,env,cli,json,waiting,release,gone,track}=sandbox(t)
   // The caller is its own process group, like a tool call that is cleaned up when it returns.
-  const caller=spawn(process.execPath,['--experimental-strip-types','--import',new URL('./fixtures/legacy-codex.ts',import.meta.url).href,cliFile,'make',url,'--local-only','--id',id,'--detach'],
+  const caller=spawn(process.execPath,['--experimental-strip-types',cliFile,'make',url,'--local-only','--id',id,'--detach'],
     {cwd:home,env,detached:true,stdio:['ignore','pipe','pipe']})
   let printed=''
   caller.stdout.on('data',chunk=>{printed+=chunk})
@@ -130,7 +128,7 @@ test('make --detach hands the production to a background process that outlives i
   const two=await failed.done
   assert.equal(two.running,false)
   assert.deepEqual(two.milestones.map((m:{action:string})=>m.action),['blocked'])
-  assert.match(two.milestones[0].problem,/codex 退出 3/)
+  assert.match(two.milestones[0].problem,/Claude 回合未完成 .*退出 3/)
   assert.equal(two.result.status,'blocked')
   assert.equal(two.result.resume,'npm run -s v4 -- resume '+id)
   await gone(pid)
@@ -161,7 +159,7 @@ test('make --detach hands the production to a background process that outlives i
   } while (last.running)
   assert.deepEqual(actions,['integrate','blocked'])
   assert.match(last.result.problem,/盲玩所需的本机环境异常/)
-  assert.deepEqual(readFileSync(join(home,'calls'),'utf8').trim().split('\n'),['new','resume','resume'])
+  assert.deepEqual(readFileSync(join(home,'calls'),'utf8').trim().split('\n'),['run','reply','reply'])
   await gone(again.pid)
   assert.equal(progress(game).seq,cursor)
 })
@@ -185,7 +183,7 @@ test('a detached production stops on SIGTERM as an interruption, and a quick ref
   // The room check tool is gone, so the background resume refuses before any ledger row. Whether --detach
   // still sees it leave depends on timing; wait always has the reason from the background record.
   rmSync(env.CONTENT_RSI_V4_ROOM_CHECK)
-  const refused=JSON.parse(spawnSync(process.execPath,['--experimental-strip-types','--import',new URL('./fixtures/legacy-codex.ts',import.meta.url).href,cliFile,'resume',id,'--detach'],{cwd:home,encoding:'utf8',env}).stdout)
+  const refused=JSON.parse(spawnSync(process.execPath,['--experimental-strip-types',cliFile,'resume',id,'--detach'],{cwd:home,encoding:'utf8',env}).stdout)
   track(refused.pid)
   if (!refused.running) assert.match(refused.problem,/check-room\.mjs/)
   const after=await waiting(refused.seq).done

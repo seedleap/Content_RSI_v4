@@ -7,8 +7,6 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { reviewProfile } from './cdp.ts'
 
-export const watchFrames = {minimum: 0, default: 12, maximum: 16} as const
-export const watchRate = {minimum: 0.25, default: 1, maximum: 2} as const
 export const frameCount = {minimum: 1, default: 1, maximum: 16} as const
 export const frameInterval = {minimum: 0.001, default: 0.1} as const
 

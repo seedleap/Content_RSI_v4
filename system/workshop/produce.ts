@@ -1,0 +1,195 @@
+// The production flow: which turn comes next, what it leaves on record, and when to stop.
+// Every turn, writing or blind, is an Opus session. Only the cover is drawn by Codex.
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { bind, check, fail, instructions, integrate, savePrototype, type Verifier } from './game.ts'
+import { digestSource } from './files.ts'
+import { type Game, logState, readMethod } from './ledger.ts'
+import { type Report, environmentFailure, safeLine } from './runtime.ts'
+import { openDraft } from './workspace.ts'
+import { RoomCheckError } from './roomCheck.ts'
+import { viewed } from '../review/record.ts'
+import { blindPlay, blindReport, readBlind, replyPrompt, saveBlind, type Launch } from '../blind/session.ts'
+import { invoke, supported } from './opus.ts'
+
+// Recorded with each new game. Later turns always use the recorded one.
+export const productionActor = { model: 'claude-opus-5-6', effort: 'xhigh' }
+
+// reply is the original session's turn on the blind report, before the first check.
+export type Turn='create'|'integrate'|'reply'|'repair'
+// A turn counts as finished only once its report is on disk. It is written after the ledger.
+export const finished=(dir:string,g:Game,label:Turn)=>
+  lstatSync(join(dir,'runs',g.run.runId,label+'.md'),{throwIfNoEntry:false})?.isFile()===true
+// What is left of the blind step of a production that has one: the blind session, the
+// original session's reply, or nothing. Productions created without it never get one.
+export function blindStep(dir:string,g:Game):'blind'|'reply'|undefined{
+  if(!readMethod(dir,g.run.methodId).blind)return
+  const seen=readBlind(join(dir,'runs',g.run.runId))
+  if(!seen)return 'blind'
+  if(seen.status==='played' && !finished(dir,g,'reply'))return 'reply'
+}
+const repairPrompt=(problem:string)=>
+  '在原接入范围内修复以下验收问题，保持验收标准和测试有效。只修改 loopit/ 下的本作源码。修复后重新竖屏触控试玩。\n'+problem
+// 首次验收的官方房间检查报错摘录，已脱敏，路径相对 loopit/。只在转入返修时写入。
+const detailFile=(dir:string,g:Game)=>join(dir,'runs',g.run.runId,'repair-detail.md')
+// The original request stays in the same thread, so a continued turn never starts the work over.
+export const continuation=(prompt:string)=>
+  '本轮此前可能已部分执行，但未确认完成。先检查当前目录已有的进度，在此基础上继续完成下面的要求，保留已完成的部分，不要从头重做。\n\n'+prompt
+function repairReason(dir:string,g:Game){
+  const rows=readFileSync(join(dir,'runs.jsonl'),'utf8').split('\n').flatMap(line=>{
+    try{return [JSON.parse(line)]}catch{return []}
+  })
+  const reason=rows.findLast(r=>r?.action==='repair-started' && r.runId===g.run.runId)?.problem
+  if(typeof reason!=='string' || !reason)throw new Error('缺少首次验收的失败原因，无法返修')
+  const detail=existsSync(detailFile(dir,g)) ? readFileSync(detailFile(dir,g),'utf8').trim() : ''
+  return detail ? reason+'\n\n官方房间检查的报错摘录（已脱敏，路径相对 loopit/）：\n'+detail : reason
+}
+
+// One author, one isolated prototype, one integration. Only a failed check gets a repair.
+// instructions() decides what each turn may see: round one before the seal, the foundation
+// only with the integration prompt.
+export async function runTurns(dir:string,g:Game,signal:AbortSignal,log:Report,engine=invoke,verifier?:Verifier,launch?:Launch){
+  if(g.run.phase!=='create' || g.threadId || g.draft || g.prototype || g.current)
+    throw new Error('本作已开始制作或已交付，拒绝重复执行，请用 resume 续作')
+  return produce(dir,g,signal,log,engine,verifier,undefined,launch)
+}
+
+const clock=(t:number)=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0')
+// Round one must have received frames of the review video itself. The verdict rests on
+// the viewer's record, written as frames went back to the session, not on the report's wording.
+function sawReview(file:string,log:Report){
+  const seen=viewed(file)
+  if(!seen?.frames)throw new Error('测评无法观看：首轮没有拿到测评视频画面'+
+    (seen?.error?'，观看工具报告：'+seen.error:seen?.calls?'':'，会话没有调用观看工具'))
+  log('首轮看到测评画面 '+seen.frames+' 张，连续播放 '+clock(seen.played)+(seen.duration?' / 全长 '+clock(seen.duration):''))
+}
+
+// Runs every stage that is not finished yet. resumed names a turn that may have been
+// dispatched before. It continues in the original thread and workspace.
+export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,engine=invoke,
+  verifier?:Verifier,resumed?:Turn,launch?:Launch){
+  const reports=join(dir,'runs',g.run.runId)
+  mkdirSync(reports,{recursive:true})
+  const viewing=join(reports,'review.jsonl')
+  const record=(s:string)=>{
+    const message=safeLine(s)
+    appendFileSync(join(reports,'events.jsonl'),JSON.stringify({at:new Date().toISOString(),message})+'\n')
+    log(message)
+  }
+  function count(usage?:{input_tokens:number,output_tokens:number}){
+    if(usage && Number.isSafeInteger(usage.input_tokens)&&Number.isSafeInteger(usage.output_tokens)){
+      g.run.inputTokens=(g.run.inputTokens??0)+usage.input_tokens
+      g.run.outputTokens=(g.run.outputTokens??0)+usage.output_tokens
+    }
+  }
+  async function turn(label:Turn,override?:string){
+    signal.throwIfAborted()
+    const {work,prompt,phase,actor}=instructions(dir,g)
+    if(label===resumed&&!g.threadId)throw new Error('缺少原会话，无法续作')
+    const request=override??prompt
+    const response=await engine({cwd:work,actor,phase,thread:g.threadId,resumed:label===resumed,
+      review:g.video ? undefined : {url:g.url,record:viewing},
+      prompt:label===resumed?continuation(request):request,
+      signal,log:record,onThread:id=>{
+        bind(g,id)
+        logState(dir,g,'session')
+      }})
+    bind(g,response.id)
+    count(response.tokens)
+    g.status=phase==='create'?'creating':'integrating'
+    delete g.problem
+    logState(dir,g,label)
+    writeFileSync(join(reports,label+'.md'),response.result,{mode:0o600})
+    signal.throwIfAborted()
+  }
+  // Once, after integration and before the first check. A new session plays a copy of the
+  // integrated game blind. Its report and session ID go to the original session, which
+  // decides by itself whether to change anything. The checks then run as before.
+  async function blind(){
+    const step=blindStep(dir,g)
+    if(!step)return
+    const work=join(dir,'work','loopit')
+    if(step==='blind'){
+      const method=readMethod(dir,g.run.methodId)
+      g.status='integrating'
+      delete g.problem
+      logState(dir,g,'blind-started')
+      const played=await blindPlay({source:work,library:dirname(dir),
+        actor:method.actor,prompt:method.blind!,signal,log:record,engine,launch,
+        onThread:id=>record('盲玩会话 '+id)})
+      count(played.tokens)
+      const seen=saveBlind(reports,played)
+      g.blind=seen.status==='played'
+        ? {runId:g.run.runId,status:'played',thread:seen.thread}
+        : {runId:g.run.runId,status:'skipped',problem:seen.problem}
+      logState(dir,g,'blind')
+      if(seen.status==='skipped'){
+        record(seen.problem+'。照常验收')
+        return
+      }
+      record('盲玩报告已保存，交给原会话处理')
+    }
+    const seen=readBlind(reports)!
+    if(seen.status!=='played')return
+    const method=readMethod(dir,g.run.methodId)
+    await turn('reply',replyPrompt(seen.thread,blindReport(reports),method.blind!))
+    const changed=digestSource(work)!==seen.digest
+    g.blind={...(g.blind??{runId:g.run.runId,status:'played',thread:seen.thread}),changed}
+    logState(dir,g,'blind-reply')
+    record(changed?'原会话按盲玩反馈改动了作品，接着验收':'原会话看过盲玩反馈，未改动作品，接着验收')
+  }
+  try{
+    if(g.run.phase==='create'){
+      if(!g.prototype){
+        if(!g.draft)openDraft(dir,g)
+        if(!finished(dir,g,'create')){
+          if(!g.video)appendFileSync(viewing,'',{mode:0o600})
+          await turn('create')
+        }
+        // Judge the stored record, so a stop right after the turn cannot skip the verdict.
+        if(!g.video)sawReview(viewing,record)
+        savePrototype(dir,g)
+      }
+      integrate(dir,g)
+    }
+    if(!finished(dir,g,'integrate'))await turn('integrate')
+    if(!g.run.repairs)await blind()
+  }catch(e){
+    fail(dir,g,e,true,signal.aborted)
+    throw e
+  }
+  if(!g.run.repairs){
+    try{
+      return await check(dir,g,signal,record,verifier,false)
+    }catch(e){
+      if(signal.aborted || existsSync(join(dir,'.switch')) || environmentFailure(e))throw e
+      // 先落盘摘录再记入返修，中断后重跑验收会覆盖它。
+      if(e instanceof RoomCheckError && e.detail){
+        writeFileSync(detailFile(dir,g),e.detail+'\n',{mode:0o600})
+        record('官方房间检查的报错摘录已随返修说明交给原会话')
+      }else rmSync(detailFile(dir,g),{force:true})
+      g.run.repairs=1
+      logState(dir,g,'repair-started')
+    }
+  }
+  if(!finished(dir,g,'repair')){
+    try{
+      await turn('repair',repairPrompt(repairReason(dir,g)))
+    }catch(failure){
+      fail(dir,g,failure,true,signal.aborted)
+      throw failure
+    }
+  }
+  return check(dir,g,signal,record,verifier)
+}
+
+// 只复验接入或返修已完成的副本。未完成的回合只能由 resume 接回原会话，盲玩也一样。
+export async function resumeCheck(dir:string,g:Game,signal:AbortSignal,log:Report,engine=invoke,verifier?:Verifier){
+  if(g.current || g.status==='ready' || g.run.phase!=='integrate' || !g.prototype || !g.threadId ||
+    !finished(dir,g,'integrate') || !lstatSync(join(dir,'work','loopit'),{throwIfNoEntry:false})?.isDirectory())
+    throw new Error('只有接入回合已完成、尚未签收的作品可以复验')
+  supported(readMethod(dir,g.run.methodId).actor)
+  if(g.run.repairs && !finished(dir,g,'repair'))throw new Error('返修尚未完成，请用 resume 续作')
+  if(!g.run.repairs && blindStep(dir,g))throw new Error('盲玩及原会话的处理尚未完成，请用 resume 续作')
+  return produce(dir,g,signal,log,engine,verifier)
+}

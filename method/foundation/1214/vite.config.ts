@@ -2,9 +2,7 @@ import { createRequire } from 'node:module'
 import { defineConfig, loadEnv, normalizePath, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react-swc'
 import { loopitCodegen, loopitRuntimeDefines } from '@seedleap/loopit-codegen/vite'
-import { babylonCdnCandidate } from './scripts/babylon-vendors.mjs'
 import { isolateClassicGameEntry, workerBaseIdentifier } from './scripts/isolate-classic-entry.mjs'
-import { pruneCharacterGlb } from './scripts/prune-character-glb.mjs'
 import { createCapabilitySidecar } from './scripts/capability-sidecar.mjs'
 
 const workerEntryPrefix = 'assets/loopit-worker-'
@@ -36,86 +34,6 @@ declare const process: {
 
 const normalizeAssetRefs = (content: string) =>
   content.replace(/(["'`])\.?\/assets\//g, '$1assets/')
-
-const pruneCharacterGlbPlugin = (): Plugin => {
-  const nodeRequire = createRequire(import.meta.url)
-  const path = nodeRequire('node:path') as any
-  let resolvedOutDir = 'dist'
-  let resolvedRoot = process.cwd()
-  let resolvedPublicDir = path.resolve(process.cwd(), 'public')
-  let copyPublicDir = true
-  let wroteBundle = false
-  const bundledModules = new Set<string>()
-  const virtualModules: Array<{ id: string; code: string | null }> = []
-  const bundledHtml: string[] = []
-  let hasUnanalyzedJsAssets = false
-  return {
-    name: 'loopit-prune-character-glb',
-    apply: 'build',
-    enforce: 'post',
-    configResolved(config: { root: string; publicDir: string; build: { outDir: string; copyPublicDir?: boolean } }) {
-      resolvedOutDir = path.resolve(config.root, config.build.outDir)
-      resolvedRoot = config.root
-      resolvedPublicDir = config.publicDir ? path.resolve(config.root, config.publicDir) : path.resolve(config.root, 'public')
-      copyPublicDir = config.build.copyPublicDir !== false
-    },
-    buildStart() {
-      wroteBundle = false
-      bundledModules.clear()
-      virtualModules.length = 0
-      bundledHtml.length = 0
-      hasUnanalyzedJsAssets = false
-    },
-    generateBundle(_, bundle) {
-      for (const file of Object.values(bundle)) {
-        if (file.type === 'chunk') {
-          for (const [id, mod] of Object.entries(file.modules ?? {})) {
-            if (id.startsWith('\0')) {
-              if ((mod?.renderedLength ?? 0) > 0) {
-                const info = typeof this.getModuleInfo === 'function' ? this.getModuleInfo(id) : null
-                virtualModules.push({ id, code: typeof info?.code === 'string' ? info.code : null })
-              }
-            } else {
-              bundledModules.add(id)
-            }
-          }
-        } else if (file.type === 'asset') {
-          if (file.fileName.endsWith('.html') && typeof file.source === 'string') {
-            bundledHtml.push(file.source)
-          } else if (/\.[cm]?js$/i.test(file.fileName)) {
-            // Emitted JS assets (such as Vite Web Workers) have separate module graphs; fail open.
-            hasUnanalyzedJsAssets = true
-          }
-        }
-      }
-    },
-    writeBundle() { wroteBundle = true },
-    closeBundle() {
-      if (!wroteBundle || !copyPublicDir) return
-      try {
-        const res = pruneCharacterGlb({
-          rootDir: resolvedRoot,
-          outDir: resolvedOutDir,
-          publicDir: resolvedPublicDir,
-          moduleFiles: [...bundledModules],
-          virtualModules,
-          htmlContents: bundledHtml,
-          hasUnanalyzedJsAssets,
-        })
-        if (res.pruned) {
-          // eslint-disable-next-line no-console
-          console.info(
-            `[loopit-prune-character-glb] kept ${res.keptClips.length} clips, dropped ${res.droppedCount} (${res.originalBytes} -> ${res.prunedBytes} bytes)`
-          )
-        }
-      } catch (error) {
-        // Fail open: never block a game build if optional animation pruning cannot run.
-        // eslint-disable-next-line no-console
-        console.warn(`[loopit-prune-character-glb] skipped: ${(error as Error).message}`)
-      }
-    },
-  }
-}
 
 const stripLeadingSlashFromAssets = (): Plugin => {
   let shouldStrip = true
@@ -465,7 +383,6 @@ function assertFallbackManifestCovers(
 const stampMetadata = (
   opts: {
     getRequiredVendors: () => string[]
-    getRequiredOptionalVendors: () => string[]
     getRequiresScene3d: () => boolean
     runtimeMode: 'embedded' | 'external'
     fallbackManifestBase64?: string
@@ -606,10 +523,6 @@ const stampMetadata = (
       // write the boolean (true OR false) so the field is explicit — a stale
       // template default never leaks into a freshly-built 2D game.
       meta.requiresScene3d = opts.getRequiresScene3d()
-
-      const optionalVendors = opts.getRequiredOptionalVendors()
-      if (optionalVendors.length) meta.requiredOptionalVendors = optionalVendors
-      else delete meta.requiredOptionalVendors
 
       if (opts.runtimeMode === 'external') {
         const effectiveApiLevel =
@@ -866,9 +779,6 @@ export default defineConfig(({ mode }: { mode: string }) => {
   // from node_modules.
   const runtimeMode = (process.env.LP_RUNTIME_MODE ?? 'embedded') as 'embedded' | 'external'
   const externalizeRuntime = isProd && runtimeMode === 'external'
-  const babylon = externalizeRuntime && useVendorCDN && process.env.LP_BABYLON_CDN === '1'
-    ? babylonCdnCandidate()
-    : null
   envData.runtime_mode = runtimeMode
 
   const RUNTIME_EXTERNAL = externalizeRuntime ? [
@@ -1018,20 +928,17 @@ export default defineConfig(({ mode }: { mode: string }) => {
       loopitCodegen(),
       loopitRuntimeDefines(),
       react(),
-      ...(babylon ? [babylon.plugin] : []),
       decodeEncodedAtInAssetsPath(),
       stripLeadingSlashFromAssets(),
       loopitBootstrapInject(externalizeRuntime, loadedEnv),
       stampMetadata({
         getRequiredVendors: resolveRequiredVendors,
-        getRequiredOptionalVendors: () => babylon?.required() ?? [],
         getRequiresScene3d: resolveRequiresScene3d,
         runtimeMode: externalizeRuntime ? 'external' : 'embedded',
         fallbackManifestBase64: resolvedFallbackEnv.value,
         fallbackManifestEnvKey: resolvedFallbackEnv.envKey,
         loadedEnv,
       }),
-      pruneCharacterGlbPlugin(),
       ...capabilitySidecar.plugins,
       ...(useVendorCDN ? [injectVendorScripts(vendorBase, resolveRequiredVendors)] : []),
     ],

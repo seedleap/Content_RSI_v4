@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium, type Browser } from 'playwright'
 import { openGame } from '../workshop/check.ts'
-import { defaultActor, invoke } from '../workshop/codex.ts'
+import { coverActor, draw } from '../workshop/codex.ts'
 import { assertDigest, copySource, repo, sha } from '../workshop/files.ts'
 import { cleanEnv, run, safeLine, type Report } from '../workshop/runtime.ts'
 import { check } from './loopit.ts'
@@ -224,12 +224,12 @@ export function checkReport(result:string, title:string) {
   if (!words(text).includes(words(title)))
     throw new CoverRejected('画面标题与英文标题 '+spellTitle(title)+' 不一致，回报为：'+safeLine(text).slice(0,120))
 }
-type Deps = {shoot:typeof captureShots, engine:typeof invoke, normalize:typeof normalizeCover}
+type Deps = {shoot:typeof captureShots, engine:typeof draw, normalize:typeof normalizeCover}
 
 // Fresh session in an empty studio: the reference shots and one output file.
 // A rejected picture gets one redraw in the same session.
 export async function generateCover(source:string, digest:string, info:CoverInfo, signal:AbortSignal, log:Report,
-  deps:Deps={shoot:captureShots,engine:invoke,normalize:normalizeCover}) {
+  deps:Deps={shoot:captureShots,engine:draw,normalize:normalizeCover}) {
   signal.throwIfAborted()
   const template = readCoverTemplate()
   coverPrompt(info,1,template)
@@ -250,7 +250,7 @@ export async function generateCover(source:string, digest:string, info:CoverInfo
         ? '上一张封面不合格：'+reason+'。按原要求重新生成 1 张 2:3 竖版封面，画面文字只用英文，标题拼写为 '+
           spellTitle(info.title)+'。覆盖保存为当前目录的 '+output+'，核对后输出单行 JSON：'+report
         : coverPrompt(info,shots.length,template)
-      const reply = await deps.engine({cwd:studio,actor:defaultActor,phase:'cover',thread,prompt,signal,log,
+      const reply = await deps.engine({cwd:studio,actor:coverActor,thread,prompt,signal,log,
         images:thread ? undefined : shots, onThread:id => { thread ??= id }})
       thread = reply.id
       signal.throwIfAborted()
