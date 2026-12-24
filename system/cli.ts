@@ -209,7 +209,7 @@ async function make(value:string, args:string[]) {
   installedRoomCheck()
   if(values.card!==undefined && !values.card.trim())throw new Error('缺少实验草稿路径')
   await watchable(url)
-  const g = create(root,value,defaultActor,{id,localOnly:values['local-only']===true,card:values.card,multiplayer:true,blind:true})
+  const g = create(root,value,defaultActor,{id,localOnly:values['local-only']===true,card:values.card,blind:true})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
   if (values.detach) return detach(dir,'make')

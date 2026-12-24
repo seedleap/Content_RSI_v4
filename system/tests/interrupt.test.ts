@@ -143,9 +143,9 @@ for(const interrupt of ['sigint','kill'] as const){
     const before=readGame(f.dir)
     assert.equal(before.threadId,A)
     assert.equal(before.localOnly,true)
-    // make fixes the multiplayer round and blind play, with verbatim prompts, when the game is created.
+    // make fixes blind play with its verbatim prompt when the game is created, and has no separate multiplayer round.
     assert.equal(readMethod(f.dir,before.run.methodId).blind,'请你从竖屏手机玩家视角（400*580）试玩这个游戏，给出你的修改建议。核心是单人视角，补充一点多人视角即可。')
-    assert.equal(readMethod(f.dir,before.run.methodId).multiplayer,readFileSync(join(repo,'method/prompts/multiplayer.md'),'utf8').trim())
+    assert.equal(readMethod(f.dir,before.run.methodId).multiplayer,undefined)
     assert.equal(before.status,interrupt==='kill'?'creating':'interrupted')
     assert.ok(before.draft && !before.prototype && !before.current)
     assert.equal(existsSync(join(f.dir,'.writer')),interrupt==='kill')

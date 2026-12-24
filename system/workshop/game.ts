@@ -33,7 +33,8 @@ export function bind(g:Game, id?:string){
   g.threadId=id
 }
 
-// multiplayer 在接入前加一轮本地多人，blind 在接入后自动盲玩，提示词随方法记录固定。make 总是开启，旧作品没有这两步。
+// blind 在接入后自动盲玩，make 总是开启。multiplayer 是旧三轮在接入前单独的本地多人，make 不再开启，
+// 只供按三轮建档的作品续作。提示词都随方法记录固定。
 export function create(root:string,link:string,actor:Actor,opts:{id?:string,title?:string,localOnly?:boolean,card?:string,multiplayer?:boolean,blind?:boolean}={}){
   const url=reviewLink(link)
   mkdirSync(root,{recursive:true})
@@ -56,8 +57,9 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,titl
 }
 
 // The only source of session prompts, sent verbatim. Round one sees the creative
-// prompt and the review. Local multiplayer and integration open to the original session
-// only over the sealed, intact prototype, and the foundation only with integration.
+// prompt and the review. Integration, and the local multiplayer round of older three-round
+// productions, open to the original session only over the sealed, intact prototype, and the
+// foundation only with integration.
 // A forged ledger or a reopened round one is refused.
 export function instructions(dir:string,g:Game){
   const method=readMethod(dir,g.run.methodId)
@@ -136,7 +138,7 @@ function copyPrototype(dir:string,g:Game,prepare=(_folder:string)=>{}){
   }finally{rmSync(tmp,{recursive:true,force:true})}
 }
 
-// 第二轮只有原型副本，看不到底座。接入时才把底座放进同一个工作副本。
+// 只用于按三轮建档的作品。这一轮只有原型副本，看不到底座。接入时才把底座放进同一个工作副本。
 export function startMultiplayer(dir:string,g:Game){
   if(!g.prototype || g.run.phase!=='create' || g.current)throw new Error('仅可在已封存的新作原型上做本地多人')
   bind(g,g.threadId)

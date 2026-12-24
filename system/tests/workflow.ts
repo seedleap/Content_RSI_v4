@@ -166,7 +166,7 @@ try{
   const history=readFileSync(turns,'utf8')
   // After integration a new session was given the running game copy, and the original
   // session read its report before the first check. Neither is repeated by resume.
-  assert.deepEqual(history.trim().split('\n'),['create kill','create','multiplayer','integrate drop','integrate','blind','reply','repair sigint','repair'])
+  assert.deepEqual(history.trim().split('\n'),['create kill','create','integrate drop','integrate','blind','reply','repair sigint','repair'])
   assert.equal(readFileSync(join(root,'interrupts'),'utf8'),'')
   // A delivered local game has nothing left to resume: no new turn, no release.
   assert.equal(cli(0,'resume',gameId).publication,'local-only')
