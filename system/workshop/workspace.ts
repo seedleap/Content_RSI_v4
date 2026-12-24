@@ -31,7 +31,7 @@ export function openDraft(dir:string,g:Game){
 }
 
 export function workPath(dir:string,g:Game){
-  if(g.run.phase==='multiplayer' || g.run.phase==='integrate')return join(dir,'work')
+  if(g.run.phase==='integrate')return join(dir,'work')
   const work=location(dir,g)
   if(g.draft!==work || g.run.phase!=='create' ||
     !lstatSync(dirname(work),{throwIfNoEntry:false})?.isDirectory() ||

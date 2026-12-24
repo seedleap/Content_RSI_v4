@@ -1,6 +1,6 @@
 import { constants, copyFileSync, realpathSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { assertDigest, copySource, digestSource, nextGameId, validGame } from './files.ts'
 import { checkHash, knownChecks, knownFoundation, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
 import { foundationDigest, installBase, restorePinned } from './foundation.ts'
@@ -41,9 +41,8 @@ export function bind(g:Game, id?:string){
   g.threadId=id
 }
 
-// blind 在接入后自动盲玩，make 总是开启。multiplayer 是旧三轮在接入前单独的本地多人，make 不再开启，
-// 只供按三轮建档的作品续作。提示词都随方法记录固定。
-export function create(root:string,link:string,actor:Actor,opts:{id?:string,title?:string,localOnly?:boolean,card?:string,multiplayer?:boolean,blind?:boolean}={}){
+// blind 在接入后自动盲玩，make 总是开启。提示词都随方法记录固定。
+export function create(root:string,link:string,actor:Actor,opts:{id?:string,title?:string,localOnly?:boolean,card?:string,blind?:boolean}={}){
   const video=localVideo(link), url=video?'':reviewLink(link)
   mkdirSync(root,{recursive:true})
   const at=now(), gameId=opts.id??nextGameId(root,new Date(at))
@@ -55,7 +54,7 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,titl
   const temp=mkdtempSync(join(root,'.new-'))
   try{
     const g:Game={schemaVersion:1,gameId,title,url,localOnly:opts.localOnly,createdAt:at,updatedAt:at,status:'creating',
-      run:beginRun(temp,actor,{multiplayer:opts.multiplayer,blind:opts.blind})}
+      run:beginRun(temp,actor,{blind:opts.blind})}
     if(video){
       copyFileSync(link,join(temp,video),constants.COPYFILE_FICLONE)
       g.video=video
@@ -69,9 +68,8 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,titl
 }
 
 // The only source of session prompts, sent verbatim. Round one sees the creative
-// prompt and the review. Integration, and the local multiplayer round of older three-round
-// productions, open to the original session only over the sealed, intact prototype, and the
-// foundation only with integration.
+// prompt and the review. Integration opens to the original session only over the sealed,
+// intact prototype, and the foundation only with it.
 // A forged ledger or a reopened round one is refused.
 export function instructions(dir:string,g:Game){
   const method=readMethod(dir,g.run.methodId)
@@ -92,10 +90,6 @@ export function instructions(dir:string,g:Game){
   assertDigest(join(dir,'prototype'),g.prototype.digest)
   const work=workPath(dir,g)
   if(!lstatSync(work,{throwIfNoEntry:false})?.isDirectory())throw new Error('工作副本缺失，停止制作')
-  if(phase==='multiplayer'){
-    if(!method.multiplayer)throw new Error('方法记录里没有本地多人提示词')
-    return {phase,work,prompt:method.multiplayer,actor}
-  }
   return {phase,work,prompt:method.integrate+launchInstruction(dir,g),actor}
 }
 // A stop requested by the user is not a verdict. Keep it apart so resume can rerun the step.
@@ -140,7 +134,7 @@ export function savePrototype(dir:string,g:Game) {
   }finally{rmSync(tmp,{recursive:true,force:true})}
 }
 
-function copyPrototype(dir:string,g:Game,prepare=(_folder:string)=>{}){
+function copyPrototype(dir:string,g:Game,prepare:(folder:string)=>void){
   const work=join(dir,'work')
   const tmp=mkdtempSync(join(dir,'.integration-'))
   try{
@@ -155,45 +149,19 @@ function copyPrototype(dir:string,g:Game,prepare=(_folder:string)=>{}){
   }finally{rmSync(tmp,{recursive:true,force:true})}
 }
 
-// 只用于按三轮建档的作品。这一轮只有原型副本，看不到底座。接入时才把底座放进同一个工作副本。
-export function startMultiplayer(dir:string,g:Game){
-  if(!g.prototype || g.run.phase!=='create' || g.current)throw new Error('仅可在已封存的新作原型上做本地多人')
-  bind(g,g.threadId)
-  copyPrototype(dir,g)
-  g.run.phase='multiplayer'
-  delete g.problem
-  logState(dir,g,'multiplayer-started')
-}
-
 export function integrate(dir:string,g:Game) {
-  const joined=g.run.phase==='multiplayer'
-  if(!g.prototype || (g.run.phase!=='create' && !joined) || g.current)throw new Error('仅可接入已封存的新作原型')
+  if(!g.prototype || g.run.phase!=='create' || g.current)throw new Error('仅可接入已封存的新作原型')
   bind(g,g.threadId)
   if(!knownFoundation(readMethod(dir,g.run.methodId).foundationHash))throw new Error('1214 底座已变化，请核对原任务')
-  const install=(folder:string)=>{
+  copyPrototype(dir,g,folder=>{
     installBase(folder)
     assertDigest(join(folder,'loopit'),foundationDigest())
     installLaunch(dir,g,join(folder,'loopit'))
-  }
-  if(joined)addFoundation(join(dir,'work'),install)
-  else copyPrototype(dir,g,install)
+  })
   g.run.phase='integrate'
   g.status='integrating'
   delete g.problem
   logState(dir,g,'integrating')
-}
-// Prepared aside and moved in with one rename. A crash before the ledger leaves the
-// identical foundation, which is adopted. Anything else there came from round two.
-function addFoundation(work:string,install:(folder:string)=>void){
-  const tmp=mkdtempSync(join(dirname(work),'.integration-'))
-  try{
-    install(tmp)
-    const fresh=join(tmp,'loopit'), dest=join(work,'loopit')
-    const present=lstatSync(dest,{throwIfNoEntry:false})
-    if(present && (!present.isDirectory() || digestSource(dest)!==digestSource(fresh)))
-      throw new Error('本地多人版本占用了预留的 loopit/，请移开该目录后续作')
-    if(!present)renameSync(fresh,dest)
-  }finally{rmSync(tmp,{recursive:true,force:true})}
 }
 
 // final 为假时还有返修机会，首个核心操作未证实也交给原会话修。返修后仍未证实则签收，
@@ -213,7 +181,7 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
     const method=readMethod(dir,g.run.methodId)
     if(!knownChecks(method.checksHash))throw new SetupError('验收方法已变化，请核对原任务')
     if(!knownFoundation(method.foundationHash))throw new SetupError('1214 底座已变化，请核对原任务')
-    if(method.checksHash!==checkHash())log('本作按精简前的验收方法建档，改按当前验收核对')
+    if(method.checksHash!==checkHash())log('本作按旧验收方法建档，改按当前验收核对')
     const restored=restorePinned(input)
     const note=restored.length?'工坊已把 '+restored.join('、')+' 恢复为 1214 原版，本作改动请写在 Game.tsx、view.ts、rules.ts 等玩法文件中。':''
     if(note)log(note)

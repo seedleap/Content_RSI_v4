@@ -5,7 +5,7 @@
 ## Skill 入口
 
 - 制作新作、仅本地试玩、讲制作计划或按原编号续办：先读 [loopit-make-game](.agents/skills/loopit-make-game/SKILL.md)。
-- 埋点、查数与缺数诊断、体验优化、已签收作品盲玩、提案、同作改版、实验和复盘：先读 [loopit-content-iteration](.agents/skills/loopit-content-iteration/SKILL.md)。
+- 埋点、查数与缺数诊断、体验优化、提案、同作改版、实验和复盘：先读 [loopit-content-iteration](.agents/skills/loopit-content-iteration/SKILL.md)。
 
 ## 边界
 

@@ -27,8 +27,6 @@ function sandbox(t:TestContext) {
     CONTENT_RSI_V4_REVIEW_PROFILE:profile}
   writeFileSync(join(home,'codex'),`#!${process.execPath}
 const fs = require('node:fs'), args = process.argv.slice(2)
-// 不支持压缩：工坊记一笔后照常接入。
-if (args[0]==='app-server') process.exit(0)
 fs.readFileSync(0,'utf8')
 fs.appendFileSync(__dirname+'/calls',(args.includes('resume')?'resume':'new')+'\\n')
 const turn = fs.readFileSync(__dirname+'/calls','utf8').trim().split('\\n').length

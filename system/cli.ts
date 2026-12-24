@@ -20,7 +20,6 @@ import { noRevision, revise } from './revision.ts'
 import { recommend } from './recommend/index.ts'
 import { probeReview } from './review/client.ts'
 import { login, loginPage } from './review/login.ts'
-import { blindExisting, latestBlind } from './blind/standalone.ts'
 
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
@@ -41,8 +40,6 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        只读等待：有新的关键节点或本作的操作结束时返回，期间不输出。--after 传上次返回的序号，
        省略时从头列出。--timeout 到点仍无新节点就返回，可照原样再等
   check <编号>    按原编号复验接入完成但未签收的作品，不重做，不发布
-  blind <编号>     已签收作品单独盲玩：在外层用 revise 准备的改版副本上另开新会话试玩，
-                  报告和试玩会话 ID 交原制作会话自行决定是否优化。不验收，不发布，中断后再次运行续办
   status <编号>   查本机制作记录与两端最近回执
   play <编号>     启动本地试玩，按 Ctrl+C 停止
   publish <编号>  公开发布已验收成品或核对上次未决任务。首发前按实机画面让 AI 绘制封面并固定
@@ -87,10 +84,8 @@ function acceptance(g:Game) {
   return {evidence,tool,self,unverified}
 }
 
-// 最近一次盲玩：单独盲玩优先，否则是制作中的那次。列出报告、原会话的答复和它是否改动了作品。
+// 制作中的盲玩。列出报告、原会话的答复和它是否改动了作品。
 function blindOf(dir:string, g:Game) {
-  const alone = latestBlind(dir)
-  if (alone) return alone
   const b = g.blind
   if (!b) return undefined
   const file = (name:string) => {
@@ -356,26 +351,6 @@ async function cover(dir:string, args:string[]) {
   })
 }
 
-// 已签收作品单独盲玩。改版副本由外层准备，验收和发布也由外层决定。
-async function blind(dir:string, args:string[]) {
-  if (args.length) throw new Error(help)
-  recoverLock(dir)
-  await withLock(dir,async () => {
-    recoverSwitch(dir)
-    let row:{gameId:string,status?:string,report?:string,reply?:string,problem?:string}
-    try {
-      row = await blindExisting(dir,signal,log)
-      if (!row.reply && !signal.aborted) process.exitCode = 1
-    } catch (e) {
-      if (!signal.aborted) process.exitCode = 1
-      row = {gameId:readGame(dir).gameId,...latestBlind(dir),problem:message(e)}
-    }
-    if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
-    console.log([row.gameId,row.reply ? '盲玩报告已交原会话' : row.status==='skipped' ? '未能盲玩' : '盲玩未完成',row.report && '报告 '+row.report,
-      row.reply && '答复 '+row.reply,row.problem].filter(Boolean).join('  '))
-  })
-}
-
 async function recommendation(args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
     pid:{type:'string',multiple:true}, status:{type:'boolean'}, apply:{type:'boolean'}, vv:{type:'string'},
@@ -415,7 +390,6 @@ async function main([command,value,...args]:string[]) {
     return console.log(JSON.stringify(result))
   }
   if (command==='cover') return cover(gamePath(root,value),args)
-  if (command==='blind') return blind(gamePath(root,value),args)
   if (command==='wait') return wait(gamePath(root,value),args)
   // --detach 启动的后台进程：make 建档后的制作，或与前台相同的续作。
   if (command==='__work' && args.length===1 && (value==='make' || value==='resume')) {
