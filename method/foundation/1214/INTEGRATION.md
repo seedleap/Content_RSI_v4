@@ -18,7 +18,8 @@
 1. 实现 server/shared/protocol.ts、server/rules.ts、src/view.ts 和 src/Game.tsx。客户端只发当次操作，服务端校验并结算。纯计算可以放在 server/shared 下供练习复用。挂好画面、触控与玩法数据后调用 useGameReady，不等匹配完成。持续渲染时读取最新 session。
 2. 在 src/view.ts 的 toView(state, sessionId) 返回本人 progress 和玩法数据。无持久进度的游戏保留默认 ready。有云档时，读取中、重试中、失败分别返回 loading、retrying、failed。只在本人旧档已应用或确认空档并完成初始化的同一快照中返回 ready。需要只读登记才触发读档时，入座后用 game.register 登记，不等 game.canAct。登记须幂等，禁止用来发送玩法动作。
 3. 只写一套玩法。game.canMove 允许本地操作，game.canAct 允许正式操作，game.paused 时暂停。game.preview 期间的动作可随时中断。把本局状态放在 Game 内，卸载时清理动画、手势、计时器和音效。自定义输入用 game.onInputReset 清理。正式挂载时从本人快照初始化进度，角色和镜头回到正式起点。不要把试玩位置、按键或结果带过去。
-4. 单次操作用 game.send(input, localFeedback)。首次试玩时 game.playState 为 undefined，只做本地反馈，随时可以中断。正式开局后才跟踪跨帧动作。中途断线时，未提交的动作转为练习，恢复后从下一次新动作开始计分。试玩和练习都不能扣道具、记分、领奖、购买、升级、写档或补发。
+4. 推荐流会先在后台预加载，此时 game.preview 与 game.paused 同为 true。场景搭好后，在这段时间把试玩开场完整画一帧，再停下等前台。这一帧要走正式的绘制流程，包含首屏可见的模型、贴图和阴影，只编译或只清屏不算。只画一次：不推进时间和随机数，不调用 useGameReady，不进房，不出声，不上报。切到前台的第一帧照常重算出生点、镜头和倒计时，再报就绪。漏掉它，着色器编译和贴图上传会全压在切过来的那一刻，玩家先看到空底色，画得久还会拖慢进房。
+5. 单次操作用 game.send(input, localFeedback)。首次试玩时 game.playState 为 undefined，只做本地反馈，随时可以中断。正式开局后才跟踪跨帧动作。中途断线时，未提交的动作转为练习，恢复后从下一次新动作开始计分。试玩和练习都不能扣道具、记分、领奖、购买、升级、写档或补发。
 
 ```ts
 const play = game.playState
@@ -30,9 +31,9 @@ play?.confirm() // 收到服务端最终回执时
 play?.finish()  // 动作结束或取消时
 ```
 
-5. 正式动作提交后断线，底座显示“结果待确认”。只读已有服务端快照的进行中记录和最终结果。完成则保留一次，确认未收到则明确告知未计入。服务器明确拒绝且允许当场重试时用 play.reject()。等待时允许玩家结束演出并继续练习，play.finish() 会保留待确认标记。晚到结果用 play.confirm() 和 notify，不打断正在进行的练习。无需新增离线账本、缓存队列或存档字段。
-6. 保留 enter_game、room_joined。仅在正式操作生效和真实里程碑时调用 game.firstAction、game.milestone。保留底座测试并在 server/ 增加 *.test.ts，用两个真实房间客户端分别操作，检查双向可见的玩法变化及练习不写进度。
-7. 震动用 `@seedleap/loopit-runtime` 的 `const { vibrate } = useVibration()`，触发时调用 `vibrate('light')`，强度和类型可选 light、medium、heavy、success、warning、error。设备不支持或应用在后台时不震动，也不抛错。
+6. 正式动作提交后断线，底座显示“结果待确认”。只读已有服务端快照的进行中记录和最终结果。完成则保留一次，确认未收到则明确告知未计入。服务器明确拒绝且允许当场重试时用 play.reject()。等待时允许玩家结束演出并继续练习，play.finish() 会保留待确认标记。晚到结果用 play.confirm() 和 notify，不打断正在进行的练习。无需新增离线账本、缓存队列或存档字段。
+7. 保留 enter_game、room_joined。仅在正式操作生效和真实里程碑时调用 game.firstAction、game.milestone。保留底座测试并在 server/ 增加 *.test.ts，用两个真实房间客户端分别操作，检查双向可见的玩法变化及练习不写进度。
+8. 震动用 `@seedleap/loopit-runtime` 的 `const { vibrate } = useVibration()`，触发时调用 `vibrate('light')`，强度和类型可选 light、medium、heavy、success、warning、error。设备不支持或应用在后台时不震动，也不抛错。
 
 ## 移动与多人同步
 

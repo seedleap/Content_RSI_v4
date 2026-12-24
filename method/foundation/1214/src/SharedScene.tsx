@@ -60,8 +60,9 @@ export function SharedScene({ game }: { game: Session }) {
       presence.draw(undefined, [])
     }
   }, [latest, presence, publishPose, route, showPlayers, game.room.me?.sessionId, game.room.round])
-  // 未入座时只画本地角色。首次读档期间可继续移动，正式挂载时重新取出生点。
-  const players = showPlayers ? game.room.players : game.canMove ? [{sessionId: undefined}] : []
+  // 未入座时只画本地角色，后台预加载时也先画好。首次读档期间可继续移动，正式挂载时重新取出生点。
+  const preloading = game.preview && game.paused
+  const players = showPlayers ? game.room.players : game.canMove || preloading ? [{sessionId: undefined}] : []
   return <div style={{position:'absolute',inset:0}} onPointerDown={e => {
     if (!game.canMove) return
     const r = e.currentTarget.getBoundingClientRect()
