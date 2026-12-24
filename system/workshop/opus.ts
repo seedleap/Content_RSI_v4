@@ -49,7 +49,7 @@ export async function invokeOpus(req:Request,phase:Exclude<Phase,'cover'>,note:s
       const check=tool(tmp!,req.cwd,'room',room,['--workspace',join(req.cwd,'loopit')],{CI:'true'})
       note+='装好依赖后在工作目录运行 '+check+'，确认 TWO-PLAYER CHECK PASSED 后交付。'
     }
-    if(phase!=='blind')note+='仅创作原创游戏，音频仅可使用 Sound 插件，无法使用时保持静音。'
+    if(phase!=='blind')note+='仅创作原创游戏。'
     const input=(note+boundary+'\n\n'+req.prompt).replaceAll('127.0.0.1','localhost')
     try {
       await run(process.execPath,args,req.cwd,req.signal,line=>{output+=line+'\n'},{
