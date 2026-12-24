@@ -14,7 +14,7 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 - 真实作品的命令都在主目录根路径执行，主目录是 `git worktree list` 的第一项，固定在 `main`。不要在开发 worktree 里制作。
 - 不自行看测评，不读登录凭据或 `method/`，不转述提示词和底座，不补充制作要求，不改作品、不接管返修。用户附加的创作想法不传入制作，如实告知。
 - 不重跑 `make` 续作，不删除作品记录、回执或账号绑定。
-- `publish` 和非本地作品的 `resume` 会实际提交。换封面（`cover`）和写入推荐名单（`recommend <编号> --apply`）须用户明确要求。推荐结果未确认时只用 `recommend <编号> --status` 核对。
+- `publish` 和非本地作品的 `resume` 会实际提交，`recommend <编号> --apply` 会改真实推荐名单，`cover` 会更换本机固定的封面。推荐结果未确认时只用 `recommend <编号> --status` 核对。
 - 当前工作目录在 `games/<编号>/` 下，或已是被派发的制作、接入、返修或封面会话时，不使用本 Skill。
 
 ## 按意图选择
@@ -62,7 +62,7 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 - **盲玩**　`blind.status`（`played` 已盲玩，`skipped` 游戏未能打开而未盲玩）、`blind.changed`（原会话是否据报告改动了作品）和 `blind.report` 报告路径。盲玩是试玩反馈，不计入验收范围。
 - **两端回执**　`releases.staging` 与 `releases.prod` 的状态、项目号和失败原因。已公开时附分享链接，有封面时附 `cover.file`。
 
-默认模式下首个核心操作未证实时，作品停在本地 `ready` 并以退出码 1 结束。如实说明未公开，建议用户试玩确认，用户要求公开后才运行 `npm run -s v4 -- publish <编号>`。
+默认模式下首个核心操作未证实时，作品停在本地 `ready` 并以退出码 1 结束。如实说明未公开，人工试玩确认首个核心操作后再运行 `npm run -s v4 -- publish <编号>`。
 
 ## 按原编号续办
 

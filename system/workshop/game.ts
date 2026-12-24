@@ -2,7 +2,7 @@ import { constants, copyFileSync, realpathSync, existsSync, lstatSync, mkdirSync
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { assertDigest, copySource, digestSource, nextGameId, validGame } from './files.ts'
-import { checkHash, knownChecks, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
+import { checkHash, knownChecks, knownFoundation, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
 import { foundationDigest, installBase, restorePinned } from './foundation.ts'
 import { verify } from './check.ts'
 import { verifyPlay } from './touch.ts'
@@ -169,10 +169,10 @@ export function integrate(dir:string,g:Game) {
   const joined=g.run.phase==='multiplayer'
   if(!g.prototype || (g.run.phase!=='create' && !joined) || g.current)throw new Error('仅可接入已封存的新作原型')
   bind(g,g.threadId)
-  const method=readMethod(dir,g.run.methodId)
+  if(!knownFoundation(readMethod(dir,g.run.methodId).foundationHash))throw new Error('1214 底座已变化，请核对原任务')
   const install=(folder:string)=>{
     installBase(folder)
-    assertDigest(join(folder,'loopit'),method.foundationHash)
+    assertDigest(join(folder,'loopit'),foundationDigest())
     installLaunch(dir,g,join(folder,'loopit'))
   }
   if(joined)addFoundation(join(dir,'work'),install)
@@ -212,7 +212,7 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
     assertDigest(join(dir,'prototype'),g.prototype.digest)
     const method=readMethod(dir,g.run.methodId)
     if(!knownChecks(method.checksHash))throw new SetupError('验收方法已变化，请核对原任务')
-    if(method.foundationHash!==foundationDigest())throw new SetupError('1214 底座已变化，请核对原任务')
+    if(!knownFoundation(method.foundationHash))throw new SetupError('1214 底座已变化，请核对原任务')
     if(method.checksHash!==checkHash())log('本作按精简前的验收方法建档，改按当前验收核对')
     const restored=restorePinned(input)
     const note=restored.length?'工坊已把 '+restored.join('、')+' 恢复为 1214 原版，本作改动请写在 Game.tsx、view.ts、rules.ts 等玩法文件中。':''
