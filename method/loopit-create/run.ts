@@ -10,9 +10,9 @@ import { creator } from './mcp.ts'
 import { publish } from './publish.ts'
 
 const help = [
-  'make <新目录> [创意] [--video 本地视频] [--from 原型文件或目录]',
+  'make <新目录> [创意] [--video 本地视频] [--from 原型文件或目录] [--canvas]',
   'frames <视频> [--at 秒] [--step 秒]',
-  'sync <V4 目录>',
+  'sync <V4 目录> [--accept 已合并的相对路径]',
   'preview <目录> | publish <目录> [--cover 图片] | status <目录> | tools',
 ]
 function frames(video:string,at?:string,step?:string) {
@@ -33,6 +33,7 @@ function frames(video:string,at?:string,step?:string) {
 async function main() {
   const {positionals:[cmd,path,...args],values}=parseArgs({allowPositionals:true,options:{
     video:{type:'string'},from:{type:'string'},cover:{type:'string'},at:{type:'string'},step:{type:'string'},help:{type:'boolean'},
+    canvas:{type:'boolean'},accept:{type:'string',multiple:true},
   }})
   if(!cmd || values.help)return help
   if(cmd==='tools')return creator((_call,list)=>list())
@@ -42,11 +43,11 @@ async function main() {
   if(cmd==='make'){
     const video=values.video && resolve(values.video)
     if(video)check(statSync(video).isFile(),'需要本地视频文件')
-    const result=make(dir,args.join(' ') || (video?'参考视频创作原创游戏':''),values.from && resolve(values.from))
+    const result=make(dir,args.join(' ') || (video?'参考视频创作原创游戏':''),values.from && resolve(values.from),values.canvas)
     return {...result,video,reference:video?frames(video):undefined}
   }
   check(!args.length && !values.from && !values.video,'仅 make 接受创意、原型和视频')
-  if(cmd==='sync')return sync(dir)
+  if(cmd==='sync')return sync(dir,false,values.accept)
   if(cmd==='preview' || cmd==='publish' || cmd==='status'){
     check(statSync(dir).isDirectory(),'请提供游戏目录')
     const result=await creator(call=>publish(dir,cmd,call,values.cover && resolve(values.cover)))

@@ -21,6 +21,8 @@ npm run -s create -- sync /tmp/cloud-fishing
 npm run -s create -- tools
 ```
 
+画布原型可在 make 后加 `--canvas`，把「跟手拖动、同房看到位置、松手提交、本人收到服务端回执后记首操」作为起点。玩法、界面和业务规则由 Claude 根据创意改写。手工合并完成可运行 `npm run -s create -- sync /tmp/cloud-fishing --accept src/App.tsx` 记录该文件已合并到当前底座。
+
 新作直接取工坊当前底座。更新本仓后再运行 sync，按上次底座摘要更新未改动文件。没有摘要的旧作尝试匹配 Git 历史。本地修改与上游变化重叠时保留本地文件，merge 列出需要合并的路径，retired 列出上游移除项。固定文件存在冲突时整组留给 Claude 合并。同步后在游戏目录用 `pnpm -s qa perf` 对比本机开发服的页面首屏内容绘制、就绪时间、长任务、帧间隔和常规 WebGL 绘制量。第二轮最多加入七个发送模拟位置的房间客户端。人数和可见昵称按实际记录，null 表示未测得。
 
 发布依赖已登录的 Creator 插件。优先用 Mac 当前工具包，也可用 `LOOPIT_CREATOR_ROOT` 指定插件根目录。`preview <目录>` 提交预览，`publish <目录>` 直接公开，`status <目录>` 查原版本。使用当前单个 Creator 身份。原项目带上 .loopit/local/project.json，切勿把旧作当新作。上传使用独立副本。若结果未明，保留 .loopit/local 下的原交付记录并核实。工具不调用工坊建档、双号发布、实验或推荐。

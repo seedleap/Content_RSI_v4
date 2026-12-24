@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { check, dockBound, id, parse, project, verifyReceipt, type Json } from '../../system/release/loopit.ts'
 import { copySource, digestSource, readJSON, withLock, writeJSON } from '../../system/workshop/files.ts'
 import { safeLine } from '../../system/workshop/runtime.ts'
@@ -11,10 +11,10 @@ const binding = '.loopit/local/project.json'
 const include=(name:string)=>!name.split('/').some(p=>
   /^(?:CLAUDE(?:\.local)?\.md|GEMINI\.md|\.gemini|\.github|\.loopit-inputs|\.mcp\.json|\.vscode|\.idea|\.netrc|credentials(?:\.json)?|auth\.json|config\.toml|reference\.(?:mp4|mov|webm|m4v|avi|mkv))$/i.test(p))
 
-type Commit={projectId:string, taskId:string, digest:string, build?:string, cdnUrl?:string}
+type Commit={projectId:string, taskId:string, digest:string, build?:string, cdnUrl?:string, warning?:string}
 type Journal={
   linking?:boolean
-  job?:{dir:string,projectId:string,base?:string,uploading?:boolean}
+  job?:{dir:string,projectId:string,base?:string,uploading?:{taskId:string,digest:string,dockUrl?:string}}
   commit?:Commit
 }
 
@@ -34,6 +34,36 @@ export async function publish(dir:string, mode:'publish'|'preview'|'status', cal
   return withLock(home, async()=>{
     const state:Journal=existsSync(record)?readJSON(record):{}
     const save=()=>writeJSON(record,state)
+    // Creator writes the preview receipt before finalizing the binding. Require
+    // both, even if stdout was lost after a successful commit.
+    function finish(upload:Json) {
+      const job=state.job!
+      const {taskId,digest,dockUrl}=job.uploading!
+      const workspace=join(home,job.dir), {projectId}=job
+      const committed=project(workspace)
+      check(upload.kind==='game.publication' && upload.status==='published' && upload.projectId===projectId &&
+        committed.projectId===projectId && committed.taskId===taskId && !existsSync(join(workspace,delivery)) &&
+        [upload.taskId,upload.task_id].every(n=>n==null || n===taskId),'Creator 未确认提交本次预览')
+      check(!dockUrl || dockBound(workspace,projectId,dockUrl),'预览缺少本次 Dock 绑定')
+      const before=project(dir)
+      check(before.projectId===projectId && (before.taskId===job.base || before.taskId===taskId),'上传期间原绑定已改变')
+      writeJSON(join(dir,binding),readJSON(join(workspace,binding)))
+      const warning=upload.descriptionDoc?.status==='missing' ? '请补齐 README.md' :
+        upload.runtimeBootstrap && !['ok','present'].includes(upload.runtimeBootstrap.status) ? '请检查 Runtime' : undefined
+      state.commit={projectId,taskId,digest,build:upload.buildId??upload.build_id,cdnUrl:upload.cdnUrl,warning}
+      delete state.job
+      save()
+    }
+    if(state.job){
+      const {dir:name,uploading}=state.job
+      check(/^upload-[a-zA-Z0-9]+$/.test(name) && lstatSync(join(home,name)).isDirectory(),'原交付路径无效')
+      if(uploading){
+        const receipt=join(home,name,'.loopit/publish-game.json')
+        check(existsSync(receipt),'上次上传结果未确认，先核对原交付 '+join(home,name))
+        finish(parse(readFileSync(receipt,'utf8')).result)
+        rmSync(join(home,name),{recursive:true,force:true})
+      }
+    }
     if(mode==='status'){
       const link=project(dir)
       const current=await call('get_release_status',{projectIds:[link.projectId]})
@@ -56,9 +86,7 @@ export async function publish(dir:string, mode:'publish'|'preview'|'status', cal
     check(!state.commit || state.commit.projectId===projectId,'原项目绑定已变化')
     const old=state.job
     if(old){
-      check(old.projectId===projectId && old.base===link.taskId && /^upload-[a-zA-Z0-9]+$/.test(old.dir),
-        '未完成的交付与原项目不符')
-      check(!old.uploading,'上次上传结果未确认，先核对原交付 '+join(home,old.dir))
+      check(old.projectId===projectId && old.base===link.taskId,'未完成的交付与原项目不符')
     }
     const workspace=mkdtempSync(join(home,'upload-'))
     try {
@@ -73,7 +101,7 @@ export async function publish(dir:string, mode:'publish'|'preview'|'status', cal
           const path=join(home,old.dir,delivery)
           if(existsSync(path))writeJSON(join(workspace,delivery),readJSON(path))
         }
-        const job:NonNullable<Journal['job']>={dir:workspace.slice(home.length+1),projectId,base:link.taskId}
+        const job:NonNullable<Journal['job']>={dir:basename(workspace),projectId,base:link.taskId}
         state.job=job
         save()
         if(old)rmSync(join(home,old.dir),{recursive:true,force:true})
@@ -95,26 +123,13 @@ export async function publish(dir:string, mode:'publish'|'preview'|'status', cal
           }
         }
         check(taskId,'未获得联机交付号')
-        job.uploading=true
+        job.uploading={taskId,digest,dockUrl}
         save()
-        const upload=await call('publish_game',{workspace})
-        const committed=project(workspace)
-        check(upload.kind==='game.publication' && upload.status==='published' && upload.projectId===projectId &&
-          committed.projectId===projectId && committed.taskId===taskId && !existsSync(join(workspace,delivery)) &&
-          [upload.taskId,upload.task_id].every(n=>n==null || n===taskId),'Creator 未确认提交本次预览')
-        check(!dockUrl || dockBound(workspace,projectId,dockUrl),'预览缺少本次 Dock 绑定')
-        const before=project(dir)
-        check(before.projectId===projectId && before.taskId===link.taskId,'上传期间原绑定已改变')
-        writeJSON(join(dir,binding),readJSON(join(workspace,binding)))
-        state.commit={projectId,taskId,digest,build:upload.buildId??upload.build_id,cdnUrl:upload.cdnUrl}
-        delete state.job
-        save()
-        check(upload.descriptionDoc?.status!=='missing' &&
-          (!upload.runtimeBootstrap || ['ok','present'].includes(upload.runtimeBootstrap.status)),
-          '预览已提交，请按 Creator 提示补齐 README.md 或 Runtime')
+        finish(await call('publish_game',{workspace}))
       }
-      const {digest:_,...receipt}=state.commit
+      const {digest:_,...receipt}=state.commit!
       if(mode==='preview')return {...receipt,status:'preview'}
+      check(!receipt.warning,'预览已提交，'+receipt.warning)
       const head=project(dir)
       check(head.projectId===projectId && head.taskId===receipt.taskId,'本次预览与项目绑定不符')
       const coverImage=cover??['png','jpg','jpeg','webp','gif'].map(ext=>join(dir,'cover.'+ext))
@@ -125,7 +140,7 @@ export async function publish(dir:string, mode:'publish'|'preview'|'status', cal
       const response=release.results?.[0]?.status==='unknown' ? await call('release_games',args) : release
       return {...receipt,...status(response,receipt)}
     } finally {
-      if(state.job?.dir!==workspace.slice(home.length+1))rmSync(workspace,{recursive:true,force:true})
+      if(state.job?.dir!==basename(workspace))rmSync(workspace,{recursive:true,force:true})
     }
   })
 }

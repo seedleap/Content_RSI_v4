@@ -62,7 +62,7 @@ function target(dir:string, name:string) {
   return file
 }
 
-export function sync(dir:string, initial=false) {
+export function sync(dir:string, initial=false, accept:string[]=[]) {
   checkFoundation(base)
   check(stat(dir)?.isDirectory(),'需要游戏目录')
   if(!initial)check(['src/useSession.ts','server/rules.ts','src/Game.tsx'].every(n=>existsSync(target(dir,n))),
@@ -80,10 +80,11 @@ export function sync(dir:string, initial=false) {
     const bytes=stat(dest) ? readFileSync(dest) : undefined
     const current=bytes && sha(bytes)
     const next=files[name]=sha(readFileSync(src))
-    if(current===next)continue
+    if(current===next || (bytes && accept.includes(name)))continue
     if(current===old[name] || (bytes && historical(name,bytes))) updated.push(name)
     else if(old[name]!==next)merge.push(name)
   }
+  for(const name of accept)check(names.includes(name) && existsSync(target(dir,name)),'请提供已合并的相对文件名 '+name)
   // Do not silently replace a locally customized member of a tightly coupled RoomKit.
   if(merge.some(n=>pinnedFiles.includes(n))){
     for(const name of updated.filter(n=>pinnedFiles.includes(n))){
@@ -106,7 +107,7 @@ export function sync(dir:string, initial=false) {
     guide:join(dir,'INTEGRATION.md')}
 }
 
-export function make(dir:string, prompt:string, from?:string) {
+export function make(dir:string, prompt:string, from?:string, canvas=false) {
   check(prompt.trim() || from,'需要创意、视频或原型')
   if(from)check(stat(from)?.isDirectory() || stat(from)?.isFile(),'原型路径无效')
   if(!stat(dir)) mkdirSync(dir,{recursive:true})
@@ -119,7 +120,13 @@ export function make(dir:string, prompt:string, from?:string) {
     copyFileSync(binding,join(local(dir),'project.json'))
   }
   const {updated,...result}=sync(dir,true)
+  // A working example is a starting point for the author's own gameplay files.
+  // Keep the stock base hashes so sync preserves the game after it is edited.
+  if(canvas){
+    const example=join(import.meta.dirname,'canvas')
+    for(const name of entries(example))copyFileSync(join(example,name),target(dir,name))
+  }
   writeJSON(join(local(dir),'brief.json'),{prompt,from})
-  return {...result, installed:updated.length, prompt, from,
+  return {...result, installed:updated.length, prompt, from, canvas,
     edit:['src/Game.tsx','src/view.ts','server/shared/protocol.ts','server/rules.ts']}
 }
