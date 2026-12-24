@@ -25,6 +25,8 @@ description: 在当前 Claude 会话把一句创意、可选参考视频或已�
 - `server/shared/protocol.ts` 定义输入，`server/rules.ts` 校验与结算，`src/view.ts` 只映射本人进度。默认单人即玩，同房玩家有可见、能回应的轻互动。参考 SharedScene 用 publishPose、latest 和 presence.draw，不对远端位置二次平滑。碰撞、抢夺、胜负要由服务端额外裁定。练习只反馈，正式确认后记 firstAction 和里程碑。成长用 cloudSave，离开和销毁时 flush。
 - 在作品目录运行 `pnpm install`、`pnpm --dir server install`、`pnpm dev`，沿用终端打印的地址。共享电脑用静音无头浏览器。可用 `pnpm -s qa core room perf` 看真实触控、双端回座、性能数据，按需补 qa/game.mjs 的 together 和 loop。数字仅供优化，区分开发服模拟与真机。
 
+Creator 在首条快照之前也会调用 `toView(undefined, sessionId)`。使用 `room?.details?.get(sessionId)` 等空值保护，有进度的游戏此时保持 loading。在游戏装好依赖后，可用 `node --experimental-strip-types "$V" room "$GAME"` 直接跑官方本地双人检查，无需登录或上传。
+
 ## 一句话发布
 
 在游戏根目录写玩家能看懂的 README.md 和 release.en.json（英文 title、description）。封面用作品画面的 cover.png 或 `--cover "$IMAGE"`。把视频、草图和临时文件放在游戏外。

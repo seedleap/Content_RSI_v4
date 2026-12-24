@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import test, { type TestContext } from 'node:test'
 import { canCreate, local, make, sync } from '../../method/loopit-create/base.ts'
 import { creator, type Call } from '../../method/loopit-create/mcp.ts'
@@ -34,6 +35,22 @@ test('prompt only, optional video, independent of factory and tool login',t=>{
   assert.equal(result.reference.video,video)
   assert.equal(result.prompt,'视频与创意')
   assert.equal(existsSync(join(root,'next','review.mp4')),false)
+})
+
+test('canvas view handles the first empty snapshot, filters seats and repairs the original example',async t=>{
+  const dir=directory(t)
+  make(dir,'drag',undefined,true)
+  const path=join(dir,'src/view.ts')
+  const {toView}=await import(pathToFileURL(path).href)
+  assert.deepEqual(toView(undefined,'nobody'),{progress:'ready',receipt:0})
+  assert.equal(toView({details:new Map([['me',{receipt:'7'}],['other',{receipt:'5'}]])},'me').receipt,7)
+  const fixed=readFileSync(path,'utf8')
+  const original=fixed.replace(/  \/\/ Creator also calls.*\n/,'').replace('room?.details','room.details')
+  writeFileSync(path,original)
+  assert.deepEqual(sync(dir).updated,['src/view.ts'])
+  assert.equal(readFileSync(path,'utf8'),fixed)
+  writeFileSync(path,fixed+'\n// custom')
+  assert.deepEqual(sync(dir).updated,[])
 })
 
 test('sync refreshes pristine files, preserves customized gameplay and reports real overlap',t=>{
