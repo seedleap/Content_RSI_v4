@@ -41,7 +41,7 @@ export function bind(g:Game, id?:string){
   g.threadId=id
 }
 
-// blind 在接入后自动盲玩，make 总是开启。提示词都随方法记录固定。
+// blind 在接入后盲玩一次，仅 make --blind 开启。选择和提示词都随方法记录固定，后台制作与续作照此执行。
 export function create(root:string,link:string,actor:Actor,opts:{id?:string,localOnly?:boolean,card?:string,blind?:boolean}={}){
   const video=localVideo(link), url=video?'':reviewLink(link)
   mkdirSync(root,{recursive:true})

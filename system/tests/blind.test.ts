@@ -85,7 +85,7 @@ function production(t:TestContext, blind = true) {
 }
 const isReply = (req:Request) => req.thread === A && req.prompt.includes('试玩会话 ID')
 
-test('make records the verbatim blind prompt with the method, and older productions have no blind step', t => {
+test('a production records the verbatim blind prompt only when blind play is on', t => {
   assert.equal(readFileSync(join(repo, 'method/prompts/blind.md'), 'utf8').trim(), sentence)
   const on = production(t), off = production(t, false)
   assert.equal(readMethod(on.dir, on.g.run.methodId).blind, sentence)
@@ -147,7 +147,7 @@ test('the original session may keep the game as it is, and the checks run unchan
   assert.match(events(), /原会话看过盲玩反馈，未改动作品/)
 })
 
-test('a production made before blind play keeps its old turns', async t => {
+test('a production without blind play goes from integration straight to the checks', async t => {
   const {g, dir} = production(t, false)
   const game = launcher(t)
   const {engine, calls} = sessions()

@@ -139,7 +139,8 @@ try{
   // stops the repair. Each time `resume` continues the same game in the same
   // session and workspace, until the single repair passes the real checks.
   writeFileSync(join(root,'interrupts'),'create kill\nintegrate drop\nrepair sigint\n')
-  const crashed=start('make',review,'--local-only')
+  // The recorded --blind carries through every resume below.
+  const crashed=start('make',review,'--local-only','--blind')
   assert.equal(crashed.signal,'SIGKILL')
   const [gameId,...others]=readdirSync(games)
   assert.deepEqual(others,[])
