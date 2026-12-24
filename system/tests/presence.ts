@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chromium, type Browser, type Page } from 'playwright'
+import { chromium, type Browser, type Locator, type Page } from 'playwright'
 import { openGame } from '../workshop/check.ts'
 import { cleanEnv } from '../workshop/runtime.ts'
 
@@ -54,8 +54,18 @@ async function firstJoin(browser:Browser, url:string, link:Link) {
     await page.goto(url, {waitUntil:'domcontentloaded', timeout:45000})
     await mode(page, 'practice', 12000)
     await notice(page)
+    // 试玩里走到一处并记住场景元素，转正式后应是同一个场景、同一个位置。
+    const {width, height} = page.viewportSize()!
+    const spot = {x:.62, y:.66}
+    await page.touchscreen.tap(Math.round(spot.x * width), Math.round(spot.y * height))
+    await page.locator('[data-local-actor]').evaluate(el => { (window as unknown as {__scene:Element}).__scene = el.parentElement! })
     await link('online')
     await mode(page, 'live')
+    const own = page.locator('[data-actor]')
+    await own.waitFor({state:'visible', timeout:8000})
+    assert.ok(await own.evaluate(el => el.parentElement === (window as unknown as {__scene:Element}).__scene), '试玩转正式时场景被重建')
+    const carried = await position(own)
+    assert.ok(Math.abs(carried.x - spot.x) < .02 && Math.abs(carried.y - spot.y) < .02, '试玩转正式后没有从原位置接着走：' + JSON.stringify(carried))
     const {before, after} = await reconnect(page, link, 1100)
     assert.equal(after, before, '短暂掉线后没有恢复原房间')
     assert.deepEqual(errors, [])
@@ -163,6 +173,11 @@ async function managedRetry(browser:Browser, url:string, link:Link) {
   } finally { await context.close() }
 }
 
+// 角色在舞台上的比例坐标，与 SharedScene 的 left、top 一致。
+const position = (actor:Locator) => actor.evaluate(el => {
+  const body = el.getBoundingClientRect()
+  return {x:(body.left + body.width / 2) / innerWidth, y:body.top / innerHeight}
+})
 type Actor = { id:string, name:string, x:number, y:number }
 
 // Check the rendered actors as well as the labels. Each phone has a different viewport.
@@ -207,12 +222,13 @@ export async function checkSharedScene(cwd:string, home:string) {
         await label.waitFor({state:'visible'})
         const id = await label.getAttribute('data-lp-head')
         assert.ok(id)
-        return {page,id}
+        // 出生点随机错开，以画面上的实际位置为准。
+        return {page,id,...await position(page.locator('[data-actor="'+id+'"]'))}
       }
-      const {page:a,id:first} = await join(400,580)
+      const {page:a,id:first,...home} = await join(400,580)
       const score = (page:Page, value:number) => page.locator('[data-probe-tap]')
         .filter({hasText:new RegExp('^'+value+'$')}).waitFor({state:'visible',timeout:8000})
-      const one = {id:first, name:'Player 1', x:.14, y:.4}
+      const one = {id:first, name:'Player 1', ...home}
       await scene(a,first,[one])
       one.x = .66
       one.y = .56
@@ -221,9 +237,9 @@ export async function checkSharedScene(cwd:string, home:string) {
       await score(a,1)
       one.name = '松果🍃'
       await scene(a,first,[one])
-      const {page:b,id:second} = await join(320,568)
+      const {page:b,id:second,...away} = await join(320,568)
       assert.notEqual(first,second)
-      const two = {id:second, name:'Player 2', x:.38, y:.4}
+      const two = {id:second, name:'Player 2', ...away}
       const both = () => Promise.all([scene(a,first,[one,two]),scene(b,second,[one,two])])
       await both()
       await b.locator('[data-probe-tap]').tap()

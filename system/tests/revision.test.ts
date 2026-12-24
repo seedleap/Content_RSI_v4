@@ -142,8 +142,8 @@ function setup(auditRevision?: typeof audit){
     run:(...args:string[])=>revise(dir,args,new AbortController().signal,()=>{},deps)}
 }
 
-// 依次为 SDK retry 前、对方移动改为底座回放前的底座。
-for(const before of ['10f83fa91f5d11e4c7b9cc9994fe864990d4e741','7b112c1'])
+// 依次为 SDK retry 前、对方移动改为底座回放前、试玩转正式改为不重建场景前的底座。
+for(const before of ['10f83fa91f5d11e4c7b9cc9994fe864990d4e741','7b112c1','2bc4c74'])
 test('改版只接受与原签收一致的整套旧版 1214，保留原作，发布续办不覆盖底座 '+before.slice(0,7),async t=>{
   if(spawnSync('git',['cat-file','-e',before+'^{commit}'],{cwd:repo}).status!==0)
     return t.skip('浅克隆未包含这一版历史底座')

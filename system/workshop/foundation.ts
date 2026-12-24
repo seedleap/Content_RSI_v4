@@ -35,6 +35,8 @@ const changedPinned = (dir:string, reference=base) => pinnedFiles.filter(name =>
 const beforeSdkRetry='40ab382efd9376b9f01a8c55ee12d10ccdb4537a1dbe58789668cf04a04c85c3'
 // 7b112c1（对方移动改为底座回放前）的完整固定文件集合，用法同上。
 const beforePoseTrack='6595a544cfe67beffaa4210bb29827d7128b76c6e6cd7ba8a35b82241d9caafe'
+// 2bc4c74（试玩转正式改为不重建场景前）的完整固定文件集合，用法同上。
+const beforeOneScene='e7088dccc01be5bcfe00d73a9b63a270172ad128a4d88c174cb30aa16a782992'
 const previousEvents='9325b62e71ff8e28e15b9bf13900ec5a7563903dd076ef320535cebac01db88f'
 const positiveOnly='77c075507ad9a0892ba2aaca535f3a012cf940cf47e8e911e5be025fa5116627'
 const pairedRoom='119d39e3a9b5f1d854648782e87e2e23543715215ba34e5b4a172d0bd6ba4f32'
@@ -52,7 +54,7 @@ function revisionReference(current?:string) {
   const hash=fingerprint(current,events)
   if(!older(hash) && hash!==fingerprint(base,events))return base
   const digest=sha(JSON.stringify(pinnedFiles.map(name=>[name,name===events?previousEvents:fingerprint(current,name)])))
-  return digest===beforeSdkRetry || digest===beforePoseTrack || changedPinned(current).every(n=>n===events) ? current : base
+  return [beforeSdkRetry,beforePoseTrack,beforeOneScene].includes(digest) || changedPinned(current).every(n=>n===events) ? current : base
 }
 export function upgradeOutcomeEvents(work:string, file=events) {
   if(older(fingerprint(work,file)))copyFileSync(join(base,events),join(work,file))

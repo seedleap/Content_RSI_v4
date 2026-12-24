@@ -134,12 +134,10 @@ export function useSession(assetsReady: boolean) {
   const canMove = active && !entry.exited && (!connected || inRoom)
   const mode = canAct ? 'live' : canMove ? 'practice' : 'blocked'
 
-  // 只保留当前场景。首次正式开局才创建结算状态，回座沿用原来的状态。
-  const scene = (play?: ReturnType<typeof createPlay>) => ({
-    play, input: createPrejoinPractice<Input>(send, controls.onInputReset, play),
-  })
-  const [{ play, input }, setScene] = useState(() => scene())
-  if (canAct && !play) setScene(scene(createPlay()))
+  // 试玩和正式局共用一个场景与操作入口。首次正式开局才创建结算状态，回座沿用原来的状态。
+  const [input] = useState(() => createPrejoinPractice<Input>(send, controls.onInputReset))
+  const [play, setPlay] = useState<ReturnType<typeof createPlay>>()
+  if (canAct && !play) setPlay(createPlay())
 
   // 空昵称由房间按座位命名。每个座位仅有一次补名机会，只提交真实资料。
   useEffect(() => {
@@ -156,12 +154,10 @@ export function useSession(assetsReady: boolean) {
       if (document.hidden || navigator.onLine === false) return false
       return opening ? !state?.me : !!state?.me && state.phase === (ended ? 'ended' : 'playing')
     }))
-  useLayoutEffect(() => {
-    if (play) controls.reset()
-    return controls.onInputReset(input.reset)
-  }, [controls, input, play])
+  useLayoutEffect(() => controls.onInputReset(input.reset), [controls, input])
   useLayoutEffect(() => {
     play?.connect(progress === 'ready')
+    input.attach(play)
     input.setMode(mode, inRoom)
     if (active && !canMove) controls.reset()
     return () => input.setMode('blocked')
