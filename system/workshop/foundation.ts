@@ -2,7 +2,7 @@ import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSy
 import { dirname, join } from 'node:path'
 import { copySource, digestSource, repo, sha } from './files.ts'
 
-const base = join(repo,'method/foundation/1214')
+export const base = join(repo,'method/foundation/1214')
 
 export function checkFoundation(dir:string) {
   for (const name of ['INTEGRATION.md','server/rules.ts','server/dev.mjs',

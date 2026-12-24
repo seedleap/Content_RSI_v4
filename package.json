@@ -10,6 +10,7 @@
     "revise": "node --experimental-strip-types system/cli.ts revise",
     "playtest": "node --experimental-strip-types system/playtest.ts",
     "v4": "node --experimental-strip-types system/cli.ts",
+    "create": "node --experimental-strip-types method/loopit-create/run.ts",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck",
     "test": "node --experimental-strip-types --test system/tests/*.test.ts",
