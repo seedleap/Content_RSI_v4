@@ -91,6 +91,14 @@ function serviceFailure(error:unknown) {
   const e=error as {code?:unknown,message?:unknown,fix?:unknown}
   const raw=typeof e?.code==='string'?e.code.trim():''
   const token=/^[a-zA-Z][a-zA-Z0-9_.-]{0,79}$/.test(raw)?raw.toUpperCase().replace(/[.-]/g,'_'):''
+  if(token==='NOT_PUBLISHABLE'){
+    // These service messages are distinct preconditions. Never retain the free text or infer retry authority.
+    const message=typeof e.message==='string'?e.message.trim():''
+    const reason=message==='A newer version of this game is still being built or delivered.'?'task_running':
+      message==='The build of this version is still being prepared.'?'artifacts_pending':
+      /^This game has no playable build to publish \((no_build|task_failed|task_deleted|artifacts_invalid|multiplayer_required)\)\.$/.exec(message)?.[1]
+    return reason?{code:token,blockReason:reason}:{code:token}
+  }
   if(knownReleaseCodes.has(token))return {code:token}
   const http=/^HTTP_([45]\d\d)$/.exec(token)
   const words=token.split('_')
@@ -187,7 +195,8 @@ export class CommandFailure extends Error {
     }
     const hints=d.releaseResult && 'topics' in d.releaseResult ? d.releaseResult.topics?.join('/') : undefined
     const tag=d.releaseResult && 'codeTag' in d.releaseResult ? d.releaseResult.codeTag : undefined
-    const detail=[d.releaseResult?.status,d.releaseResult?.code,hints,tag,d.dockFailure,d.code,d.httpStatus && 'HTTP '+d.httpStatus,d.exitCode===undefined?undefined:'退出码 '+d.exitCode,d.signal,d.elapsedMs+' ms']
+    const block=d.releaseResult && 'blockReason' in d.releaseResult ? d.releaseResult.blockReason : undefined
+    const detail=[d.releaseResult?.status,d.releaseResult?.code,block,hints,tag,d.dockFailure,d.code,d.httpStatus && 'HTTP '+d.httpStatus,d.exitCode===undefined?undefined:'退出码 '+d.exitCode,d.signal,d.elapsedMs+' ms']
     super(d.tool+' '+d.command+' '+reasons[d.reason]+'（'+detail.filter(Boolean).join('，')+'）')
     this.name='CommandFailure'
     this.diagnostic=d

@@ -306,7 +306,11 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
     base:r.base.digest,feedback:join(path,'feedback.md'),candidate:r.next?.digest,previous:r.phase==='done'?old:undefined,
     releases:activeTargets(r).map(target=>{
       const x=latest(dir,target)
+      const err=x?.diagnostic?.releaseResult
       return {target,project:x?.projectId,task:x?.taskId,status:x?.status,step:x?.step,
+        ...(x?.readiness ? {readiness:x.readiness.stage} : {}),
+        ...(err?.code==='NOT_PUBLISHABLE' ? {releaseCode:err.code,
+          blockReason:'blockReason' in err ? err.blockReason : undefined} : {}),
         candidate:!!r.next && x?.runId===r.next.runId && x?.digest===r.next.digest}
     })})
   if(v.status || v.card || v.plain || v.restore || prior)return info()

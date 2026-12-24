@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
-import { CommandFailure } from './diagnostics.ts'
+import { CommandFailure, releaseResult } from './diagnostics.ts'
 import type { ReleaseTags } from './revs.ts'
 
 export type Target = 'staging' | 'prod'
@@ -111,6 +111,8 @@ export function commands(home:string, temp:string, signal?:AbortSignal, binary=p
       throw new CommandFailure(tool,args[0],performance.now()-start,e,stopped,releaseProject)
     }
     // 部分版本的工具将错误放在 JSON 中，进程仍正常退出。
+    if(tool==='loopit' && args[0]==='release' && releaseResult(result.stdout,releaseProject))
+      throw new CommandFailure(tool,'release',performance.now()-start,{code:0,stdout:result.stdout},'command',releaseProject)
     if(tool==='loopit' && (args[0]==='publish'||args[0].startsWith('deploy-'))){
       let response
       try { response=parse(result.stdout) } catch { response=null }

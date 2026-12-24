@@ -49,7 +49,7 @@ export function latest(gameDir:string, target:Target) {
 // 仅在作品写锁下调用。所有外部写入前先落盘，重启只检查已有任务。
 export async function publishTarget(product:Product, target:Target, account:{home:string;profile:string;accountId?:string},
   binary:string|undefined, signal:AbortSignal, report:Report, waitMs:number, refresh:boolean, tools=commands,
-  opts?:{singleProd?:boolean}) {
+  opts?:{singleProd?:boolean},reader=tools===commands?productionReader:undefined) {
   const {dir:gameDir,gameId,digest,runId,methodId,listing,listingDigest,cover,coverDigest}=product
   const {home,profile}=account
   const singleProd=!!opts?.singleProd && target==='prod'
@@ -75,9 +75,10 @@ export async function publishTarget(product:Product, target:Target, account:{hom
       check(prev.dock==='bound','原任务未确认 Dock 绑定，请核对原始回执')
     if(prev.status==='live' && same && !refresh)return prev
   }
-  const probe=singleProd && prev?.status==='live' && product.candidate && !cover && !listing &&
-    account.accountId && account.accountId!=='explicit' && tools===commands
-      ?await productionReader(account.accountId,profile,binary):undefined
+  // An update can have a staging release, cover and listing and still be awaiting delivery on prod.
+  const probe=target==='prod' && prev?.status==='live' && product.candidate &&
+    account.accountId && account.accountId!=='explicit' && reader
+      ?await reader(account.accountId,profile,binary):undefined
   const temp=realpathSync(mkdtempSync(join(tmpdir(),'Content_RSI_v4-release-')))
   const source=join(temp,'game')
   function append(state:Receipt) {
@@ -105,8 +106,8 @@ export async function publishTarget(product:Product, target:Target, account:{hom
   async function submit(state:Receipt,call:ReturnType<typeof commands>['call']) {
     // The Creator CLI reads this binding when --project is omitted. Only the just-committed task is eligible.
     verifyReleaseLink(source,state)
-    if(singleProd && prev?.status==='live' && product.candidate && !cover && !listing){
-      // Single-account updates with no listing changes only. A status read is not an upload.
+    if(prev?.status==='live' && product.candidate && (probe || (singleProd && !cover && !listing))){
+      // Read only until the exact production delivery and public baseline are confirmed.
       state.step='release-preflight'
       save(state)
       if(probe){
@@ -131,6 +132,7 @@ export async function publishTarget(product:Product, target:Target, account:{hom
       verifyReleaseLink(source,state)
     }
     // Persist before sending. From here a lost reply can only be resolved by status.
+    signal.throwIfAborted()
     state.step='release'
     save(state)
     const releaseArgs=['--visibility','public','--allow-remix','false']
@@ -153,6 +155,8 @@ export async function publishTarget(product:Product, target:Target, account:{hom
       if(!uncertainUpload(state.diagnostic))state.resumeBlocked=true
     }
     save(state,true)
+    if(state.step==='release-preflight' && state.diagnostic?.code==='delivery_not_ready')
+      throw new Error('原交付尚未证实就绪（'+state.readiness?.stage+'），未调用 release。请核原任务，不要重复上传。')
     throw new Error(state.step+' 阶段未确认，禁止自动重发。'+(diagnosticOf(e) ? (e as Error).message : '请先核对平台记录。'))
   }
   try {
