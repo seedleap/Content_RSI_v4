@@ -59,6 +59,68 @@ play?.finish()  // 动作结束或取消时
 - 入座即可互见。读档没成功前只允许试玩。`onError` 收到 load 时把 progress 设为 retrying，底座不显示提示，读到后在原场景转为正式局。`isSuperseded()` 为真说明同一账号已从别处打开，本页不能再存档，返回 failed，底座会提示重进。只有明确读到空档才启用新档，不能把异常当成空档。拒绝过期写入，旧请求晚到不得覆盖新进度。读档超时不应触发换房。
 - 在本地模拟登录玩家，测试首次空档、正式操作、退出重进、跨用户隔离、无响应和迟到回执。工坊验收不连接云存档，读写与重进只由这些测试覆盖，在 README 标为会话自测。游客进房与模拟读写不能替代线上登录复测。发布由工坊统一部署并核对绑定。
 
+## 内购（按需）
+
+只在用户要求内购时接入。没有要求就保持底座原样，不要创建 `public/commerce.json`，本节其余内容可以跳过。
+
+付款、扣币和到账由平台负责，底座负责把到账换成权益。作品只写三样：卖什么、长什么样、买到后玩法里发生什么。
+
+```text
+商店 buy() → App 收银台扣 Loopit 币 → 平台发货到付费余额
+  → 玩家本人的会话核销并存记录（backend/src/commerce.ts）→ 房间读记录（server/commerce.ts）→ 本作的 apply 生效并进存档
+```
+
+### 接入步骤
+
+1. 运行 `node scripts/commerce.mjs init`，得到商品表 `public/commerce.json`、后端入口 `backend/src/extend.ts` 和商店起步样式 `src/Shop.tsx`。这三个文件归本作所有。
+2. 改商品表。价格是 Loopit 币，80 币约 0.5 美元。商品图放在 `public/assets/` 下，写成 `public/assets/image/crown@r1.png` 这样的路径，备好后把 `enabled` 改为 true。商品名和说明用英文，五种语言的文字写在 Shop.tsx。
+3. 分清两类资产。**永久**的什么都不用声明，买一次一直拥有。**用掉就没有**的，如金币包，在 `extend.ts` 的 `consume` 里列出资产编号。每件商品只发 1 份，1 份值多少写在 `apply` 里。
+4. 在 `server/rules.ts` 用 `withCommerce` 包住玩法，写 `apply`。
+5. 在 `src/view.ts` 从 `../server/shared/purchases` 引用 `purchasesOf`，返回 `purchases: purchasesOf(state, sessionId)`。view.ts 会被官方房间检查单独加载，不能引用 `src/` 里的其他模块，刚入座时 `state` 可能还是空的。再在 `src/Game.tsx` 调用一次 `useCommerce(game, game.view?.purchases)`，把结果交给商店。
+
+```ts
+// server/rules.ts
+export const rules = withPresence(withCommerce(gameplay, {
+  // 每次收到整份权益。永久商品按整份覆盖，退款后会少。
+  apply(state, id, { owned, granted }) {
+    const seat = seats.get(id)
+    if (!seat?.loaded) return false              // 本人存档还没读到，底座稍后再来
+    seat.crown = !!owned.gold_crown
+    // 消耗品：把没进存档的份数换成内容，并把已领份数写进同一份存档。
+    const { items, claimed } = claim(seat.save.claimed, granted)
+    for (const { asset, count } of items) if (asset === 'coin_ticket') seat.save.coins += 500 * count
+    if (items.length) { seat.save.claimed = claimed; seat.saver.markDirty(); seat.saver.commit() }
+  },
+}))
+```
+
+### 规则
+
+- **消耗品必须有云存档。** `claimed` 和发放的内容写在同一份存档里，存成了就不会再发，没存成下次会重新算出来。没有存档的作品只卖永久商品。
+- **权益只由房间生效。** 页面不加币、不解锁，也不根据 `delivered` 自己发货。商店按 `product.state` 显示：`available` 可买，`pending` 上一笔没有结论，`owned` 已付款正在生效，`active` 已生效。
+- **购买只调用 `commerce.buy(id)`**，不另做确认弹窗。用 `outcomeText(结果)` 显示返回值，里面的“没有扣费”只用在确定没有提交的结果上。
+- 试玩和断线练习时不能付款，购买按钮按 `commerce.canBuy` 禁用。不要用商店打断开局、强制弹出或挡住核心操作。
+- 上线后不改资产编号和类别，不删已卖过的资产。改价格或发放内容时把 `product_version` 加 1，只改文字和图片不用加。
+- 老 App 和外部浏览器不能付款，`buy` 返回 `unavailable`，其余玩法照常。
+
+### 本机跑通
+
+有 `public/commerce.json` 时，`pnpm dev` 自动启用本机模拟平台：每台浏览器一个模拟账号，付款时弹出测试收银台，可以确认、取消或拒绝，不产生真实订单。云存档也接到同一个模拟平台，数据在内存里，重启清空。地址后加 `?local_uid=1001` 可指定账号。
+
+`pnpm -s qa shop` 核对取消不扣、付款后生效、同房他人不受影响、重进后还在。它按标记操作：商店入口标 `data-lp-shop`，购买按钮标 `data-lp-buy="商品编号"`、`data-lp-state={product.state}`，消耗品再标 `data-lp-consumable`。入口要先走别的步骤时写 `qa/game.mjs` 的 `shop`。卖消耗品时要写 `ledger`，它会核对到账且重进不重复。
+
+`node scripts/commerce.mjs check` 核对商品表和接线，`pnpm build` 会自动运行。真实扣币、App 收银台和线上到账不在本机范围内，写进 README 的未验证项。
+
+### 埋点
+
+`useCommerce` 会上报下面三个事件，在 `telemetry.json` 登记：
+
+```json
+{"eventType":"gameplay_shop_open","elementId":"shop","when":"conditional","fields":[],"meaning":"打开商店"}
+{"eventType":"gameplay_purchase_start","elementId":"shop","when":"conditional","fields":["product","price"],"meaning":"点击购买，价格为 Loopit 币"}
+{"eventType":"gameplay_purchase_result","elementId":"shop","when":"conditional","fields":["product","price","outcome"],"meaning":"收银台返回的结果。成交和收入以平台订单为准"}
+```
+
 ## 双指验收
 
 - 摇杆用 `motion.bindPointer`，独立的即时动作按钮可用 `const off = game.bindAction(button, press, end)`。每次按下只触发一次 `press()`，可选的 `end(cancelled)` 清理长按。取消、丢失捕获或输入重置时不能结算蓄力。控件拆除或替换前调用 `off()`。不要再给同一动作绑定 click 委托。自定义输入也须按 pointerId 分开，副指没有 click 也要响应。不要全屏补发点击，购物和滚动列表保留原来的确认方式。
@@ -131,7 +193,8 @@ game.track('action_result', 'drop', { height })
 
 - `pnpm -s qa` 跑完底座的通用自测，`pnpm -s qa room layout` 只跑指定套件，`pnpm -s qa --list` 列出套件。每个套件用独立的本机房间和浏览器，终端只回一行结论。明细、截图和拼图在 `.screenshots/qa/`，这个目录不进封存。未通过时先看那一行，需要时再看 `<套件>.log` 和失败截图。
 - 通用套件只依赖底座的标记和事件，不含玩法假设，接入后不写任何代码就能跑。`core` 按 `data-lp-enter` 和 `data-lp-core` 真实触控，核对就绪、底座事件和首个核心操作只记一次，规则与工坊签收前的回放相同。`room` 让两台独立手机同房，核对互见昵称、刚进房断线回原座和离开后消失。`full` 按本作自定的人数核对满房、超员分房和满房断线回座。`offline` 核对连不上和掉线时可练习、练习不记首操、恢复后回原房。`layout` 走五种语言、三档尺寸、卡片和全屏，全屏时模拟带刘海手机的安全区，每档尺寸出一张拼图，有问题的格子标红。
-- 本作专属的部分写在 `qa/game.mjs`，都是可选钩子。`loop` 在正式局完成一次核心循环，`practice` 在练习中做同样的操作，`ledger` 返回本人正式进度的可比较快照，`together` 核对两台同房手机之间的一次互动，`screens` 列出首屏之外要核对五种语言的界面，`dom` 在界面由 DOM 绘制时开启按钮在屏内、可点、不溢出的检查，`skip` 写明原因后跳过确实不适用的套件。没有提供的钩子会在结论里写明哪一步没有核对。
+- 开启内购的作品多一个 `shop` 套件，见“内购（按需）”。没开启时不会列出。
+- 本作专属的部分写在 `qa/game.mjs`，都是可选钩子。`loop` 在正式局完成一次核心循环，`practice` 在练习中做同样的操作，`ledger` 返回本人正式进度的可比较快照，`together` 核对两台同房手机之间的一次互动，`screens` 列出首屏之外要核对五种语言的界面，`dom` 在界面由 DOM 绘制时开启按钮在屏内、可点、不溢出的检查，`shop` 打开商店，只在入口不是一次点按时需要，`skip` 写明原因后跳过确实不适用的套件。没有提供的钩子会在结论里写明哪一步没有核对。
 - 通用套件覆盖不到的玩法写成 `qa/own/<名字>.mjs`，默认导出 `async kit => {}`，用 `pnpm -s qa <名字>` 运行，和通用套件共用房间、日志和结论格式。拖牌、长按、双指组合、帧率、镜头和声音这类检查都放这里，写法和数量由本作决定。没有摇杆或角色的玩法不需要为套件补这些控件。
 - `kit` 的常用能力：`phone({ locale, width, height })` 开一台竖屏手机，默认 400×580，与工坊验收的视口相同，宿主语言与浏览器语言一致。`enter(page)` 进到正式局就绪。`stage(page)` 读底座标记给出的模式、房间、人数、昵称、语言和当前的核心操作标记。`events(page, 类型)` 读经底座上报的事件及字段。`tap` 和 `gesture` 是真实的单指点按、按住和拖动，`fingers` 是多指。`link('drop' | 'online')` 切换本机房间的网络，`reconnect(page)` 只断开一台手机并等它回座，`client()` 加一个不开页面的房间客户端。`fullscreen(page, 开关)` 走宿主的全屏切换，`shot` 和 `sheet` 截图和拼图。测试页面不接开发服的热更新，改完代码可以直接跑。
 - 套件默认用本机的 Google Chrome，`LP_QA_BROWSER` 可换成其他通道，`LP_QA_TIMEOUT` 调整单个套件的秒数上限，默认 300。改完个别语言后复查，用 `LP_QA_LANGUAGES=en-US,pt-BR` 只跑其中几种，交付前仍要跑全五种。
@@ -144,4 +207,4 @@ game.track('action_result', 'drop', { height })
 - 运行 pnpm install --frozen-lockfile、pnpm build、pnpm dev。工坊会另开本地开发服，核对两台手机同房并回放首个核心操作。首次连不上时进入练习、短断网后恢复原房、长断网后自动重连进新房间由底座回归测试覆盖，本作的断线表现用 `pnpm -s qa offline` 自测。试玩动作中途读档成功、旧回调不生效、正式首操只记一次和掉线回座保留正式场景由制作会话自测，写入 README。
 - pnpm dev 每次启动都换网页端口和房间端口，以终端打印的地址为准。服务端规则不会热更新，改完要重启，再用新打印的地址重新打开页面。页面一直停在“重连中”，通常是开发服已经停止或页面还是旧地址，不是玩法问题。
 - 签收前工坊会在验收副本上运行部署使用的官方 check-room.mjs，检查数据库读写和双人房间，未通过不签收。每个 createSaver 都要在对应玩家离开、房间销毁或回合结束时执行 flush()。遇到 saver_missing_flush，按提示定位创建点，核对退出路径确实写完该对象的存档，复测离开、回座和换房后的进度。
-- 以下底座文件须与原版逐字节一致，验收逐个比对：src 下的 events.ts、useSession.ts、startupTiming.ts、trial-schema.ts、room-digest.ts、continuity.ts、prejoinPractice.ts、RoomNotice.tsx、presence.ts 和 room/ 全部文件，server 下的 game.ts、presence.ts、cloudSave.ts、cloudSave.test.ts、dev.mjs、room/ 全部文件和 shared/pose.ts，以及 backend/src/handler.ts、backend/dock.indexes.json、scripts/check-workshop.mjs。首次验收发现改动时，工坊放回原版，由原会话把本作改动移到玩法文件。
+- 以下底座文件须与原版逐字节一致，验收逐个比对：src 下的 events.ts、useSession.ts、startupTiming.ts、trial-schema.ts、room-digest.ts、continuity.ts、prejoinPractice.ts、RoomNotice.tsx、presence.ts 和 room/ 全部文件，server 下的 game.ts、presence.ts、cloudSave.ts、cloudSave.test.ts、dev.mjs、room/ 全部文件和 shared/pose.ts，以及 backend/src/handler.ts、backend/dock.indexes.json、scripts/check-workshop.mjs。内购部分同样保持原版：src/commerce.ts、src/dock/ 的 index.ts 和 bootstrap.ts、server/commerce.ts、server/shared/purchases.ts、server/localDock.mjs、backend/src/commerce.ts、scripts/commerce.mjs。本作自己的后端接口写在 backend/src/extend.ts，不能删除。首次验收发现改动时，工坊放回原版，由原会话把本作改动移到玩法文件。

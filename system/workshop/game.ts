@@ -1,4 +1,4 @@
-import { constants, copyFileSync, realpathSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs'
+import { constants, copyFileSync, realpathSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assertDigest, copySource, digestSource, nextGameId, validGame } from './files.ts'
@@ -42,7 +42,7 @@ export function bind(g:Game, id?:string){
 }
 
 // blind 在接入后盲玩一次，仅 make --blind 开启。选择和提示词都随方法记录固定，后台制作与续作照此执行。
-export function create(root:string,link:string,actor:Actor,opts:{id?:string,localOnly?:boolean,card?:string,blind?:boolean}={}){
+export function create(root:string,link:string,actor:Actor,opts:{id?:string,localOnly?:boolean,card?:string,blind?:boolean,iap?:boolean}={}){
   const video=localVideo(link), url=video?'':reviewLink(link)
   mkdirSync(root,{recursive:true})
   const at=now(), gameId=opts.id??nextGameId(root,new Date(at))
@@ -59,6 +59,7 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,loca
     }
     if(opts.localOnly===true)g.pendingLocalMake=g.run.runId
     if(opts.card)registerLaunch(temp,g,opts.card)
+    if(opts.iap)g.iap=true
     logState(temp,g,'started')
     renameSync(temp,dir)
     return g
@@ -88,7 +89,16 @@ export function instructions(dir:string,g:Game){
   assertDigest(join(dir,'prototype'),g.prototype.digest)
   const work=workPath(dir,g)
   if(!lstatSync(work,{throwIfNoEntry:false})?.isDirectory())throw new Error('工作副本缺失，停止制作')
-  return {phase,work,prompt:method.integrate+launchInstruction(dir,g),actor}
+  return {phase,work,prompt:method.integrate+launchInstruction(dir,g)+(g.iap?iapInstruction:''),actor}
+}
+const iapInstruction='\n\n本作开启内购。按 loopit/INTEGRATION.md 的“内购（按需）”接入商店，至少上架一件永久商品，卖什么由你按玩法决定。免费玩家也要能完整玩到核心循环。用 pnpm -s qa shop 跑通取消、购买、生效和重进。'
+// 商品会随正式发布真实上架，只有明确要求内购的作品才能带。
+function checkIap(g:Game,work:string){
+  const file=join(work,'public/commerce.json'), sells=existsSync(file)
+  if(g.iap && !sells)throw new Error('本作要求内购，但没有 public/commerce.json。请按 INTEGRATION.md 的“内购（按需）”接入')
+  // 商品表的其余规则由 pnpm build 核对。
+  if(g.iap && !/"enabled"\s*:\s*true/.test(readFileSync(file,'utf8')))throw new Error('本作要求内购，但 public/commerce.json 没有已上架的商品，备好图片后把 enabled 改为 true')
+  if(!g.iap && sells)throw new Error('本作没有要求内购，请移除 public/commerce.json 和商店，backend/src/extend.ts 恢复底座默认版')
 }
 // A stop requested by the user is not a verdict. Keep it apart so resume can rerun the step.
 export function fail(dir:string,g:Game,e:unknown,blocked=false,stopped=false){
@@ -186,6 +196,7 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
     const digest=digestSource(temp)
     let evidence:Evidence
     try{
+      checkIap(g,temp)
       if(verifier)evidence=await verifier(temp,signal,log)
       else {
         await verify(temp,signal,log)

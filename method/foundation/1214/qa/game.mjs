@@ -23,6 +23,9 @@ export default {
   // 界面由 DOM 绘制时开启，layout 会额外检查所有按钮在屏内、可点且文字不溢出。
   // dom: true,
 
+  // 打开商店。商店入口标了 data-lp-shop 时不用写。shop 会调用。
+  // async shop(page, kit) {},
+
   // 确实不适用的通用套件写明原因后跳过，例如 { full: '单人房间' }。
   // skip: {},
 }

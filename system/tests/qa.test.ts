@@ -11,7 +11,9 @@ import { acceptanceViewport } from '../workshop/touch.ts'
 
 // 底座自带的通用自测套件。这里只核对不需要浏览器的部分，套件本身在 test:workflow 里对样例实跑。
 const generic = ['core', 'room', 'full', 'offline', 'layout']
-const hooks = ['loop', 'practice', 'ledger', 'together', 'screens', 'dom', 'skip']
+// 只在作品有商品表时列出。
+const optional = 'shop'
+const hooks = ['loop', 'practice', 'ledger', 'together', 'screens', 'dom', 'shop', 'skip']
 function installed(t:TestContext) {
   const work = mkdtempSync(join(tmpdir(), 'Content_RSI_v4-qa test-'))
   t.after(() => rmSync(work, {recursive:true, force:true}))
@@ -23,7 +25,7 @@ const run = (cwd:string, ...args:string[]) => spawnSync(process.execPath, ['qa/r
 test('every integration starts with the generic suites, their runner and the same Playwright as the workshop', t => {
   const base = installed(t)
   assert.deepEqual(readdirSync(join(base, 'qa')).sort(), ['game.mjs', 'kit.mjs', 'run.mjs', 'suites'])
-  assert.deepEqual(readdirSync(join(base, 'qa/suites')).sort(), generic.map(name => name + '.mjs').sort())
+  assert.deepEqual(readdirSync(join(base, 'qa/suites')).sort(), [...generic, optional].map(name => name + '.mjs').sort())
   const manifest = JSON.parse(readFileSync(join(base, 'package.json'), 'utf8'))
   const workshop = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'))
   assert.equal(manifest.scripts.qa, 'node qa/run.mjs')
@@ -52,6 +54,9 @@ test('the runner lists generic suites first, then the game’s own, without inst
   const listed = run(base, '--list')
   assert.equal(listed.status, 0, listed.stderr)
   assert.deepEqual(listed.stdout.trim().split('\n'), generic)
+  writeFileSync(join(base, 'public/commerce.json'), '{}')
+  assert.deepEqual(run(base, '--list').stdout.trim().split('\n'), [...generic, optional])
+  rmSync(join(base, 'public/commerce.json'))
   mkdirSync(join(base, 'qa/own'))
   writeFileSync(join(base, 'qa/own/cards.mjs'), 'export default async kit => {}\n')
   assert.deepEqual(run(base, '--list').stdout.trim().split('\n'), [...generic, 'cards'])

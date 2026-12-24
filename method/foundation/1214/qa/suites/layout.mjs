@@ -39,9 +39,12 @@ function inspect({ language, dom }) {
 export default async function layout(kit) {
   const { screens = [], dom = false } = kit.hooks
   const cells = new Map(), problems = []
-  const record = async (page, sheet, label, language) => {
+  const settle = async page => {
     await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
     await page.waitForTimeout(120)
+  }
+  const record = async (page, sheet, label, language) => {
+    await settle(page)
     const issues = await page.evaluate(inspect, { language, dom })
     if (issues.length) problems.push(sheet + ' ' + label + '：' + issues.join('，'))
     if (!cells.has(sheet)) cells.set(sheet, [])
@@ -61,6 +64,8 @@ export default async function layout(kit) {
       await kit.fullscreen(page, false)
     }
     await page.setViewportSize({ width: kit.sizes[0][0], height: kit.sizes[0][1] })
+    // 贴边的按钮随视口移动，等它到位再点。
+    await settle(page)
     for (const screen of screens) {
       await screen.open(page, kit)
       await record(page, 'layout-' + screen.name, language, language)

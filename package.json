@@ -14,7 +14,8 @@
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck",
     "test": "node --experimental-strip-types --test system/tests/*.test.ts",
-    "test:workflow": "node --experimental-strip-types system/tests/workflow.ts"
+    "test:workflow": "node --experimental-strip-types system/tests/workflow.ts",
+    "test:commerce": "node --experimental-strip-types system/tests/commerce-workflow.ts"
   },
   "dependencies": {
     "playwright": "1.58.2"

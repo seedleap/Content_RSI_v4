@@ -1,5 +1,5 @@
 // 用 Vite 实际打进成品的模块检查入口，防止生成游戏时意外换成独立网页。
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 const root = resolve(process.argv[2] ?? '.')
@@ -18,5 +18,11 @@ if (graph.mode === 'external') {
 }
 if (missing.length) {
   throw new Error('构建入口缺少工坊模块或 Runtime 调用，请检查入口及构建清单。' + missing.join(', '))
+}
+// 只有开启内购的作品才核对商品表和接线。
+if (existsSync(resolve(root, 'public/commerce.json')) || built.has('src/commerce.ts')) {
+  const problems = (await import('./commerce.mjs')).check(root, built)
+  if (built.has('src/commerce.ts') && !existsSync(resolve(root, 'public/commerce.json'))) problems.push('页面接了商店，但缺少 public/commerce.json')
+  if (problems.length) throw new Error('内购没有接完整。' + problems.join('；'))
 }
 console.log('Workshop entry checked')
