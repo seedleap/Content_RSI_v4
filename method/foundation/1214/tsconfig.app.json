@@ -12,6 +12,8 @@
     "resolveJsonModule": true,
     "baseUrl": ".",
     "paths": { "@/*": ["./*"] },
+    /* 只取本作自己的 @types。默认会逐级向上借用外层仓库的 @types/node，自测能过而隔离验收报错 */
+    "typeRoots": ["./node_modules/@types"],
     "isolatedModules": true,
     "moduleDetection": "force",
     "noEmit": true,
