@@ -73,6 +73,11 @@ def wake(previous, action, reason, version, data, now, config=None):
     return (now-iso(previous['at'])).total_seconds()>=3600*cfg['cooldownHours']
 
 
+def open_blocks(q):
+    """真正待处理的缺口。各组尚未成熟属于正常等待。"""
+    return [s for s in q.get('blocks',[]) if s!='等待各组完整批次']
+
+
 def evaluate(c,q,now,config=None,incident=False):
     """只返回行动与理由。重大事故由调用方从可信运行回执传入，不能由卡片自行触发。"""
     cfg={**DEFAULTS,**(config or {})}
@@ -105,7 +110,7 @@ def evaluate(c,q,now,config=None,incident=False):
     if not n and visits>=cfg['diagnosticVisits'] and (now-start).total_seconds()>=3600*cfg['lowReachAfterHours']:
         return decide('diagnose','有曝光但没有分组，分解同时满足各条件的机会',2)
     checks=[data[a] for a in arms]
-    blockers=[s for s in q.get('blocks',[]) if s!='等待各组完整批次']
+    blockers=open_blocks(q)
     good=(q.get('status') in ('ok','partial') and not blockers and isinstance(q.get('blocks'),list) and
           q.get('attribution')=='verified_visit_marker' and
           all(x.get('verifiedVisits',0) and x.get('versionMatched')==x.get('visits') for x in checks))

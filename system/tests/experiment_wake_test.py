@@ -41,6 +41,12 @@ class WakeTests(unittest.TestCase):
         self.q['trial']['epoch']='other'
         with self.assertRaises(Problem):self.poll(25)
 
+    def test_waiting_for_groups_is_not_an_anomaly(self):
+        self.q.update(status='partial',blocks=['等待各组完整批次'])
+        self.assertEqual(self.poll(1)['status'],'idle')
+        self.q['blocks']=['等待各组完整批次','gap']
+        self.assertEqual(self.poll(1)['signals'],['quality-partial'])
+
     def test_failed_read(self):
         self.q={'status':'blocked','reason':'late'}
         result=self.poll(2,lambda *_:'核对后续分区')
