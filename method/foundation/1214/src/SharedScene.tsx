@@ -12,7 +12,9 @@ export function SharedScene({ game }: { game: Session }) {
   const local = useRef<Pose>()
   const [route] = useState(createRoute<Pose>)
   useEffect(() => game.onInputReset(route.cancel), [game.onInputReset, route])
-  const [offline, setOffline] = useState(() => spawn(0))
+  // 试玩站在哪，首次入座就从哪开始。随机错开，避免同时进来的人叠在一起。
+  const [offline, setOffline] = useState(() => spawn(Math.floor(Math.random() * 8)))
+  const trial = useRef<Pose | undefined>(offline)
   const actors = useRef(new Map<string, HTMLDivElement>())
   const { latest, presence, publishPose, showPlayers } = game
   useEffect(() => {
@@ -25,8 +27,9 @@ export function SharedScene({ game }: { game: Session }) {
       if (!snap?.room.me) return
       const { room, poses } = snap
       const me = room.me
-      // 新座位不沿用上一间房的位置。原座恢复时优先读回服务器最后一次收到的位置。
-      const own = local.current ??= { ...(poses?.get(me.sessionId) ?? spawn(me.seat)) }
+      // 首次入座接着试玩的位置。之后换房的新座位从出生点开始，原座恢复时读回服务器最后一次收到的位置。
+      const own = local.current ??= { ...(poses?.get(me.sessionId) ?? trial.current ?? spawn(me.seat)) }
+      trial.current = undefined
       // Render local movement every frame, independently of server receipts.
       route.advance(now, (target, dt) => {
         const dx = target.x - own.x, dy = target.y - own.y
@@ -60,7 +63,7 @@ export function SharedScene({ game }: { game: Session }) {
       presence.draw(undefined, [])
     }
   }, [latest, presence, publishPose, route, showPlayers, game.room.me?.sessionId, game.room.round])
-  // 未入座时只画本地角色，后台预加载时也先画好。首次读档期间可继续移动，正式挂载时重新取出生点。
+  // 未入座时只画本地角色，后台预加载时也先画好。首次读档期间可继续移动，转正式后接着走。
   const preloading = game.preview && game.paused
   const players = showPlayers ? game.room.players : game.canMove || preloading ? [{sessionId: undefined}] : []
   return <div style={{position:'absolute',inset:0}} onPointerDown={e => {
@@ -70,7 +73,10 @@ export function SharedScene({ game }: { game: Session }) {
       x: Math.max(18, Math.min(r.width - 18, e.clientX-r.left)) / r.width,
       y: Math.max(24, Math.min(r.height - 46, e.clientY-r.top)) / r.height, z:0, yaw:0,
     }
-    if (!showPlayers) setOffline(target)
+    if (!showPlayers) {
+      setOffline(target)
+      if (trial.current) trial.current = target
+    }
     if (showPlayers && (game.preview || (game.canAct && !game.playState?.practice)))
       route.start(target, performance.now())
   }}>

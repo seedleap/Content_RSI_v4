@@ -20,8 +20,8 @@ function Stage({ game }: { game: Session }) {
     <main data-game-stage data-lp-version="1214" data-lp-link={game.recovery ?? (game.canAct ? 'online' : 'starting')} data-phase={game.room.phase} data-paused={game.paused}
       data-can-move={game.canMove} data-control-mode={game.mode}
       data-state-connection={game.status.phase} data-state-players={game.room.players.length}>
-      {/* 只替换首次试玩场景。房间、资源、进游事件和正式局重连都留在上层。 */}
-      <Game key={game.preview ? 'preview' : 'game'} game={game} />
+      {/* 试玩、正式局和断线练习是同一个 Game，转正式不重建，由它在首个正式快照到达时原地接上。 */}
+      <Game game={game} />
       <div data-lp-heads translate="no" ref={game.presence.mount}>
         {game.showPlayers && game.room.players.map(p =>
           <bdi key={p.sessionId} data-lp-head={p.sessionId} data-nickname translate="no" data-own={p.sessionId === game.room.me?.sessionId}

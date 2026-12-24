@@ -125,6 +125,45 @@ test('preview cannot submit and only a fresh live scene can score',t=>{
   assert.equal(feedback,2)
   assert.deepEqual(sent,['next'])
 })
+test('going live keeps the same motion, held input and trial position, and only new receipts score',t=>{
+  const prior=Object.getOwnPropertyDescriptor(globalThis,'document')
+  Object.defineProperty(globalThis,'document',{value:{hidden:false},configurable:true})
+  t.after(()=>{
+    if(prior)Object.defineProperty(globalThis,'document',prior)
+    else Reflect.deleteProperty(globalThis,'document')
+  })
+  const sent:string[]=[]
+  const input=createPrejoinPractice<string>(v=>{sent.push(v)},()=>()=>{})
+  const handed:(number|undefined)[]=[]
+  let x=0
+  const motion=input.createMotion<{x:number},number>({
+    spawn:()=>({x:10}),
+    advance:(p,h,dt)=>{p.x+=(h??0)*dt},
+    live:(_,h,from)=>{handed.push(from?.x);x=(from?.x??x)+(h??0);return {x}},
+  })
+  input.setMode('practice')
+  motion.hold(2)
+  motion.frame(0)
+  const spot=motion.frame(100)!.x
+  assert.ok(spot>10)
+  input.submit('trial')
+
+  // 房间已就绪，但结算状态还没接上时不能提交。
+  input.setMode('live')
+  assert.equal(input.canAct(),false)
+  const play=createPlay()
+  play.connect(true)
+  input.attach(play)
+  assert.equal(motion.frame(120)!.x,spot+2,'按住的方向和试玩位置应接着走')
+  motion.frame(140)
+  assert.deepEqual(handed,[spot,undefined],'试玩位置只交接一次')
+  // 试玩里起手的动作补一次 begin 才能提交。
+  assert.equal(play.submit(),false)
+  play.begin()
+  assert.equal(play.submit(),true)
+  input.submit('live')
+  assert.deepEqual(sent,['live'])
+})
 test('a single notice queue ignores duplicates, expired timers and old hints',()=>{
   const p=createPlay()
   p.notify('earned',100,'one')

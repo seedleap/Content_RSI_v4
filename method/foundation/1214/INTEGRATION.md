@@ -4,7 +4,7 @@
 
 ## 底座已负责的部分
 
-- 保留 App、useSession、RoomNotice、continuity、prejoinPractice、RoomKit、启动脚本与 server/dev.mjs。关键资源加载后即可试玩。玩家在前台、房间已开局且本人进度可用时，App 立即把试玩的 Game 换成正式的 Game。房间、资源和埋点保留。不必等试玩演完、弹确认框或再点开始。
+- 保留 App、useSession、RoomNotice、continuity、prejoinPractice、RoomKit、启动脚本与 server/dev.mjs。关键资源加载后即可试玩。玩家在前台、房间已开局且本人进度可用时，试玩立即转为正式局。场景不重建，位置、镜头和按住的操作接着走，见“试玩转正式”。不必等试玩演完、弹确认框或再点开始。
 - 正式局中途断线可继续练习，回座不重建 Game。断线后底座自动重连，玩家只看到“重连中”：SDK 先恢复原座位，座位失效后底座在前台按原请求重新进入，回到原房还是进了新房间都不另作提示。朋友的邀请进不去时有“匹配其他房间”按钮。同一标签页刷新或重开时先回自己上一间房，回不去就直接匹配。切后台或主动离开就停止重连。连接、读档、重试和恢复的五语提示由底座统一处理。
 - 顶部胶囊与安全区由底座提供。背景铺满，两个 data-lp-hud 安全区同级，右上避开官方胶囊，不再整体减一行。只给短指引标 data-lp-guide，联网提示会临时隐藏它。正式局用 game.playState.notify(文案, 毫秒, 去重键) 排队显示反馈，explain(文案) 可短暂解释操作要求。可用 --lp-notice-y 和 --lp-notice-width 让出操作区。所有重要信息都有对应的本地化文字。
 - 画面清晰度由 src/renderQuality.ts 统一，保留它和 main.tsx 里最先的导入。按设备原生像素比渲染，低于 2 按 2，高于 3 按 3，区间内保留原值，WebGL 一律开抗锯齿。three.js（含 R3F 和 scene3d）与 Babylon 的像素比在引擎内固定为这个倍率，作品里的封顶、按帧率或像素预算降档都不生效，不必再写。2D 画布和其他引擎按 window.devicePixelRatio 原值设置后备尺寸，它已是这个倍率，不要再封顶。Runtime 画布辅助传 maxPixelRatio: 3。帧率不足时精简模型、阴影和后处理，不降分辨率。
@@ -17,7 +17,7 @@
 
 1. 实现 server/shared/protocol.ts、server/rules.ts、src/view.ts 和 src/Game.tsx。客户端只发当次操作，服务端校验并结算。纯计算可以放在 server/shared 下供练习复用。挂好画面、触控与玩法数据后调用 useGameReady，不等匹配完成。持续渲染时读取最新 session。
 2. 在 src/view.ts 的 toView(state, sessionId) 返回本人 progress 和玩法数据。无持久进度的游戏保留默认 ready。有云档时，读取中、重试中、失败分别返回 loading、retrying、failed。只在本人旧档已应用或确认空档并完成初始化的同一快照中返回 ready。需要只读登记才触发读档时，入座后用 game.register 登记，不等 game.canAct。登记须幂等，禁止用来发送玩法动作。
-3. 只写一套玩法。game.canMove 允许本地操作，game.canAct 允许正式操作，game.paused 时暂停。game.preview 期间的动作可随时中断。把本局状态放在 Game 内，卸载时清理动画、手势、计时器和音效。自定义输入用 game.onInputReset 清理。正式挂载时从本人快照初始化进度，角色和镜头回到正式起点。不要把试玩位置、按键或结果带过去。
+3. 只写一套玩法。game.canMove 允许本地操作，game.canAct 允许正式操作，game.paused 时暂停。game.preview 期间的动作可随时中断。把本局状态放在 Game 内，卸载时清理动画、手势、计时器和音效。自定义输入用 game.onInputReset 清理。转正式时在原场景里接上，见“试玩转正式”。
 4. 推荐流会先在后台预加载，此时 game.preview 与 game.paused 同为 true。场景搭好后，在这段时间把试玩开场完整画一帧，再停下等前台。这一帧要走正式的绘制流程，包含首屏可见的模型、贴图和阴影，只编译或只清屏不算。只画一次：不推进时间和随机数，不调用 useGameReady，不进房，不出声，不上报。切到前台的第一帧照常重算出生点、镜头和倒计时，再报就绪。漏掉它，着色器编译和贴图上传会全压在切过来的那一刻，玩家先看到空底色，画得久还会拖慢进房。
 5. 单次操作用 game.send(input, localFeedback)。首次试玩时 game.playState 为 undefined，只做本地反馈，随时可以中断。正式开局后才跟踪跨帧动作。中途断线时，未提交的动作转为练习，恢复后从下一次新动作开始计分。试玩和练习都不能扣道具、记分、领奖、购买、升级、写档或补发。
 
@@ -34,6 +34,15 @@ play?.finish()  // 动作结束或取消时
 6. 正式动作提交后断线，底座显示“结果待确认”。只读已有服务端快照的进行中记录和最终结果。完成则保留一次，确认未收到则明确告知未计入。服务器明确拒绝且允许当场重试时用 play.reject()。等待时允许玩家结束演出并继续练习，play.finish() 会保留待确认标记。晚到结果用 play.confirm() 和 notify，不打断正在进行的练习。无需新增离线账本、缓存队列或存档字段。
 7. 保留 enter_game、room_joined。仅在正式操作生效和真实里程碑时调用 game.firstAction、game.milestone。保留底座测试并在 server/ 增加 *.test.ts，用两个真实房间客户端分别操作，检查双向可见的玩法变化及练习不写进度。
 8. 震动用 `@seedleap/loopit-runtime` 的 `const { vibrate } = useVibration()`，触发时调用 `vibrate('light')`，强度和类型可选 light、medium、heavy、success、warning、error。设备不支持或应用在后台时不震动，也不抛错。
+
+## 试玩转正式
+
+- 试玩、正式局和断线练习始终是同一个 Game。渲染器、模型和监听只建一次，不要把 game.preview、房间号或 sessionId 用作 Game 或画布的 key，也不要让搭建场景的 effect 依赖它们，否则画面会重建一次。
+- game.playState 首次出现时，在同一帧换成本人快照里的分数、道具、等级和任务，清掉试玩得到的分数、掉落和临时道具。人物位置、朝向、镜头和正在按住的摇杆、按钮都不动，不重播开场。`createMotion` 的 `live` 首次会收到试玩末位置 `fromPractice`，从它接着走。
+- 试玩里起手、还没做完的动作可以接着做完。转正式的那一刻补一次 `play.begin()`，之后照常 `submit()`，由服务端校验。不补则这一下只当练习，从下一次新动作开始计分。
+- 位置只作展示的作品不用再做什么，首次 `game.publishPose` 就是当前位置。服务端自己推算位置或判断距离的作品，让首条正式操作带上当前位置。服务端只在这个座位首次操作前接受一次，核对数值有限、在界内且能站立，不合格就用出生点。它只改位置，不发奖励。
+- 试玩出生点在几个安全位置里随机选，避免同时进来的人叠在一起。换房和断线回座仍读回服务器的位置，不用试玩位置。
+- 自测：按住摇杆或拖动时让房间就绪，核对人物不跳回起点、手指不用重按、画面不闪，对方看到的位置一致，分数和道具等于存档。
 
 ## 移动与多人同步
 
