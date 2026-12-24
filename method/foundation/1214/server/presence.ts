@@ -7,6 +7,7 @@ class Avatar extends Schema {
   @type('float32') y = 0
   @type('float32') z = 0
   @type('float32') yaw = 0
+  @type('uint32') t = 0
 }
 // Individual progress is opt-in. Only the owner's StateView includes this row.
 class Personal extends Schema {
@@ -41,6 +42,7 @@ export function withPresence<S extends PresenceState, I>(game: GameRules<S,I>): 
       avatar.y = input.y
       avatar.z = input.z
       avatar.yaw = input.yaw
+      avatar.t = input.t ?? Math.round(performance.now())
       if (!state.poses.has(id)) state.poses.set(id, avatar)
       return { keepTurn: true }
     },

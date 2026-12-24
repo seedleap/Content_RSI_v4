@@ -18,7 +18,8 @@
 1. 实现 server/shared/protocol.ts、server/rules.ts、src/view.ts 和 src/Game.tsx。客户端只发当次操作，服务端校验并结算。纯计算可以放在 server/shared 下供练习复用。挂好画面、触控与玩法数据后调用 useGameReady，不等匹配完成。持续渲染时读取最新 session。
 2. 在 src/view.ts 的 toView(state, sessionId) 返回本人 progress 和玩法数据。无持久进度的游戏保留默认 ready。有云档时，读取中、重试中、失败分别返回 loading、retrying、failed。只在本人旧档已应用或确认空档并完成初始化的同一快照中返回 ready。需要只读登记才触发读档时，入座后用 game.register 登记，不等 game.canAct。登记须幂等，禁止用来发送玩法动作。
 3. 只写一套玩法。game.canMove 允许本地操作，game.canAct 允许正式操作，game.paused 时暂停。game.preview 期间的动作可随时中断。把本局状态放在 Game 内，卸载时清理动画、手势、计时器和音效。自定义输入用 game.onInputReset 清理。正式挂载时从本人快照初始化进度，角色和镜头回到正式起点。不要把试玩位置、按键或结果带过去。
-4. 单次操作用 game.send(input, localFeedback)。首次试玩时 game.playState 为 undefined，只做本地反馈，随时可以中断。正式开局后才跟踪跨帧动作。中途断线时，未提交的动作转为练习，恢复后从下一次新动作开始计分。试玩和练习都不能扣道具、记分、领奖、购买、升级、写档或补发。
+4. 推荐流会先在后台预加载，此时 game.preview 与 game.paused 同为 true。场景搭好后，在这段时间把试玩开场完整画一帧，再停下等前台。这一帧要走正式的绘制流程，包含首屏可见的模型、贴图和阴影，只编译或只清屏不算。只画一次：不推进时间和随机数，不调用 useGameReady，不进房，不出声，不上报。切到前台的第一帧照常重算出生点、镜头和倒计时，再报就绪。漏掉它，着色器编译和贴图上传会全压在切过来的那一刻，玩家先看到空底色，画得久还会拖慢进房。
+5. 单次操作用 game.send(input, localFeedback)。首次试玩时 game.playState 为 undefined，只做本地反馈，随时可以中断。正式开局后才跟踪跨帧动作。中途断线时，未提交的动作转为练习，恢复后从下一次新动作开始计分。试玩和练习都不能扣道具、记分、领奖、购买、升级、写档或补发。
 
 ```ts
 const play = game.playState
@@ -30,16 +31,16 @@ play?.confirm() // 收到服务端最终回执时
 play?.finish()  // 动作结束或取消时
 ```
 
-5. 正式动作提交后断线，底座显示“结果待确认”。只读已有服务端快照的进行中记录和最终结果。完成则保留一次，确认未收到则明确告知未计入。服务器明确拒绝且允许当场重试时用 play.reject()。等待时允许玩家结束演出并继续练习，play.finish() 会保留待确认标记。晚到结果用 play.confirm() 和 notify，不打断正在进行的练习。无需新增离线账本、缓存队列或存档字段。
-6. 保留 enter_game、room_joined。仅在正式操作生效和真实里程碑时调用 game.firstAction、game.milestone。保留底座测试并在 server/ 增加 *.test.ts，用两个真实房间客户端分别操作，检查双向可见的玩法变化及练习不写进度。
-7. 震动用 `@seedleap/loopit-runtime` 的 `const { vibrate } = useVibration()`，触发时调用 `vibrate('light')`，强度和类型可选 light、medium、heavy、success、warning、error。设备不支持或应用在后台时不震动，也不抛错。
+6. 正式动作提交后断线，底座显示“结果待确认”。只读已有服务端快照的进行中记录和最终结果。完成则保留一次，确认未收到则明确告知未计入。服务器明确拒绝且允许当场重试时用 play.reject()。等待时允许玩家结束演出并继续练习，play.finish() 会保留待确认标记。晚到结果用 play.confirm() 和 notify，不打断正在进行的练习。无需新增离线账本、缓存队列或存档字段。
+7. 保留 enter_game、room_joined。仅在正式操作生效和真实里程碑时调用 game.firstAction、game.milestone。保留底座测试并在 server/ 增加 *.test.ts，用两个真实房间客户端分别操作，检查双向可见的玩法变化及练习不写进度。
+8. 震动用 `@seedleap/loopit-runtime` 的 `const { vibrate } = useVibration()`，触发时调用 `vibrate('light')`，强度和类型可选 light、medium、heavy、success、warning、error。设备不支持或应用在后台时不震动，也不抛错。
 
 ## 移动与多人同步
 
 - 人物和镜头使用同一个本地展示位置。摇杆、寻路、出手和跳跃按下就给可撤销的画面反馈，结算等正式回执。不要用「上次操作已发出」锁住渲染或后续移动。松手、取消、切后台、换座都要清掉旧手势。
 - 点地移动参考 `SharedScene` 与 `server/shared/movement.ts`。每个角色单独创建 `createRoute<T>()`，接受目标后 `start(goal, nowMs)`，每帧 `advance(nowMs, walk)`，碰撞步长用秒，抵达时返回 true。延迟只限制本次推进量，不能用收包间隔取消已确认的目标。手动接管、目标失效、重置或换房时调用 `cancel()`。服务端需要持续寻路时，在自己的模拟时钟里用经过校验的目标推进，断线停止正式操作，恢复后重新核对目标。展示时钟不能积累奖励。
 - 有持续方向输入时，可每帧调用 `game.presence.steering.sample(nowMs,x,z,sendDirection)`。零到移动和松开立刻发送，持续移动最多每 100 毫秒采样一次。仅在正式可操作时采样，`sendDirection` 只发送当前方向，单独校验，不能覆盖结算回执或触发奖励。配合 `game.onInputReset(game.presence.steering.reset)` 并在卸载时解绑。服务端要为失联的持续输入设置失效条件。没有连续方向输入的作品不必发送空更新。
-- 位置只作展示，用 `game.publishPose` 逐帧提交最新值，底座限频并抑制静止和细小抖动。远端角色才做插值。
+- 位置只作展示，用 `game.publishPose` 逐帧提交最新值，底座限频并抑制静止和细小抖动。远端角色的平滑由底座统一完成，作品直接画读到的位置。
 - 保留 `server/game.ts`、`PresenceState`、`withPresence` 和两端 RoomKit。座位专属字段用 `state.personal(id)`，id 取房间核实的操作者。仅本人可见的帧、存档与回执分别写入 `frame`、`save`、`receipt` 三个字符串。只在内容变化时写需要的增量或小快照，进度和回执不要混入逐帧数据。`toView(state,sessionId)` 从 `state.details?.get(sessionId)` 取本人记录。字段初值为空字符串，须检查就绪再解析，不能凭存在记录就判定读档成功。此通道用于同步，不替代服务端校验、结算和持久化。
 - 旧游戏按需迁移。把个人详情从公开 Schema 移除，同时修改自己的读取和同伴展示。只在前端过滤或者把同一份大数据再抄到个人通道，仍会浪费带宽。双端测试要验证本人收到了应有的变化、旁观者只收到公开摘要，以及断线回座后仍然成立。
 
@@ -66,9 +67,9 @@ play?.finish()  // 动作结束或取消时
 ## 同房角色和昵称
 
 - 首屏进房后就能看到自己和同房玩家。保留 PresenceState、withPresence、App 的昵称层和 useSession。SharedScene.tsx 是可运行的二维示例，有人物或载具时把同步接到原作模型，移除示例。纯棋盘、点按等无角色玩法可用带昵称的座位形象展示实时状态。
-- 每帧读取最新的 `game.showPlayers` 和 `const snap = game.latest()`。已入座且在前台就展示同房玩家，别等存档、计分资格或对方操作。等待入座和掉线练习时隐藏远端角色，保留本地练习。用 `game.canAct` 控制正式操作。
+- 每帧读取最新的 `game.showPlayers` 和 `const snap = game.latest(now)`。已入座且在前台就展示同房玩家，别等存档、计分资格或对方操作。等待入座和掉线练习时隐藏远端角色，保留本地练习。用 `game.canAct` 控制正式操作。
 - 按 `snap.room.players` 的 sessionId 增删角色，用 `snap.room.me.sessionId` 识别自己。首个位置到达前按 seat 错开出生点。保留 useSession 的 bindPresence，让 RoomKit 从入座起就能恢复原座位。重连读回最新位置，离座或换房时清掉旧模型和插值，不能按昵称或座位号复用角色。
-- 用 `game.publishPose({x,y,z,yaw})` 逐帧交给底座当前正式角色的世界坐标和朝向，底座限频发送。对端读 `snap.poses.get(sessionId)` 并平滑更新模型。只作展示，不能参与判定或结算。不得上传练习轨迹。若玩法已有权威位置同步，直接用权威位置。避免加入时双方出生点重叠。
+- 用 `game.publishPose({x,y,z,yaw})` 逐帧交给底座当前正式角色的世界坐标和朝向，底座限频发送。对端每帧用 `game.latest(now)` 取快照，`now` 传 `requestAnimationFrame` 的时间，再把 `snap.poses.get(sessionId)` 直接赋给模型。底座已按对方的节奏平滑好位置和朝向，不要再加缓动或插值，否则会更滞后。只作展示，不能参与判定或结算。不得上传练习轨迹。若玩法已有权威位置同步，直接用权威位置。避免加入时双方出生点重叠。
 - 镜头更新后调用 `game.presence.draw(snap.room, heads)`。heads 是本帧可见角色的 `{sessionId,x,y}` 数组，含自己。坐标为头顶在整个舞台的比例，左上为 (0,0)，右下为 (1,1)。三维投影后用 (ndc.x+1)/2 和 (1-ndc.y)/2，排除镜头背面与裁剪范围外的点。隐藏场景传空数组。昵称层自动跟随房间补名，不拦触控，--lp-head-z 可调层级。
 - 昵称以服务器的玩家名单为准。资料未到时先显示房间分配的名字，资料到达后自动更新两端。不要把昵称送进翻译、替换为“我”或写成 HTML。
 - 用两个独立浏览器确认房间号相同。先让一人移动，再让另一人加入，核对双方模型和昵称跟随。入座后 5 秒内短断网，恢复后核对双方 sessionId 不变、无重复角色、仍能互见移动。退出后对方屏幕上的角色和昵称一起消失。仅有房间人数、榜单、作品或固定替身不通过。

@@ -120,9 +120,10 @@ export function useSession(assetsReady: boolean) {
   const room = usePresenceRoom()
   const entry = useEntry(room, player.nickname, active)
   const { code, latest: current, frame, send, setName } = room
-  const latest = useCallback(() => {
+  // 渲染循环传入 requestAnimationFrame 的时间，对方的移动才会逐帧均匀。
+  const latest = useCallback((now = performance.now()) => {
     const snap = current()
-    return snap && { ...snap, poses: frame(performance.now()) }
+    return snap && { ...snap, poses: frame(now) }
   }, [current, frame])
   const [presence] = useState(createPresence)
   const me = room.room.me
