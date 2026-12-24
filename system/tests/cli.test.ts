@@ -11,11 +11,12 @@ import { bind, create, reviewLink } from '../workshop/game.ts'
 import { logState } from '../workshop/ledger.ts'
 import { openDraft } from '../workshop/workspace.ts'
 import { reviewSocket } from '../review/client.ts'
+import { fakeHub, split } from './fake-hub.ts'
 import { fakeReview, watchable } from './fake-review.ts'
 
 const id='game_1217_0001'
 const url='https://example.org/review'
-const actor={model:'stub',effort:'high'}
+const actor={model:'claude-stub',effort:'high'}
 
 function sandbox(t:TestContext) {
   const home=realpathSync(mkdtempSync(join(tmpdir(),'v4-cli-')))
@@ -31,7 +32,7 @@ function sandbox(t:TestContext) {
     CONTENT_RSI_V4_REVIEW_PROFILE:profile}
   // Only the fixture executable is on PATH. No external model or platform can run.
   function cli(exit:number, ...args:string[]) {
-    const result=spawnSync(process.execPath,['--experimental-strip-types','--import',new URL('./fixtures/legacy-codex.ts',import.meta.url).href,join(repo,'system/cli.ts'),...args],{
+    const result=spawnSync(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),...args],{
       cwd:home,encoding:'utf8',timeout:20000,env,
     })
     assert.ifError(result.error)
@@ -114,9 +115,7 @@ test('make rejects invalid inputs and ambiguous links before starting a game',t=
 
 test('make stops before any model call or new game when the official room check is missing', {skip:process.platform==='win32'},t=>{
   const {home,games,cli,env}=sandbox(t)
-  writeFileSync(join(home,'codex'),`#!${process.execPath}
-require('node:fs').writeFileSync(__dirname+'/called','yes')
-`,{mode:0o700})
+  fakeHub(home,"fs.writeFileSync(home+'/called','yes')")
   delete env.CONTENT_RSI_V4_ROOM_CHECK
   assert.match(cli(1,'make',url,'--local-only').stderr,/check-room\.mjs/)
   env.CONTENT_RSI_V4_ROOM_CHECK='relative/check-room.mjs'
@@ -129,9 +128,7 @@ require('node:fs').writeFileSync(__dirname+'/called','yes')
 // nothing is created and no model is called, and an unfinished round one is not resumed.
 test('make and a first-round resume stop before any model call when the review cannot be watched', {skip:process.platform==='win32'},t=>{
   const {home,games,game,cli,review}=sandbox(t)
-  writeFileSync(join(home,'codex'),`#!${process.execPath}
-require('node:fs').writeFileSync(__dirname+'/called','yes')
-`,{mode:0o700})
+  fakeHub(home,"fs.writeFileSync(home+'/called','yes')")
   writeFileSync(join(home,'probe.json'),JSON.stringify({error:'测评页面没有出现可播放的视频：视频去哪了呢？'}))
   assert.match(cli(1,'make',url,'--local-only').stderr,/测评无法观看：测评页面没有出现可播放的视频：视频去哪了呢？/)
   assert.deepEqual(readdirSync(games),[])
@@ -156,7 +153,7 @@ require('node:fs').writeFileSync(__dirname+'/called','yes')
 test('Ctrl+C during a successful but slow probe leaves no game or draft', {skip:process.platform==='win32'}, async t=>{
   const {home,games,env,review}=sandbox(t)
   writeFileSync(join(home,'probe.json'),JSON.stringify({...watchable,delay:5000}))
-  const child=spawn(process.execPath,['--experimental-strip-types','--import',new URL('./fixtures/legacy-codex.ts',import.meta.url).href,join(repo,'system/cli.ts'),'make',url,'--local-only'],{
+  const child=spawn(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),'make',url,'--local-only'],{
     cwd:home,env,stdio:'ignore',timeout:10000,killSignal:'SIGKILL',
   })
   t.after(()=>{if(child.exitCode===null && !child.signalCode)child.kill('SIGKILL')})
@@ -182,14 +179,12 @@ test('make reports a missing Chrome before creating anything', {skip:process.pla
 test('reusing a review starts a fresh game and preserves the previous one', {skip:process.platform==='win32'},t=>{
   const {home,games,cli,review}=sandbox(t)
   const calls=join(home,'calls')
-  writeFileSync(join(home,'codex'),`#!${process.execPath}
-const fs = require('node:fs')
-if(process.argv[2]==='app-server')process.exit(0)
-fs.appendFileSync(__dirname+'/calls',JSON.stringify(fs.readFileSync(0,'utf8'))+'\\n')
-console.log(JSON.stringify({type:'thread.started',thread_id:require('node:crypto').randomUUID()}))
-console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'无法观看测评'}}))
-console.log(JSON.stringify({type:'turn.completed'}))
-`,{mode:0o700})
+  fakeHub(home,`
+fs.appendFileSync(home+'/calls',JSON.stringify(prompt)+'\\n')
+const id=crypto.randomUUID()
+started(id)
+finished(id,'无法观看测评')
+`)
   const bv='https://www.bilibili.com/video/BV1234567890/'
   assert.equal(reviewLink(bv+'?p=1&share=example'),reviewLink(bv))
   assert.notEqual(reviewLink(bv+'?p=2'),reviewLink(bv))
@@ -292,35 +287,29 @@ test('resume continues a dropped turn in the original session and never repeats 
   const {home,games,game,cli}=sandbox(t)
   const thread='11111111-2222-3333-4444-555555555555'
   const calls=join(home,'calls'), mode=join(home,'mode')
-  writeFileSync(join(home,'codex'),`#!${process.execPath}
-const fs = require('node:fs')
-if(process.argv[2]==='app-server')process.exit(0)
-fs.appendFileSync(__dirname+'/calls',JSON.stringify({args:process.argv.slice(2),cwd:process.cwd(),prompt:fs.readFileSync(0,'utf8')})+'\\n')
-console.log(JSON.stringify({type:'thread.started',thread_id:'${thread}'}))
-// Stands in for the viewer: frames of the review went back to this turn.
-const viewer=(process.argv.find(a=>a.startsWith('mcp_servers.content_rsi_review.env='))||'').match(/CONTENT_RSI_V4_REVIEW_RECORD=("[^"]*")/)
-if (viewer) fs.appendFileSync(JSON.parse(viewer[1]),JSON.stringify({tool:'review_watch',frames:6,from:0,to:60,duration:60})+'\\n')
-if (fs.readFileSync(__dirname+'/mode','utf8')==='drop') process.exitCode = 3
-else {
-  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'done'}}))
-  console.log(JSON.stringify({type:'turn.completed'}))
-}
-`,{mode:0o700})
+  fakeHub(home,`
+fs.appendFileSync(home+'/calls',JSON.stringify({args,cwd,prompt})+'\\n')
+started('${thread}')
+look(6)
+if (fs.readFileSync(home+'/mode','utf8')==='drop') process.exitCode = 3
+else finished('${thread}','done')
+`)
   const recorded=()=>readFileSync(calls,'utf8').trim().split('\n').map(s=>JSON.parse(s))
   writeFileSync(mode,'drop')
   const dropped=JSON.parse(cli(1,'make',url,'--local-only','--id',id).stdout)
   assert.equal(dropped.status,'blocked')
   assert.equal(dropped.localOnly,true)
   assert.equal(dropped.resume,'npm run -s v4 -- resume '+id)
-  assert.match(dropped.problem,/codex 退出 3/)
+  assert.match(dropped.problem,/Claude 回合未完成 .*退出 3/)
   writeFileSync(mode,'done')
   const resumed=JSON.parse(cli(1,'resume',id).stdout)
   const [first,second]=recorded()
-  assert.ok(!first.args.includes('resume'))
-  assert.deepEqual(second.args.slice(-3),['resume',thread,'-'])
+  assert.equal(first.args[0],'run')
+  assert.deepEqual(second.args.slice(0,3),['reply','--session',thread])
   assert.equal(second.cwd,first.cwd)
-  assert.ok(second.prompt!==first.prompt && second.prompt.endsWith('\n\n'+first.prompt))
-  assert.equal(first.prompt,readFileSync(join(repo,'method/prompts/create.md'),'utf8').replace('{{review_url}}',url))
+  const [asked,again]=[first,second].map(call=>split(call.prompt).request)
+  assert.ok(again!==asked && again.endsWith('\n\n'+asked))
+  assert.equal(asked,readFileSync(join(repo,'method/prompts/create.md'),'utf8').replace('{{review_url}}',url))
   // The fixture leaves no source file, so the seal reaches a verdict and stops here.
   assert.equal(resumed.status,'blocked')
   assert.match(resumed.problem,/没有可封存的源文件/)
@@ -371,4 +360,30 @@ test('resuming a finished build follows the recorded mode and never rebuilds it'
   assert.match(published.problem,/存档与验收记录不符/)
   assert.ok(!existsSync(join(game,'releases')))
   assert.deepEqual(readFileSync(file),before)
+})
+
+// Unfinished games of the retired Codex writer stay on disk. Nothing continues them.
+test('resume and check refuse a game recorded for the retired Codex writer before any session', {skip:process.platform==='win32'},t=>{
+  const {home,games,game,cli,review}=sandbox(t)
+  fakeHub(home,"fs.writeFileSync(home+'/called','yes')")
+  const g=create(games,url,{model:'gpt-6.3-astra',effort:'max'},{id,localOnly:true})
+  bind(g,'11111111-2222-3333-4444-555555555555')
+  g.status='interrupted'
+  logState(game,g,'interrupted')
+  const file=join(game,'game.json'), before=readFileSync(file)
+  const status=JSON.parse(cli(0,'status',id).stdout)
+  assert.equal(status.status,'interrupted')
+  assert.equal(status.resume,undefined)
+  assert.match(JSON.parse(cli(1,'resume',id).stdout).problem,/旧 Codex 会话制作，已不支持续作和复验/)
+  // Past integration, check gives the same reason.
+  writeJSON(file,{...g,status:'blocked',prototype:{digest:'a'.repeat(64)},run:{...g.run,phase:'integrate'}})
+  mkdirSync(join(game,'work','loopit'),{recursive:true})
+  mkdirSync(join(game,'runs',g.run.runId),{recursive:true})
+  writeFileSync(join(game,'runs',g.run.runId,'integrate.md'),'ok')
+  const integrated=readFileSync(file)
+  assert.match(JSON.parse(cli(1,'check',id).stdout).problem,/旧 Codex 会话制作，已不支持续作和复验/)
+  assert.deepEqual(readFileSync(file),integrated)
+  assert.notDeepEqual(integrated,before)
+  assert.ok(!existsSync(join(home,'called')))
+  assert.equal(review.probes(),0)
 })

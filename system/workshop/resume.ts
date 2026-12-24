@@ -1,7 +1,8 @@
 import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { blindStep, finished, invoke, produce, type Turn } from './codex.ts'
 import { knownChecks, knownFoundation, logState, readMethod, type Game } from './ledger.ts'
+import { invoke, supported } from './opus.ts'
+import { blindStep, finished, produce, type Turn } from './produce.ts'
 import type { Report } from './runtime.ts'
 import { workPath } from './workspace.ts'
 import type { Launch } from '../blind/session.ts'
@@ -20,6 +21,7 @@ export function resumePoint(dir:string, g:Game) {
   if (g.current || g.run.phase==='done') throw new Error('本作已通过验收，无需续作')
   const done = (label:Turn) => finished(dir,g,label)
   const method = readMethod(dir,g.run.methodId)
+  supported(method.actor)
   const step:Step = g.run.phase==='create'
     ? g.prototype ? 'integrate' : done('create') ? 'seal' : 'create'
     : !done('integrate') ? 'integrate' : !g.run.repairs ? blindStep(dir,g) ?? 'check' : done('repair') ? 'recheck' : 'repair'

@@ -1,15 +1,15 @@
 // One background process per workshop profile runs the workshop's own headless Chrome.
 // Only one Chrome can hold a profile, so every production shares it: a login, or a
 // site refreshing its cookies, reaches all of them at once and Chrome saves it. Each
-// writing turn gets its own window. There is no session limit. A window opens on the
-// first look at the review and closes when idle or when the turn ends. Chrome starts
-// on demand, needs no approval, and closes when nothing has used it for a while.
+// writing turn gets its own window. There is no session limit. A window opens when a look
+// at the review is asked for and closes once no viewer command of that turn is connected.
+// Chrome starts on demand, needs no approval, and closes when unused for a while.
 import { appendFileSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Chrome } from './cdp.ts'
-import { frameCount, frameInterval, prepareDir, watchFrames, watchRate } from './client.ts'
+import { frameCount, frameInterval, prepareDir } from './client.ts'
 import { checkReviewUrl, ReviewWindow } from './viewer.ts'
 
 const ms = (name:string, fallback:number) => {
@@ -17,7 +17,6 @@ const ms = (name:string, fallback:number) => {
   return Number.isSafeInteger(value) && value >= 0 ? value : fallback
 }
 const LINGER = ms('CONTENT_RSI_V4_REVIEW_LINGER_MS', 5 * 60 * 1000)
-const IDLE = ms('CONTENT_RSI_V4_REVIEW_IDLE_MS', 10 * 60 * 1000)
 const clamp = (v:unknown, lo:number, hi:number, fallback:number) =>
   typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback
 const optional = (v:unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined
@@ -36,7 +35,7 @@ async function steady<T>(view:ReviewWindow, look:()=>Promise<T>) {
 
 type Session = {
   token:string, url:string, clients:Set<Socket>, ended?:boolean, view?:ReviewWindow, opening?:Promise<ReviewWindow>,
-  queue:Promise<unknown>, idle?:NodeJS.Timeout, position?:number,
+  queue:Promise<unknown>, position?:number,
 }
 type Request = {id:number, op:string, [key:string]:unknown}
 
@@ -99,7 +98,6 @@ export class Broker {
   }
 
   private async closeView(s:Session, why:string) {
-    clearTimeout(s.idle)
     const view = s.view
     if (!view) return false
     s.view = undefined
@@ -112,11 +110,8 @@ export class Broker {
 
   // Operations on one window run in order. Different sessions never wait for each other.
   private run<T>(s:Session, fn:()=>Promise<T>) {
-    clearTimeout(s.idle)
     const next = s.queue.then(fn, fn)
-    s.queue = next.catch(() => {}).then(() => {
-      if (s.view && !s.view.gone) s.idle = setTimeout(() => void this.closeView(s, 'idle'), IDLE)
-    })
+    s.queue = next.catch(() => {})
     return next
   }
 
@@ -158,9 +153,8 @@ export class Broker {
       const result = await steady(view, () => view.watch({
         start,
         seconds: clamp(req.seconds, 1, 180, 60),
-        frames: Math.round(clamp(req.frames, watchFrames.minimum, watchFrames.maximum, watchFrames.default)),
-        rate: clamp(req.rate, watchRate.minimum, watchRate.maximum, watchRate.default),
-        width: Math.round(clamp(req.width, 240, 1280, 640)),
+        frames: 12,
+        width: 640,
       }))
       s.position = result.to
       return {...result, info: req.info ? await view.info().catch(() => undefined) : undefined}
@@ -177,7 +171,7 @@ export class Broker {
         throw new Error('interval 必须至少为 ' + frameInterval.minimum + ' 秒')
       const view = await this.view(s)
       const at = optional(req.at) ?? s.position ?? 0
-      const result = await steady(view, () => view.stills({at, count, interval, width: Math.round(clamp(req.width, 240, 1600, 1280))}))
+      const result = await steady(view, () => view.stills({at, count, interval, width: 1280}))
       s.position = result.status.time
       return {...result, info: req.info ? await view.info().catch(() => undefined) : undefined}
     })
@@ -213,7 +207,6 @@ export class Broker {
         if (!s.clients.size) {
           this.sessions.delete(s.token)
           s.ended = true
-          clearTimeout(s.idle)
           if (s.view) void s.view.close()
           else if (s.opening) void s.opening.then(view => view.close()).catch(() => {})
         }

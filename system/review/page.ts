@@ -120,15 +120,16 @@ function install(key:string) {
       })
       return status()
     },
-    async start(speed:number) {
+    async start() {
       const el = pick()
       if (!el) throw new Error('no video')
       s.intent = 'playing'
-      if (el.playbackRate !== speed) {
+      // The site may remember a speed of its own. A look always plays at normal speed.
+      if (el.playbackRate !== 1) {
         if (native(el)) {
           pendingRateChanges.set(el, (pendingRateChanges.get(el) ?? 0) + 1)
-          rate.set!.call(el, speed)
-        } else el.playbackRate = speed
+          rate.set!.call(el, 1)
+        } else el.playbackRate = 1
       }
       if (el.ended) el.currentTime = 0
       await (native(el) ? play.call(el) : el.play())

@@ -5,7 +5,8 @@ import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { bind, create, instructions, integrate, savePrototype } from '../workshop/game.ts'
 import { openDraft } from '../workshop/workspace.ts'
-import { codexArgs, resumeCheck, runTurns, type Request } from '../workshop/codex.ts'
+import { brief, type Request } from '../workshop/opus.ts'
+import { resumeCheck, runTurns } from '../workshop/produce.ts'
 import { canResume, resumeTurns } from '../workshop/resume.ts'
 import { foundationDigest } from '../workshop/foundation.ts'
 import { copySource, digestSource, gamePath, repo, sha, writeJSON } from '../workshop/files.ts'
@@ -13,7 +14,7 @@ import { checkHash, evidenceOf, logState, priorFoundations, readGame, readMethod
 import { noteViewing } from '../review/record.ts'
 
 const a='ab000000-1234-1234-1234-123456789abc'
-const actor={model:'test-model',effort:'high'}
+const actor={model:'claude-test',effort:'high'}
 const link='https://example.org/review'
 const html='<button>Tap</button><script>document.querySelector("button").onclick=e=>e.target.innerText="ok"</script>'
 const signal=new AbortController().signal
@@ -88,10 +89,10 @@ test('an interrupted first turn continues in the original thread and draft',asyn
   assert.deepEqual(calls.map(c=>c.resumed),[true,false])
   // Frames seen before the stop count. Both turns keep the same viewer and record.
   for(const c of calls)assert.deepEqual(c.review,{url:link,record:join(dir,'runs',g.run.runId,'review.jsonl')})
-  // The real argument builder must accept both: round one may only go back to its own session.
-  const notes=calls.map(c=>codexArgs(c.cwd,c.actor,c.thread,c.phase,c.images,c.resumed))
-  assert.deepEqual(notes[0].slice(-3),['resume',a,'-'])
-  assert.doesNotMatch(notes[0].find(s=>s.startsWith('developer_instructions='))!,/1214|loopit|底座|接入|INTEGRATION/i)
+  // The dispatcher must accept both: round one may only go back to its own session.
+  const notes=calls.map(brief)
+  assert.doesNotMatch(notes[0],/1214|loopit|底座|接入|INTEGRATION/i)
+  assert.match(notes[1],/loopit\//)
   assert.equal(calls[0].cwd,draft)
   assert.ok(continued(calls[0],opening))
   assert.doesNotMatch(calls[0].prompt,/1214|loopit|底座/i)

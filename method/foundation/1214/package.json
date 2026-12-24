@@ -11,7 +11,7 @@
     "test": "pnpm --dir server test",
     "qa": "node qa/run.mjs",
     "prebuild": "pnpm --dir server install --prod=false --frozen-lockfile && pnpm typecheck && pnpm test && pnpm lint",
-    "build": "LP_RUNTIME_MODE=external node scripts/build-game.mjs && node scripts/check-workshop.mjs && pnpm --dir server build"
+    "build": "LP_RUNTIME_MODE=external vite build --logLevel error && node scripts/check-workshop.mjs && pnpm --dir server build"
   },
   "dependencies": {
     "@colyseus/sdk": "0.18.2",

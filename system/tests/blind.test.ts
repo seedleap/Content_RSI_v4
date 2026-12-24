@@ -9,10 +9,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import type { Launch } from '../blind/session.ts'
-import { codexArgs, resumeCheck, runTurns, type Request } from '../workshop/codex.ts'
 import { digestSource, gamePath, repo } from '../workshop/files.ts'
 import { create } from '../workshop/game.ts'
 import { readGame, readMethod, type Evidence } from '../workshop/ledger.ts'
+import { brief, type Request } from '../workshop/opus.ts'
+import { resumeCheck, runTurns } from '../workshop/produce.ts'
 import { resumePoint, resumeTurns } from '../workshop/resume.ts'
 import { SetupError } from '../workshop/runtime.ts'
 import { noteViewing } from '../review/record.ts'
@@ -20,7 +21,7 @@ import { noteViewing } from '../review/record.ts'
 const A = 'ab000000-1234-1234-1234-123456789abc'
 const B = 'bb000000-1234-1234-1234-123456789abc'
 const C = 'cc000000-1234-1234-1234-123456789abc'
-const actor = {model: 'test-model', effort: 'high'}
+const actor = {model: 'claude-test', effort: 'high'}
 const link = 'https://example.org/review'
 const sentence = '请你从竖屏手机玩家视角（400*580）试玩这个游戏，给出你的修改建议。核心是单人视角，补充一点多人视角即可。'
 const report = '1. 首屏不知道点哪里，建议给开始按钮加高亮。\n2. 按钮离底边太近，容易误触。'
@@ -29,11 +30,6 @@ const noop = () => {}
 const verified:Evidence = {core: 'verified', action: 'tap', steps: 1}
 const passed = async () => verified
 const inside = (path:string, root:string) => path === root || path.startsWith(root + sep)
-const note = (req:Request) => {
-  const arg = codexArgs(req.cwd, req.actor, req.thread, req.phase, req.images, req.resumed, undefined, req.game)
-    .find(s => s.startsWith('developer_instructions='))!
-  return JSON.parse(arg.slice(arg.indexOf('=') + 1)) as string
-}
 
 // Stands in for the workshop's game launcher: an intact copy goes in, a local page comes out.
 function launcher(t:TestContext, how:'ok'|'broken'|(() => never) = 'ok') {
@@ -117,7 +113,7 @@ test('after integration a new session plays the running game, and its report and
   assert.deepEqual(blind.actor, actor)
   assert.ok(blind.timeout && blind.timeout < 60 * 60 * 1000, '盲玩须在游戏副本停止前结束')
   assert.equal(blind.game, game.launches[0].url)
-  assert.equal(note(blind), '试玩的游戏已在本机运行：' + blind.game + ' 。请不要查看当前工作目录以外的文件。')
+  assert.equal(brief(blind), '试玩地址 ' + blind.game!.replace('127.0.0.1', 'localhost') + '。')
   for (const base of [repo, root]) assert.ok(!inside(blind.cwd, base), '盲玩目录位于 ' + base)
   assert.ok(!existsSync(dirname(blind.cwd)), '盲玩目录用完即删')
   // The game it played was a copy of the integrated work, started once and stopped again.

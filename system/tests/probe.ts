@@ -38,7 +38,6 @@ const blindThread = '33333333-3333-3333-3333-333333333333'
 export const blindReport = '1. 首屏只有一个数字按钮，不知道它的作用，建议加一句提示。\n2. 按钮偏小，建议放大。'
 async function mockBlind(args:string[], prompt:string, url:string, turns:string) {
   assert.equal(args[0],'run', '盲玩必须新开会话')
-  assert.ok(!args.some(a => a.startsWith('mcp_servers.content_rsi_')), '盲玩会话不应看测评')
   assert.equal(prompt, readFileSync(join(repo, 'method/prompts/blind.md'), 'utf8').trim())
   assert.deepEqual(readdirSync(process.cwd()), [])
   const page = await fetch(url)
@@ -58,17 +57,11 @@ function completeTurn(text:string, sessionId?:string) {
   console.log(JSON.stringify({type:'turn.completed'}))
 }
 
-// The workflow fixture must resume the original thread for integration and repair.
-// Lines in `interrupts` next to the fixture (`create kill`, `integrate drop`,
-// `repair sigint`) stop that round once, after the session is on record and part
-// of the work is on disk: the machine dies, the connection drops or Ctrl+C reaches
-// the CLI. Only `resume` may finish the round: same thread, same workspace, and the
-// original request after a continuation note. A finished round is never sent again.
+// The cover is the only turn that runs on Codex. Every other turn is mockOpus below.
 export function mockCodex() {
   const args=process.argv.slice(2)
   assert.equal(args[args.indexOf('-m') + 1], 'gpt-6.3-astra')
   assert.ok(args.includes('model_reasoning_effort="max"'))
-  assert.ok(!args.some(a=>a.startsWith('mcp_servers.content_rsi_review.env=')))
   assert.equal(args[args.indexOf('--sandbox') + 1], 'workspace-write')
   const drawn = mockCover(args, readFileSync(0, 'utf8'))
   appendFileSync(join(dirname(process.argv[1]),'turns.log'), 'cover\n')
@@ -76,6 +69,12 @@ export function mockCodex() {
   return completeTurn(drawn.text)
 }
 
+// The workflow fixture must resume the original thread for integration and repair.
+// Lines in `interrupts` next to the fixture (`create kill`, `integrate drop`,
+// `repair sigint`) stop that round once, after the session is on record and part
+// of the work is on disk: the machine dies, the connection drops or Ctrl+C reaches
+// the CLI. Only `resume` may finish the round: same thread, same workspace, and the
+// original request after a continuation note. A finished round is never sent again.
 export function mockOpus(review:string,root:string) {
   const args = process.argv.slice(2)
   if(args[0]==='stop')return

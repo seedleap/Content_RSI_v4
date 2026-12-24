@@ -4,19 +4,19 @@
 // A wrapper stands in for Chrome: it maps the fixture host, keeps even the login window
 // headless and opens a debugging port, so the test can look inside the broker's Chrome.
 import assert from 'node:assert/strict'
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { createReadStream, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:https'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { createInterface } from 'node:readline'
 import { after, before, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Chrome, reviewBrowserEnv } from '../review/cdp.ts'
-import { endReview, probeReview, reviewSocket } from '../review/client.ts'
+import { endReview, probeReview, reviewSocket, type BrokerClient } from '../review/client.ts'
 import { login } from '../review/login.ts'
 import { viewed } from '../review/record.ts'
+import { connect, frame, label, watch } from '../review/view.ts'
 
 const binary = process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
   : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'].find(existsSync) ?? ''
@@ -27,7 +27,7 @@ const socket = reviewSocket(profile)
 const host = 'review.example.test'
 let server:ReturnType<typeof createServer>|undefined
 let site = '', review = '', observer:Chrome|undefined, observed = ''
-const servers:ChildProcess[] = []
+const clients:BrokerClient[] = []
 const env = process.env
 
 const page = `<!doctype html><meta charset=utf-8><title>测试测评</title><meta name=description content="一段用于验证的测评">
@@ -46,6 +46,8 @@ v.addEventListener('play', () => fetch('https://api.bilibili.com/x/click-interfa
 v.addEventListener('playing', () => setTimeout(() => v.pause(), 700), {once: true})
 v.addEventListener('ended', () => { location.href = '/other/' })
 v.muted = location.search === '?muted'
+// A player that remembers the speed its user chose last time.
+if (location.search === '?fast') v.playbackRate = 2
 v.play().catch(() => {})
 </script>`
 // Another window on the same site in the same workshop browser, such as another production's.
@@ -104,7 +106,7 @@ exec ${JSON.stringify(binary)} --headless=new --ignore-certificate-errors --use-
 
 after(async () => {
   process.env = env
-  for (const child of servers) child.kill()
+  for (const client of clients) client.close()
   await observer?.close()
   server?.close()
   if (process.platform!=='win32') {
@@ -130,36 +132,33 @@ async function observe() {
   throw new Error('工坊浏览器没有启动')
 }
 
-type Content = {type:string, text?:string, data?:string}
-function viewer(extra:Record<string, string> = {}) {
-  const session = randomUUID()
-  const record = join(root, session + '.jsonl')
-  const child = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../review/mcp.ts')], {
-    stdio: ['pipe', 'pipe', 'inherit'],
-    env: {PATH: env.PATH ?? '', HOME: root, TMPDIR: root, CONTENT_RSI_V4_REVIEW_CHROME: wrapper, CONTENT_RSI_V4_REVIEW_PROFILE: profile,
-      CONTENT_RSI_V4_REVIEW_URL: review, CONTENT_RSI_V4_REVIEW_SESSION: session, CONTENT_RSI_V4_REVIEW_SOCKET: socket,
-      CONTENT_RSI_V4_REVIEW_RECORD: record, CONTENT_RSI_V4_REVIEW_LINGER_MS: '1500', ...extra},
-  })
-  servers.push(child)
-  let next = 1
-  const waiting = new Map<number, (v:any)=>void>()
-  createInterface({input: child.stdout!}).on('line', line => {
-    const msg = JSON.parse(line)
-    waiting.get(msg.id)?.(msg)
-    waiting.delete(msg.id)
-  })
-  const rpc = (method:string, params:object = {}) => new Promise<any>(ok => {
-    const id = next++
-    waiting.set(id, ok)
-    child.stdin!.write(JSON.stringify({jsonrpc: '2.0', id, method, params}) + '\n')
-  })
-  const tool = async (name:string, args:object = {}) => {
-    const {result} = await rpc('tools/call', {name, arguments: args})
-    const content:Content[] = result.content
-    return {error: !!result.isError, text: content.filter(c => c.type === 'text').map(c => c.text).join('\n'),
-      images: content.filter(c => c.type === 'image').map(c => c.data!)}
+// One turn's viewing session over a connection that stays open, so the test can look
+// inside its window between calls. The command itself connects anew for every call.
+type Look = {start?:number, seconds?:number, at?:number, count?:number, interval?:number}
+function viewer(url = review) {
+  const session = randomUUID(), record = join(root, session + '.jsonl')
+  let client:Promise<BrokerClient>|undefined
+  const tool = async (name:'watch'|'frame', args:Look = {}) => {
+    try {
+      const c = await (client ??= connect({url, session, socket, profile, record}))
+      if (!clients.includes(c)) clients.push(c)
+      const seen = await (name === 'watch' ? watch : frame)(c, record, args)
+      return {error: false, text: [seen.text, ...seen.frames.map(label)].join('\n'), images: seen.frames.map(f => f.data)}
+    } catch (e) { return {error: true, text: (e as Error).message, images: []} }
   }
-  return {session, record, child, rpc, tool}
+  return {session, record, tool, close: async () => (await client)?.close()}
+}
+// The command as a session runs it: its own process, in the session's working directory.
+function command(args:string[], extra:Record<string, string> = {}) {
+  const cwd = mkdtempSync(join(root, 'work-')), record = join(cwd, 'record.jsonl')
+  mkdirSync(join(cwd, '.tmp'))
+  return new Promise<{cwd:string, record:string, code:number, stdout:string, stderr:string}>(ok => {
+    execFile(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../review/view.ts'), ...args], {cwd, env: {
+      PATH: env.PATH ?? '', HOME: root, TMPDIR: root, CONTENT_RSI_V4_REVIEW_CHROME: wrapper, CONTENT_RSI_V4_REVIEW_PROFILE: profile,
+      CONTENT_RSI_V4_REVIEW_URL: review, CONTENT_RSI_V4_REVIEW_SESSION: randomUUID(), CONTENT_RSI_V4_REVIEW_SOCKET: socket,
+      CONTENT_RSI_V4_REVIEW_RECORD: record, CONTENT_RSI_V4_REVIEW_LINGER_MS: '1500', ...extra,
+    }}, (e, stdout, stderr) => ok({cwd, record, code: e ? Number(e.code) : 0, stdout, stderr}))
+  })
 }
 async function windows() {
   const observer = await observe()
@@ -206,16 +205,10 @@ async function inspect(targetId:string) {
 const jpeg = (data:string) => Buffer.from(data, 'base64').subarray(0, 2).toString('hex') === 'ffd8'
 
 test('parallel productions share the headless workshop Chrome, each in its own window with independent playback', {skip}, async () => {
-  const a = viewer(), b = viewer({CONTENT_RSI_V4_REVIEW_URL: review + '?muted'})
-  for (const v of [a, b]) {
-    const init = await v.rpc('initialize', {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'test', version: '1'}})
-    assert.equal(init.result.protocolVersion, '2025-06-18')
-    const names = (await v.rpc('tools/list')).result.tools.map((t:any) => t.name)
-    assert.deepEqual(names, ['review_watch', 'review_frame'])
-  }
+  const a = viewer(), b = viewer(review + '?muted')
   assert.ok(!existsSync(socket), '调用观看工具之前不启动浏览器')
-  // No open call: the first look at the review starts Chrome, opens the window and introduces it once.
-  const opened = await Promise.all([a.tool('review_frame'), b.tool('review_frame')])
+  // No open call: the first look at the review starts Chrome and opens the window. Every look introduces it.
+  const opened = await Promise.all([a.tool('frame'), b.tool('frame')])
   for (const o of opened) {
     assert.ok(!o.error, o.text)
     assert.match(o.text, /标题：测试测评/)
@@ -235,8 +228,8 @@ test('parallel productions share the headless workshop Chrome, each in its own w
 
   // Both play at once while the site pauses itself, and another window on the site broadcasts.
   const watching = Promise.all([
-    a.tool('review_watch', {start: 0, seconds: 3, frames: 3}),
-    b.tool('review_watch', {start: 6.5, seconds: 3, frames: 2, rate: 1.5}),
+    a.tool('watch', {start: 0, seconds: 3}),
+    b.tool('watch', {start: 6.5, seconds: 3}),
   ])
   await sleep(1200)
   await inUser('speak()')
@@ -245,13 +238,12 @@ test('parallel productions share the headless workshop Chrome, each in its own w
   assert.match(first.text, /已看 00:00\.000–00:0[23]\.\d{3} \/ 00:12\.000/)
   assert.match(second.text, /已看 00:06\.500–00:09\.\d{3} \/ 00:12\.000/)
   assert.match(first.text, /\[00:00\.000\] 第一句/)
-  assert.doesNotMatch(first.text + second.text, /标题：|简介：/, '标题和简介只在本回合首次调用时附带')
   assert.match(second.text, /\[00:06\.000\] 第二句/)
   assert.doesNotMatch(first.text, /第二句/)
-  assert.equal(first.images.length, 3)
-  assert.equal(second.images.length, 2)
+  assert.equal(first.images.length, 12)
+  assert.equal(second.images.length, 12)
   assert.ok([...first.images, ...second.images].every(jpeg))
-  assert.equal(new Set(first.images).size, 3, '同一段内的画面应随播放变化')
+  assert.ok(new Set(first.images).size > 6, '同一段内的画面应随播放变化')
   assert.match(first.text + second.text, /已按本会话的操作恢复/)
 
   const watched = await windows()
@@ -273,14 +265,14 @@ test('parallel productions share the headless workshop Chrome, each in its own w
   assert.equal(await inUser('heard'), 0, '其他窗口没有被测评窗口打扰')
   await observer.send('Target.closeTarget', {targetId: user})
 
-  const frame = await a.tool('review_frame', {at: 5})
+  const frame = await a.tool('frame', {at: 5})
   assert.ok(!frame.error, frame.text)
   assert.match(frame.text, /当前 00:05\.000 \/ 00:12\.000/)
   assert.equal(frame.images.length, 1)
   assert.ok(jpeg(frame.images[0]))
 
   // Playing past the end does not let the page move on to another work.
-  const end = await b.tool('review_watch', {start: 10, seconds: 10, frames: 1, rate: 2})
+  const end = await b.tool('watch', {start: 10, seconds: 10})
   assert.match(end.text, /测评已播完/)
   const target = (await windows()).find(w => w.url.includes('/review/'))
   assert.equal((await inspect(target.targetId)).href, '/review/')
@@ -290,27 +282,26 @@ test('parallel productions share the headless workshop Chrome, each in its own w
   await observer.send('Target.closeTarget', {targetId: mineWindow.targetId})
   for (let i = 0; i < 50 && (await windows()).length > 1; i++) await sleep(100)
   assert.equal((await windows()).length, 1)
-  const reopened = await a.tool('review_frame')
-  assert.match(reopened.text, /^当前 00:05\.000/, '重新打开时回到上次位置，不再重复介绍')
+  const reopened = await a.tool('frame')
+  assert.match(reopened.text, /当前 00:05\.000/, '重新打开时回到上次位置')
   assert.equal((await windows()).length, 2)
-  b.child.stdin!.end()
+  await b.close()
   for (let i = 0; i < 50 && (await windows()).length > 1; i++) await sleep(100)
-  assert.equal((await windows()).length, 1, '会话进程退出后自动关闭其窗口')
+  assert.equal((await windows()).length, 1, '观看连接断开后自动关闭其窗口')
   assert.equal(await endReview(socket, a.session), true)
   assert.equal((await windows()).length, 0)
   assert.equal(await endReview(socket, a.session), false)
-  assert.match((await a.tool('review_frame')).text, /观看已结束/)
-  a.child.stdin!.end()
-  // The record lists every frame that went back to the session, and the last refusal.
+  assert.match((await a.tool('frame')).text, /观看已结束/)
+  await a.close()
+  // The record lists every frame that went back to the session.
   const lines = readFileSync(a.record, 'utf8').trim().split('\n').map(l => JSON.parse(l))
-  assert.deepEqual(lines.map(l => [l.tool, l.frames ?? l.error]),
-    [['review_frame', 1], ['review_watch', 3], ['review_frame', 1], ['review_frame', 1], ['review_frame', '本次制作的观看已结束']])
+  assert.deepEqual(lines.map(l => [l.tool, l.frames]),
+    [['review_frame', 1], ['review_watch', 12], ['review_frame', 1], ['review_frame', 1]])
   const seen = viewed(a.record)!
-  assert.equal(seen.frames, 6)
+  assert.equal(seen.frames, 15)
   assert.equal(seen.duration, 12)
   assert.ok(seen.played > 2 && seen.played <= 3.2, String(seen.played))
-  assert.match(seen.error!, /观看已结束/)
-  assert.equal(viewed(b.record)!.frames, 1 + 2 + 1)
+  assert.equal(viewed(b.record)!.frames, 1 + 12 + 12)
   for (let i = 0; i < 80 && existsSync(socket); i++) await sleep(100)
   assert.ok(!existsSync(socket), '空闲后代理退出')
   assert.ok(!existsSync(join(profile, 'SingletonLock')), 'Chrome 随代理正常关闭，释放资料目录')
@@ -320,11 +311,11 @@ test('parallel productions share the headless workshop Chrome, each in its own w
 // visible, or Chrome holds back their video and the review never gets past its title.
 test('four productions at once each keep a visible window and their video loads', {skip}, async t => {
   const views = Array.from({length: 4}, () => viewer())
-  t.after(() => { for (const v of views) v.child.stdin!.end() })
+  t.after(() => { for (const v of views) void v.close() })
   for (const v of views) {
-    const r = await v.tool('review_watch', {start: 0, seconds: 1, frames: 1})
+    const r = await v.tool('watch', {start: 0, seconds: 1})
     assert.ok(!r.error, r.text)
-    assert.equal(r.images.length, 1)
+    assert.equal(r.images.length, 12)
   }
   const open = await windows()
   assert.equal(open.length, 4)
@@ -333,74 +324,67 @@ test('four productions at once each keep a visible window and their video loads'
 
 test('a review that reloads itself right after opening is still watched and probed', {skip}, async t => {
   const url = site + '/reload/'
-  const v = viewer({CONTENT_RSI_V4_REVIEW_URL: url})
-  t.after(() => { v.child.stdin!.end() })
-  const r = await v.tool('review_watch', {start: 0, seconds: 3, frames: 2})
+  const v = viewer(url)
+  t.after(() => v.close())
+  const r = await v.tool('watch', {start: 0, seconds: 3})
   assert.ok(!r.error, r.text)
   assert.match(r.text, /已看 00:00\.000–00:0[23]\.\d{3}/)
-  assert.equal(r.images.length, 2)
+  assert.equal(r.images.length, 12)
   const [w] = (await windows()).filter(w => w.url.includes('/reload/'))
   assert.equal((await inspect(w.targetId)).navigation, 'reload', '页面在观看途中自行刷新过')
   const seen = await probeReview(url, {profile})
   assert.equal(seen.frames, 4)
 })
 
-test('review_watch samples 12 frames by default and accepts up to 16', {skip}, async t => {
-  const v = viewer()
-  t.after(() => { v.child.stdin!.end() })
-  const {tools} = (await v.rpc('tools/list')).result
-  const frames = tools.find((tool:any) => tool.name === 'review_watch').inputSchema.properties.frames
-  assert.equal(frames.default, 12)
-  assert.equal(frames.maximum, 16)
-
-  for (const [args, count] of [[{}, 12], [{frames: 16}, 16], [{frames: 8}, 8], [{frames: 0}, 0]] as const) {
-    const segment = await v.tool('review_watch', {start: 0, seconds: 4, rate: 2, ...args})
-    assert.ok(!segment.error, segment.text)
-    assert.equal(segment.images.length, count, segment.text)
-    assert.ok(segment.images.every(jpeg))
+test('the viewer command prints what it saw and leaves labelled pictures in .tmp', {skip}, async () => {
+  const [segment, still] = await Promise.all([command(['watch', '1.125', '2']), command(['frame', '5', '2', '0.5'])])
+  for (const [seen, count, tool] of [[segment, 12, 'review_watch'], [still, 2, 'review_frame']] as const) {
+    assert.equal(seen.code, 0, seen.stderr)
+    assert.match(seen.stdout, /标题：测试测评\n时长：00:12\.000/)
+    const files = [...seen.stdout.matchAll(/^画面 00:\d\d\.\d{3}\n(\.tmp\/frames-\w+\/\d+\.jpg)$/gm)].map(m => m[1])
+    assert.equal(files.length, count, seen.stdout)
+    for (const file of files) assert.ok(jpeg(readFileSync(join(seen.cwd, file)).toString('base64')))
+    assert.deepEqual(readFileSync(seen.record, 'utf8').trim().split('\n').map(l => JSON.parse(l)).map(l => [l.tool, l.frames]), [[tool, count]])
   }
+  assert.match(segment.stdout, /已看 00:01\.125–00:0[23]\.\d{3} \/ 00:12\.000/)
+  assert.match(still.stdout, /画面 00:05\.000\n.*\n画面 00:05\.500/)
+  for (let i = 0; i < 50 && (await windows()).length; i++) await sleep(100)
+  assert.equal((await windows()).length, 0, '命令结束即关闭窗口')
+  assert.match((await command(['open'])).stderr, /观看工具出错：用法：watch .* 或 frame/)
 })
 
-test('review_watch plays at quarter speed and labels each image in milliseconds', {skip}, async t => {
-  const v = viewer()
-  t.after(() => { v.child.stdin!.end() })
-  const {tools} = (await v.rpc('tools/list')).result
-  const props = tools.find((tool:any) => tool.name === 'review_watch').inputSchema.properties
-  assert.equal(props.rate.minimum, 0.25)
-  const segment = await v.tool('review_watch', {start: 1.125, seconds: 1, frames: 4, rate: 0.25})
+test('a look plays at normal speed whatever the site remembers, and pauses afterwards', {skip}, async t => {
+  const v = viewer(review + '?fast')
+  t.after(() => v.close())
+  const segment = await v.tool('watch', {start: 1.125, seconds: 1})
   assert.ok(!segment.error, segment.text)
   assert.match(segment.text, /已看 00:01\.125–/)
-  assert.equal(segment.images.length, 4)
-  assert.equal(segment.text.match(/画面 00:\d\d\.\d{3}/g)?.length, 4)
+  assert.equal(segment.text.match(/画面 00:\d\d\.\d{3}/g)?.length, 12)
   const state = await inspect((await windows())[0].targetId)
-  assert.equal(state.playbackRate, 0.25)
+  assert.equal(state.playbackRate, 1)
   assert.equal(state.paused, true)
 })
 
-test('review_frame captures a paused sequence on the video timeline and stops at the end', {skip}, async t => {
+test('frames come from a paused video on its own timeline and stop at the end', {skip}, async t => {
   const v = viewer()
-  t.after(() => { v.child.stdin!.end() })
-  const {tools} = (await v.rpc('tools/list')).result
-  const props = tools.find((tool:any) => tool.name === 'review_frame').inputSchema.properties
-  assert.equal(props.count.default, 1)
-  assert.equal(props.interval.default, 0.1)
+  t.after(() => v.close())
   const times = (s:string) => [...s.matchAll(/画面 (\d+:\d\d\.\d{3})/g)].map(m => m[1])
-  const burst = await v.tool('review_frame', {at: 1.125, count: 8, interval: 0.1})
+  const burst = await v.tool('frame', {at: 1.125, count: 8, interval: 0.1})
   assert.ok(!burst.error, burst.text)
   assert.deepEqual(times(burst.text), Array.from({length: 8}, (_, i) => '00:01.' + (125 + i * 100)))
   assert.equal(burst.images.length, 8)
   assert.ok(burst.images.every(jpeg))
   assert.equal(new Set(burst.images).size, 8, '测试视频为每秒十帧，间隔 100 毫秒应取得不同画面')
   assert.equal((await inspect((await windows())[0].targetId)).paused, true)
-  const next = await v.tool('review_frame', {count: 2, interval: 0.025})
+  const next = await v.tool('frame', {count: 2, interval: 0.025})
   assert.deepEqual(times(next.text), ['00:01.825', '00:01.850'])
-  const tail = await v.tool('review_frame', {at: 11.875, count: 8})
+  const tail = await v.tool('frame', {at: 11.875, count: 8})
   assert.deepEqual(times(tail.text), ['00:11.875', '00:11.975'])
   assert.equal(tail.images.length, 2)
   assert.match(tail.text, /片尾/)
-  assert.deepEqual(times((await v.tool('review_frame')).text), ['00:11.975'])
-  for (const args of [{count: 0}, {count: 1.5}, {count: props.count.maximum + 1}, {interval: 0}])
-    assert.ok((await v.tool('review_frame', args)).error)
+  assert.deepEqual(times((await v.tool('frame')).text), ['00:11.975'])
+  for (const args of [{count: 0}, {count: 1.5}, {count: 17}, {interval: 0}])
+    assert.ok((await v.tool('frame', args)).error)
 })
 
 // Before any model is called, make plays a few seconds and looks at frames across the review.
@@ -431,11 +415,9 @@ test('cancelling a stalled probe promptly closes just that window', {skip}, asyn
   const controller = new AbortController()
   t.after(async () => {
     controller.abort()
-    const gone = new Promise(ok => watcher.child.once('exit', ok))
-    watcher.child.stdin!.end()
-    await gone
+    await watcher.close()
   })
-  assert.equal((await watcher.tool('review_frame')).images.length, 1)
+  assert.equal((await watcher.tool('frame')).images.length, 1)
   const waiting = probeReview(site + '/other/', {profile, signal: controller.signal, ready: 15000})
   const closed = assert.rejects(waiting, /观看代理连接已断开|已取消|abort/i)
   for (let i = 0; i < 50 && (await windows()).length !== 2; i++) await sleep(100)
@@ -444,7 +426,7 @@ test('cancelling a stalled probe promptly closes just that window', {skip}, asyn
   for (let i = 0; i < 50 && (await windows()).length !== 1; i++) await sleep(100)
   assert.equal((await windows()).length, 1)
   await closed
-  assert.equal((await watcher.tool('review_frame', {at: 1})).images.length, 1)
+  assert.equal((await watcher.tool('frame', {at: 1})).images.length, 1)
 })
 
 // login is the only manual step. It needs the profile to itself, so a broker in use refuses
@@ -452,11 +434,9 @@ test('cancelling a stalled probe promptly closes just that window', {skip}, asyn
 test('login takes over the workshop profile only when no production is watching and keeps the login', {skip}, async () => {
   const signal = new AbortController().signal, logs:string[] = []
   const v = viewer()
-  assert.ok(!(await v.tool('review_frame')).error)
+  assert.ok(!(await v.tool('frame')).error)
   await assert.rejects(login(site + '/mine/', signal, () => {}, profile), /有 1 个制作会话正在使用工坊浏览器/)
-  const gone = new Promise(ok => v.child.once('exit', ok))
-  v.child.stdin!.end()
-  await gone
+  await v.close()
   await sleep(200)
   const done = login(site + '/mine/', signal, s => logs.push(s), profile)
   for (let i = 0; i < 100 && !logs.some(l => /请在打开的工坊浏览器窗口中登录/.test(l)); i++) await sleep(100)
@@ -509,13 +489,10 @@ test('reviewBrowserEnv strips proxy variables while keeping standard environment
 
 test('a missing Chrome is reported to the session and recorded', {skip}, async () => {
   const other = join(root, 'other-profile')
-  const v = viewer({CONTENT_RSI_V4_REVIEW_CHROME: join(root, 'no-chrome'), CONTENT_RSI_V4_REVIEW_LINGER_MS: '0',
+  const v = await command(['watch'], {CONTENT_RSI_V4_REVIEW_CHROME: join(root, 'no-chrome'), CONTENT_RSI_V4_REVIEW_LINGER_MS: '0',
     CONTENT_RSI_V4_REVIEW_PROFILE: other, CONTENT_RSI_V4_REVIEW_SOCKET: reviewSocket(other)})
-  const r = await v.tool('review_watch')
-  assert.ok(r.error)
-  assert.match(r.text, /未找到 Google Chrome.*CONTENT_RSI_V4_REVIEW_CHROME/)
-  assert.equal(r.images.length, 0)
-  v.child.stdin!.end()
+  assert.equal(v.code, 1)
+  assert.match(v.stderr, /观看工具出错：未找到 Google Chrome.*CONTENT_RSI_V4_REVIEW_CHROME/)
   // No frame reached the session, and the record says why.
   const seen = viewed(v.record)!
   assert.equal(seen.calls, 1)

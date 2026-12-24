@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { captureShots, checkReport, coverPrompt, CoverRejected, generateCover, imageType, normalizeCover, spellTitle } from '../release/cover.ts'
-import { codexArgs, defaultActor, type Request } from '../workshop/codex.ts'
+import { coverActor, type CoverRequest } from '../workshop/codex.ts'
 import { digestSource } from '../workshop/files.ts'
 import { installBase } from '../workshop/foundation.ts'
 import { writeProbe } from './probe.ts'
@@ -55,20 +55,6 @@ test('画面文字回报只能是英文，且含准确的英文标题', () => {
   }
 })
 
-test('封面会话不联网，只在首轮附带实机截图', () => {
-  const args = codexArgs('/studio',defaultActor,undefined,'cover',['/studio/refs/ref-01.png','/studio/refs/ref-02.png'])
-  assert.ok(args.includes('sandbox_workspace_write.network_access=false'))
-  assert.deepEqual(args.filter(a => a.startsWith('--image=')),['--image=/studio/refs/ref-01.png','--image=/studio/refs/ref-02.png'])
-  assert.ok(args.indexOf('--image=/studio/refs/ref-02.png') < args.indexOf('--json'))
-  assert.match(args.find(a => a.startsWith('developer_instructions='))!,/绘制封面/)
-  assert.equal(args.at(-1),'-')
-  assert.equal(args[args.indexOf('--sandbox')+1],'workspace-write')
-  const make = codexArgs('/work',defaultActor)
-  assert.equal(make[make.indexOf('--sandbox')+1],'danger-full-access')
-  assert.ok(!make.some(a => a.startsWith('sandbox_workspace_write.')))
-  assert.ok(!make.some(a => a.startsWith('--image')))
-})
-
 test('识别 PNG、JPEG、WebP，拒绝其他文件', async () => {
   assert.equal(imageType(testPng(2,2)),'image/png')
   assert.equal(imageType(Buffer.from('ffd8ffe000104a464946','hex')),'image/jpeg')
@@ -83,7 +69,7 @@ function studio(t:TestContext) {
   mkdirSync(source)
   writeFileSync(join(source,'README.md'),'Tap tiles.')
   const digest = digestSource(source)
-  const calls:Request[] = [], seen:{files:string[],shots:Buffer[]}[] = []
+  const calls:CoverRequest[] = [], seen:{files:string[],shots:Buffer[]}[] = []
   const shoot = async (game:string, folder:string) => {
     assert.equal(digestSource(game),digest)
     mkdirSync(folder)
@@ -102,7 +88,7 @@ function studio(t:TestContext) {
   }
   // `chinese` draws a valid file but reports non-English text on it.
   function engine(outputs:(string|'link'|'chinese'|null)[]) {
-    return async (req:Request) => {
+    return async (req:CoverRequest) => {
       calls.push(req)
       seen.push({files:readdirSync(req.cwd).sort(),shots:(req.images??[]).map(f => readFileSync(f))})
       const next = outputs.shift()
@@ -124,9 +110,8 @@ test('首轮合格即返回，会话只看到截图目录和输出位置', async
   assert.deepEqual(result,{png:Buffer.from('normalized:drawn'),threadId:thread})
   assert.equal(s.calls.length,1)
   const [req] = s.calls
-  assert.equal(req.phase,'cover')
   assert.equal(req.thread,undefined)
-  assert.deepEqual(req.actor,defaultActor)
+  assert.deepEqual(req.actor,coverActor)
   assert.equal(req.images?.length,2)
   assert.deepEqual(s.seen[0].files,['refs'])
   assert.deepEqual(s.seen[0].shots,[testPng(4,4,{seed:1}),testPng(4,4,{seed:2})])

@@ -4,9 +4,9 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
-import type { Request } from '../workshop/codex.ts'
 import { digestSource, readJSON, repo, writeJSON } from '../workshop/files.ts'
 import type { Actor } from '../workshop/ledger.ts'
+import type { Request } from '../workshop/opus.ts'
 import { SetupError, environmentFailure, safeLine, type Report } from '../workshop/runtime.ts'
 import { launch as preview } from '../workshop/preview.ts'
 

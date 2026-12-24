@@ -3,12 +3,12 @@ import { closeSync, existsSync, openSync, readFileSync, statSync } from 'node:fs
 import { basename, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
-import { productionActor, finished, resumeCheck, runTurns } from './workshop/codex.ts'
 import { gamePath, newGameId, recoverLock, repo, withLock } from './workshop/files.ts'
 import { create, localVideo, reviewLink } from './workshop/game.ts'
 import { evidenceOf, heldReason, readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
+import { finished, productionActor, resumeCheck, runTurns } from './workshop/produce.ts'
 import { background, forgetBackground, noteBackground, progress, stopping, writer, type Background } from './workshop/progress.ts'
-import { canResume, resumeTurns } from './workshop/resume.ts'
+import { canResume, resumePoint, resumeTurns } from './workshop/resume.ts'
 import { installedRoomCheck } from './workshop/roomCheck.ts'
 import { safeLine } from './workshop/runtime.ts'
 import { autoRelease } from './release/automatic.ts'
@@ -298,6 +298,8 @@ async function resume(dir:string) {
     log('续作 '+g.gameId)
     try {
       if (!g.current) {
+        // 不能续作的作品直接说明原因，不必先试看测评。
+        resumePoint(dir,g)
         installedRoomCheck()
         // 首轮必须看到测评。之后的回看可选，测评看不了时不拦。
         if (!g.video && g.run.phase==='create' && !g.prototype && !finished(dir,g,'create')) await watchable(g.url)

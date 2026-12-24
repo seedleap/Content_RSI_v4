@@ -6,27 +6,24 @@ import { tmpdir } from 'node:os'
 import { bind, create, check, instructions, integrate, savePrototype, reviewLink } from '../workshop/game.ts'
 import { preview } from '../workshop/preview.ts'
 import { openDraft } from '../workshop/workspace.ts'
-import { codexArgs, resumeCheck, runTurns, type Request } from '../workshop/codex.ts'
 import { copySource, digestSource, gamePath, newGameId, nextGameId, repo, validGame, withLock, writeJSON } from '../workshop/files.ts'
 import { assertPinned } from '../workshop/foundation.ts'
 import { checkHash, evidenceOf, heldReason, readGame, readMethod, recoverSwitch, type Evidence } from '../workshop/ledger.ts'
+import { brief, type Request } from '../workshop/opus.ts'
+import { resumeCheck, runTurns } from '../workshop/produce.ts'
 import { SetupError } from '../workshop/runtime.ts'
 import { RoomCheckError } from '../workshop/roomCheck.ts'
 import { noteViewing } from '../review/record.ts'
 
 const a='ab000000-1234-1234-1234-123456789abc'
 const b='ab000000-1234-1234-1234-123456789def'
-const actor={model:'test-model',effort:'high'}
+const actor={model:'claude-test',effort:'high'}
 const link='https://example.org/review'
 const html='<button>Tap</button><script>document.querySelector("button").onclick=e=>e.target.innerText="ok"</script>'
 const signal=new AbortController().signal
 const noop=()=>{}
 // Words that belong to the integration round. Round one must not see any of them.
 const closed=/1214|loopit|底座|接入|INTEGRATION/i
-function note(req:Request){
-  const arg=codexArgs(req.cwd,req.actor,req.thread,req.phase,req.images,req.resumed).find(s=>s.startsWith('developer_instructions='))!
-  return JSON.parse(arg.slice(arg.indexOf('=')+1)) as string
-}
 const verified:Evidence={core:'verified',action:'tap',steps:1}
 // What the viewer writes when frames of the review went back to the session.
 const watch=(req:Request)=>noteViewing(req.review!.record,{tool:'review_watch',frames:4,from:0,to:40,duration:95})
@@ -122,7 +119,7 @@ test('round one sees only the creative prompt and review, the sealed prototype t
       assert.ok(!req.cwd.includes(g.gameId))
       assert.ok(!req.cwd.includes(g.run.runId))
       assert.doesNotMatch(req.prompt,closed)
-      assert.doesNotMatch(note(req),closed)
+      assert.doesNotMatch(brief(req),closed)
       assert.ok(!existsSync(join(dir,'prototype'))&&!existsSync(join(dir,'work')))
       watch(req)
       writeFileSync(join(req.cwd,'index.html'),html)
@@ -133,7 +130,7 @@ test('round one sees only the creative prompt and review, the sealed prototype t
       assert.deepEqual(req.review,calls[0].review)
       assert.equal(req.prompt,integration)
       assert.match(req.prompt,/1214/)
-      assert.match(note(req),/封存/)
+      assert.match(brief(req),/封存/)
       assert.ok(existsSync(join(req.cwd,'loopit','INTEGRATION.md')))
       // Opened only now: the draft is gone, the seal is on record and the work
       // copy is exactly that prototype plus the untouched foundation.
@@ -161,7 +158,6 @@ test('round one sees only the creative prompt and review, the sealed prototype t
   assert.equal(next.run.inputTokens,84)
   assert.equal(events().at(-1).current.digest,digestSource(join(dir,'current')))
   assert.ok(!existsSync(join(dir,'prototype','loopit')))
-  assert.deepEqual(codexArgs(dir,actor,a).slice(-3),['resume',a,'-'])
 })
 test('the foundation and integration prompt stay closed until the prototype is sealed',async t=>{
   const {dir,g,work}=setup(t)
