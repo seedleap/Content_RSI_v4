@@ -7,7 +7,7 @@ import { readJSON, writeJSON } from './files.ts'
 // multiplayer 只见于已签收的旧三轮作品，留着供从头列出记录。
 const nodes:Record<string,string> = {
   prototype:'首轮完成，原型已封存', multiplayer:'本地多人完成', integrate:'接入完成', blind:'盲玩结束', 'blind-reply':'原会话已处理盲玩反馈',
-  'repair-started':'首次验收未通过，交原会话返修', repair:'返修完成，开始复验', accepted:'验收通过，已签收',
+  'repair-started':'验收未通过，交原会话返修', repair:'返修完成，开始复验', accepted:'验收通过，已签收',
   failed:'验收未通过，制作停止', blocked:'制作受阻', interrupted:'制作已中断',
 }
 // 这些节点之后进程通常马上结束，或紧跟着进入返修。
@@ -23,14 +23,15 @@ export function progress(dir:string, after=0) {
   if (after>rows.length) throw new Error('序号 '+after+' 超出本作记录（共 '+rows.length+' 条）')
   const milestones:Milestone[] = []
   for (let i=after; i<rows.length; i++) {
-    let row:{action?:string, at?:string, elapsedMs?:number, problem?:string}
+    let row:{action?:string, at?:string, elapsedMs?:number, problem?:string, repairs?:number}
     try { row = JSON.parse(rows[i]) } catch { continue }
     const text = row?.action && nodes[row.action]
     if (!text) continue
     const failed = row.action==='repair-started' || stopping.includes(row.action!)
-    // 首次验收失败紧接着就是返修，只报返修这一条。
+    // 验收失败紧接着就是返修，只报返修这一条。
     if (row.action==='repair-started' && milestones.at(-1)?.action==='failed' && milestones.at(-1)!.seq===i) milestones.pop()
-    milestones.push({seq:i+1, action:row.action!, text, at:String(row.at??''), minutes:Math.round((row.elapsedMs??0)/60000),
+    const nth = row.action!.startsWith('repair') && row.repairs!>1 ? '（第 '+row.repairs+' 次返修）' : ''
+    milestones.push({seq:i+1, action:row.action!, text:text+nth, at:String(row.at??''), minutes:Math.round((row.elapsedMs??0)/60000),
       ...(failed && row.problem ? {problem:row.problem} : {})})
   }
   return {seq:rows.length, milestones}

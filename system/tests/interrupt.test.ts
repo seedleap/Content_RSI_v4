@@ -183,7 +183,7 @@ for(const interrupt of ['sigint','kill'] as const){
   })
 }
 
-test('resume continues an interrupted integration in its work copy and keeps the one repair',posix,async t=>{
+test('resume continues an interrupted integration, then repairs once per command with a snapshot to go back to',posix,async t=>{
   const f=sandbox(t)
   const {g,dir}=await integrating(f.games)
   const sealed=g.prototype!.digest
@@ -191,7 +191,7 @@ test('resume continues an interrupted integration in its work copy and keeps the
   fail(dir,g,new Error('任务已停止'),true,true)
 
   // The bare foundation fails its audit without pnpm or a browser, which is
-  // enough to drive the single repair and the final failure.
+  // enough to drive one repair and the failure after it.
   f.queue([
     {read:['loopit/NOTES.md','index.html'],write:{'loopit/NOTES.md':'resumed'}},
     {read:['loopit/NOTES.md'],write:{'loopit/NOTES.md':'repaired'}},
@@ -228,14 +228,39 @@ test('resume continues an interrupted integration in its work copy and keeps the
   assert.equal(readFileSync(join(dir,'work','loopit','NOTES.md'),'utf8'),'repaired')
   assert.ok(!existsSync(join(dir,'current')))
 
-  // The repair is spent. Another resume must not start a second one.
+  // The command stopped after its repair. status offers the original ID, and each later
+  // resume or check sends exactly one more repair, however many are queued.
+  assert.equal(result.json.resume,'npm run -s v4 -- resume '+id)
+  assert.deepEqual(f.cli(0,'status',id).json.snapshots,['repair-1'])
+  f.queue([2,3,4].map(n=>({read:['loopit/NOTES.md'],write:{'loopit/NOTES.md':'repair '+n}})))
+  const next=f.cli(1,'resume',id).json
+  assert.equal(next.repairs,2)
+  assert.equal(f.calls().length,3)
+  const checked=f.cli(1,'check',id).json
+  assert.equal(checked.repairs,3)
+  assert.equal(checked.resume,'npm run -s v4 -- resume '+id)
+  assert.deepEqual(f.calls().slice(2).map(c=>[session(c),c.cwd,c.files['loopit/NOTES.md']]),
+    [[['reply','--session',A],join(dir,'work'),'repaired'],[['reply','--session',A],join(dir,'work'),'repair 2']])
+
+  // restore swaps the files back and dispatches nothing. What it replaced can be restored too.
+  const notes=()=>readFileSync(join(dir,'work','loopit','NOTES.md'),'utf8')
+  const back=f.cli(0,'restore',id,'1')
+  assert.match(back.stderr,/已换回快照 repair-1，换下的副本存为 replaced-1/)
+  assert.equal(notes(),'resumed')
+  assert.deepEqual([back.json.status,back.json.repairs,back.json.problem],['integrating',3,undefined])
+  assert.equal(back.json.resume,'npm run -s v4 -- resume '+id)
+  assert.deepEqual(back.json.snapshots,['repair-1','repair-2','repair-3','replaced-1'])
+  f.cli(0,'restore',id,'replaced-1')
+  assert.equal(notes(),'repair 3')
+  f.cli(0,'restore',id)
+  assert.equal(notes(),'repair 2')
   const ledger=readFileSync(join(dir,'game.json'))
-  f.queue([{write:{'loopit/NOTES.md':'second repair'}}])
-  f.cli(1,'resume',id)
-  assert.equal(f.calls().length,2)
-  assert.equal(readGame(dir).run.repairs,1)
-  assert.equal(readGame(dir).status,'failed')
+  assert.match(f.cli(1,'restore',id,'9').stderr,/没有这份快照，可选 repair-1、repair-2/)
+  f.cli(1,'restore',id,'../work')
+  f.cli(1,'restore',id,'--latest')
   assert.deepEqual(readFileSync(join(dir,'game.json')),ledger)
+  assert.equal(f.calls().length,4)
+  assert.ok(!existsSync(join(dir,'.writer')))
 })
 
 test('resume finishes an acceptance cut off by a crash without another turn, then has nothing left to do',posix,async t=>{

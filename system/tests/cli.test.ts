@@ -45,10 +45,12 @@ function sandbox(t:TestContext) {
 test('the CLI exposes its operations and rejects unsupported options before creation',t=>{
   const {cli,game}=sandbox(t)
   const usage=cli(0,'--help').stdout
-  for (const verb of ['make','probe','resume','wait','check','status','play','publish','cover','recommend','login','revise']) assert.match(usage,new RegExp('  '+verb+' '))
+  for (const verb of ['make','probe','resume','wait','check','status','play','publish','cover','recommend','login','revise','restore']) assert.match(usage,new RegExp('  '+verb+' '))
   assert.match(cli(1,'make',url,'--card',' ').stderr,/缺少实验草稿路径/)
   cli(1,'make',url,'--id',id,'--notify')
   cli(1,'make',url,'--id','../escape')
+  cli(1,'restore','..')
+  cli(1,'restore',id,'1','2')
   cli(1,'make',url,'--local-only','false')
   cli(1,'make',url,'--iap','false')
   cli(1,'publish',id,'--target','prod')
@@ -91,7 +93,7 @@ test('the make-game skill routes dispatch through real commands and keeps AGENTS
   // Every dispatched command and option must still exist, so the skill cannot drift from the CLI.
   const spans=[...skill.matchAll(/`([^`\n]+)`/g)].map(m=>m[1])
   const commands=spans.filter(s=>s.startsWith('npm run -s v4 -- '))
-  for (const verb of ['make','probe','resume','wait','check','status','play','publish','login'])
+  for (const verb of ['make','probe','resume','wait','check','status','play','publish','login','restore'])
     assert.ok(commands.some(s=>s.split(' ')[5]===verb),verb)
   for (const s of commands) assert.match(usage,new RegExp('  '+s.split(' ')[5]+' '),s)
   const options=spans.filter(s=>!s.startsWith('python3 ')).flatMap(s=>s.match(/--[a-z][a-z-]*/g)??[])

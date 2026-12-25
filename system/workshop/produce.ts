@@ -7,6 +7,7 @@ import { digestSource } from './files.ts'
 import { type Game, logState, readMethod } from './ledger.ts'
 import { type Report, environmentFailure, safeLine } from './runtime.ts'
 import { openDraft } from './workspace.ts'
+import { keepSnapshot } from './snapshot.ts'
 import { RoomCheckError } from './roomCheck.ts'
 import { viewed } from '../review/record.ts'
 import { blindPlay, blindReport, readBlind, replyPrompt, saveBlind, type Launch } from '../blind/session.ts'
@@ -17,9 +18,13 @@ export const productionActor = { model: 'claude-opus-5-6', effort: 'xhigh' }
 
 // reply is the original session's turn on the blind report, before the first check.
 export type Turn='create'|'integrate'|'reply'|'repair'
+// Every repair keeps its own report and room check excerpt: repair.md, repair-2.md and so on.
+// run.repairs names the repair in question, which is the latest one started.
+const reportFile=(dir:string,g:Game,label:Turn|'repair-detail')=>
+  join(dir,'runs',g.run.runId,label+(label.startsWith('repair') && g.run.repairs>1 ? '-'+g.run.repairs : '')+'.md')
 // A turn counts as finished only once its report is on disk. It is written after the ledger.
 export const finished=(dir:string,g:Game,label:Turn)=>
-  lstatSync(join(dir,'runs',g.run.runId,label+'.md'),{throwIfNoEntry:false})?.isFile()===true
+  lstatSync(reportFile(dir,g,label),{throwIfNoEntry:false})?.isFile()===true
 // What is left of the blind step of a production that has one: the blind session, the
 // original session's reply, or nothing. Productions created without it never get one.
 export function blindStep(dir:string,g:Game):'blind'|'reply'|undefined{
@@ -28,10 +33,9 @@ export function blindStep(dir:string,g:Game):'blind'|'reply'|undefined{
   if(!seen)return 'blind'
   if(seen.status==='played' && !finished(dir,g,'reply'))return 'reply'
 }
-const repairPrompt=(problem:string)=>
-  '在原接入范围内修复以下验收问题，保持验收标准和测试有效。只修改 loopit/ 下的本作源码。修复后重新竖屏触控试玩。\n'+problem
-// 首次验收的官方房间检查报错摘录，已脱敏，路径相对 loopit/。只在转入返修时写入。
-const detailFile=(dir:string,g:Game)=>join(dir,'runs',g.run.runId,'repair-detail.md')
+const repairPrompt=(problem:string,restored?:string)=>
+  '在原接入范围内修复以下验收问题，保持验收标准和测试有效。只修改 loopit/ 下的本作源码。修复后重新竖屏触控试玩。\n'+
+  (restored?'当前目录已换回先前的快照（'+restored+'），与你上次交付的内容不同，先核对现有文件再改。\n':'')+problem
 // The original request stays in the same thread, so a continued turn never starts the work over.
 export const continuation=(prompt:string)=>
   '本轮此前可能已部分执行，但未确认完成。先检查当前目录已有的进度，在此基础上继续完成下面的要求，保留已完成的部分，不要从头重做。\n\n'+prompt
@@ -40,13 +44,15 @@ function repairReason(dir:string,g:Game){
     try{return [JSON.parse(line)]}catch{return []}
   })
   const reason=rows.findLast(r=>r?.action==='repair-started' && r.runId===g.run.runId)?.problem
-  if(typeof reason!=='string' || !reason)throw new Error('缺少首次验收的失败原因，无法返修')
-  const detail=existsSync(detailFile(dir,g)) ? readFileSync(detailFile(dir,g),'utf8').trim() : ''
+  if(typeof reason!=='string' || !reason)throw new Error('缺少验收的失败原因，无法返修')
+  // 官方房间检查的报错摘录，已脱敏，路径相对 loopit/。只在转入返修时写入。
+  const excerpt=reportFile(dir,g,'repair-detail')
+  const detail=existsSync(excerpt) ? readFileSync(excerpt,'utf8').trim() : ''
   return detail ? reason+'\n\n官方房间检查的报错摘录（已脱敏，路径相对 loopit/）：\n'+detail : reason
 }
 
-// One author, one isolated prototype, one integration. Only a failed check gets a repair.
-// instructions() decides what each turn may see: round one before the seal, the foundation
+// One author, one isolated prototype, one integration. Only a failed check gets a repair,
+// and a single command never sends more than one. instructions() decides what each turn may see: round one before the seal, the foundation
 // only with the integration prompt.
 export async function runTurns(dir:string,g:Game,signal:AbortSignal,log:Report,engine=invoke,verifier?:Verifier,launch?:Launch){
   if(g.run.phase!=='create' || g.threadId || g.draft || g.prototype || g.current)
@@ -98,8 +104,9 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
     count(response.tokens)
     g.status=phase==='create'?'creating':'integrating'
     delete g.problem
+    if(label==='repair')delete g.run.restored
     logState(dir,g,label)
-    writeFileSync(join(reports,label+'.md'),response.result,{mode:0o600})
+    writeFileSync(reportFile(dir,g,label),response.result,{mode:0o600})
     signal.throwIfAborted()
   }
   // Once, after integration and before the first check. A new session plays a copy of the
@@ -158,32 +165,34 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
     fail(dir,g,e,true,signal.aborted)
     throw e
   }
-  if(!g.run.repairs){
+  // 返修不限总次数，但每条命令最多派发一次：接回没做完的返修，或在验收未通过后新开一次。
+  // 返修后仍未通过就停下，是否再修由外层决定，所以这里没有循环。
+  if(!g.run.repairs || finished(dir,g,'repair')){
     try{
-      return await check(dir,g,signal,record,verifier,false)
+      return await check(dir,g,signal,record,verifier,g.run.repairs>0)
     }catch(e){
       if(signal.aborted || existsSync(join(dir,'.switch')) || environmentFailure(e))throw e
+      g.run.repairs++
       // 先落盘摘录再记入返修，中断后重跑验收会覆盖它。
       if(e instanceof RoomCheckError && e.detail){
-        writeFileSync(detailFile(dir,g),e.detail+'\n',{mode:0o600})
+        writeFileSync(reportFile(dir,g,'repair-detail'),e.detail+'\n',{mode:0o600})
         record('官方房间检查的报错摘录已随返修说明交给原会话')
-      }else rmSync(detailFile(dir,g),{force:true})
-      g.run.repairs=1
+      }else rmSync(reportFile(dir,g,'repair-detail'),{force:true})
       logState(dir,g,'repair-started')
     }
   }
-  if(!finished(dir,g,'repair')){
-    try{
-      await turn('repair',repairPrompt(repairReason(dir,g)))
-    }catch(failure){
-      fail(dir,g,failure,true,signal.aborted)
-      throw failure
-    }
+  try{
+    const kept=keepSnapshot(dir,g.run.repairs)
+    if(kept)record('返修前的工作副本已存为快照 '+kept)
+    await turn('repair',repairPrompt(repairReason(dir,g),g.run.restored))
+  }catch(failure){
+    fail(dir,g,failure,true,signal.aborted)
+    throw failure
   }
   return check(dir,g,signal,record,verifier)
 }
 
-// 只复验接入或返修已完成的副本。未完成的回合只能由 resume 接回原会话，盲玩也一样。
+// 从复验开始，不通过时最多返修一次。未完成的回合只能由 resume 接回原会话，盲玩也一样。
 export async function resumeCheck(dir:string,g:Game,signal:AbortSignal,log:Report,engine=invoke,verifier?:Verifier){
   if(g.current || g.status==='ready' || g.run.phase!=='integrate' || !g.prototype || !g.threadId ||
     !finished(dir,g,'integrate') || !lstatSync(join(dir,'work','loopit'),{throwIfNoEntry:false})?.isDirectory())

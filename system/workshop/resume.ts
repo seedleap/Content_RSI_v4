@@ -14,9 +14,9 @@ const names:Record<Step,string> = {
 }
 
 // Locate an unfinished production from durable records only. A finished turn is never
-// dispatched again, and the repair count is never reset. A local check that reached
-// a verdict with no repair left ends the production. An unfinished blind session is
-// played again by a new session; the original session's reply continues in its thread.
+// dispatched again, and the repair count is never reset. A build that failed after its
+// repair is checked again first; only another failure starts the next repair. An unfinished
+// blind session is played again by a new session; the original session's reply continues in its thread.
 export function resumePoint(dir:string, g:Game) {
   if (g.current || g.run.phase==='done') throw new Error('本作已通过验收，无需续作')
   const done = (label:Turn) => finished(dir,g,label)
@@ -25,11 +25,8 @@ export function resumePoint(dir:string, g:Game) {
   const step:Step = g.run.phase==='create'
     ? g.prototype ? 'integrate' : done('create') ? 'seal' : 'create'
     : !done('integrate') ? 'integrate' : !g.run.repairs ? blindStep(dir,g) ?? 'check' : done('repair') ? 'recheck' : 'repair'
-  const reason = g.problem ? '：'+g.problem : ''
-  if (g.status==='blocked' || g.status==='failed') {
-    if (step==='recheck') throw new Error('返修后验收仍未通过，返修次数已用完，不再续作'+reason)
-    if (step==='seal') throw new Error('首轮结果未能封存为原型，不再续作'+reason)
-  }
+  if (step==='seal' && (g.status==='blocked' || g.status==='failed'))
+    throw new Error('首轮结果未能封存为原型，不再续作'+(g.problem ? '：'+g.problem : ''))
   // 每个阶段都须与建档时的底座一致，或只差已登记的兼容更新。验收必定拒绝的作品不能先派发模型。
   if (!knownFoundation(method.foundationHash)) throw new Error('1214 底座已变化，无法按原方法续作')
   if (g.run.phase==='create') {
@@ -57,7 +54,7 @@ export async function resumeTurns(dir:string, g:Game, signal:AbortSignal, log:Re
   verifier?:Parameters<typeof produce>[5], launch?:Launch) {
   signal.throwIfAborted()
   const {step,resumed} = resumePoint(dir,g)
-  log('从'+names[step]+'继续'+(resumed ? '，沿用原会话' : '')+'，已用返修 '+g.run.repairs+' 次')
+  log('从'+names[step]+'继续'+(resumed ? '，沿用原会话' : '')+'，已返修 '+g.run.repairs+' 次')
   g.status = step==='create' || step==='seal' ? 'creating'
     : step==='integrate' && g.run.phase!=='integrate' ? 'prototype' : 'integrating'
   delete g.problem
