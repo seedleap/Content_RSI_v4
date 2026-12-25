@@ -48,7 +48,10 @@ export function checkHash(){
 }
 // 底座更新只影响本机自测、不改变成品内容和验收标准时，在新摘要下登记仍可续作的旧摘要。
 // 底座再次变化后新摘要不在表里，旧作照常拒绝，须重新判断能否兼容。没有这样的在途作品时留空。
-const sameFoundation:Record<string,readonly string[]>={}
+const sameFoundation:Record<string,readonly string[]>={
+  // 只新增按需使用的 App 能力指南和 src/bridge.ts，固定文件与验收标准不变。
+  'bb0321eaa82a5858eee72b50958565e62cf7de85320f6e1ef693c1b958bf4346':['61d6f76330e669a341a5ea4416d1101e331bb8209baba3f1fd319182e08becb0'],
+}
 export const priorFoundations=()=>sameFoundation[foundationDigest()]??[]
 export const knownFoundation=(hash:string)=>hash===foundationDigest() || priorFoundations().includes(hash)
 export function evidenceOf(g:Game){
