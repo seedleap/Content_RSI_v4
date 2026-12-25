@@ -108,16 +108,26 @@ const deployment={deployed:true,projectId,taskId:task(count+1)}
 const bind=base_task_id=>fs.writeFileSync(binding,JSON.stringify({project_id:projectId,base_task_id}))
 const out=obj=>console.log(JSON.stringify(obj))
 const modeFile=root+(target==='staging'?'/mode':'/mode-prod')
-const phase=fs.existsSync(modeFile) ? fs.readFileSync(modeFile,'utf8') : 'live'
-if(op!=='link' && op!=='release-status'){
+let phase=fs.existsSync(modeFile) ? fs.readFileSync(modeFile,'utf8') : 'live'
+if(!['link','pull','release-status'].includes(op)){
   assert.deepEqual(JSON.parse(fs.readFileSync(binding,'utf8')),{project_id:projectId,base_task_id:count?task(count):null})
 }
 switch(op){
   case 'link':
-    assert.equal(count,0)
-    assert.equal(option('--new'),'Light Up')
+    if(!args.includes('--project')){
+      assert.equal(count,0)
+      assert.equal(option('--new'),'Light Up')
+      assert.ok(!fs.existsSync(root+'/made-'+target),'never a second project')
+      fs.writeFileSync(root+'/made-'+target,'')
+    }
     fs.mkdirSync('.loopit/local',{recursive:true})
     bind(null)
+    break
+  case 'pull':
+    bind(count?task(count):null)
+    if(fs.existsSync(root+'/held-'+target))console.log('A task or a delivery is running for this project. This is the source of the last commit before it.')
+    if(!count)console.log('The project has no committed source yet: it starts from the Loopit scaffold (v1).')
+    console.log('Pulled 2 files. The next delivery is based on task '+(count?task(count):'(none)')+'.')
     break
   case 'deploy-colyseus':
     fs.writeFileSync(delivery,JSON.stringify({task_id:deployment.taskId}))
@@ -126,6 +136,11 @@ switch(op){
   case 'deploy-dock':
     assert.equal(JSON.parse(fs.readFileSync(delivery)).task_id,deployment.taskId)
     if(phase==='dock-error'){out({isError:true}); break}
+    if(phase==='lost-once'&&!fs.existsSync(root+'/lost-'+target)){
+      fs.writeFileSync(root+'/lost-'+target,'')
+      console.error('loopit: fetch failed test-private-marker')
+      process.exit(1)
+    }
     if(phase==='wrong-task')deployment.taskId='unrelated'
     out({kind:'game.dock',status:'ready',projectId,deployment:{...deployment,healthFingerprint:'ok',functionUrl}})
     break
@@ -151,6 +166,8 @@ switch(op){
       fs.appendFileSync(root+'/sent',target+' '+sent+'\\n')
     } else assert.equal(option('--project'),projectId)
     if(phase==='unknown'){console.error('test-private-marker');process.exit(2)}
+    if(!count){out([{projectId,status:'draft',publication:{state:'draft'}}]);break}
+    if(phase==='lost-once')phase='live'
     const publication={state:phase,task_id:task(count),build_id:'b'+count,published_at:'2026-12-14T12:00:00Z'}
     const results=[{projectId,status:phase,publication}]
     out(op==='release'?{results}:results)
@@ -235,6 +252,30 @@ for(const phase of ['dock-error','wrong-task','wrong-binding']){
     assert.deepEqual(f.platform(),first('staging').slice(0,uploaded?4:3))
   })
 }
+
+test('a first upload lost on either account is repeated once in the same project after a read-only check',posix,t=>{
+  const f=fixture(t)
+  f.env.CONTENT_RSI_V4_RETRY_WAIT_MS='0'
+  f.setPhase('lost-once')
+  f.setPhase('lost-once','prod')
+  writeFileSync(join(f.root,'held-prod'),'')
+  const row=f.invoke(false)
+  const look=(target:string)=>['release-status','link','pull','release-status'].map(op=>target+' '+op)
+  const cut=(target:string)=>first(target).slice(0,3)
+  const staging=[...cut('staging'),...look('staging'),...update('staging')]
+  assert.deepEqual(f.platform(),[...staging,...cut('prod'),...look('prod')])
+  assert.equal(row.releases.staging.status,'live')
+  assert.equal(row.releases.prod.next,'upload')
+  assert.match(row.problem,/没有重传也没有取消/)
+  assert.equal(f.receipt('staging').repeat,'used')
+  // 平台释放后，同一命令先核对再重传，不新建项目，也不动已公开的测试号。
+  rmSync(join(f.root,'held-prod'))
+  const before=f.platform().length
+  f.invoke(true)
+  assert.deepEqual(f.platform().slice(before),['staging release-status',...look('prod'),...update('prod')])
+  assert.equal(f.receipt('prod').digest,f.receipt('staging').digest)
+  assert.equal(f.captures(),'1')
+})
 
 for(const phase of ['in_review','unknown']){
   test('publish waits for the original staging task after '+phase,posix,t=>{

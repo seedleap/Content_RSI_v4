@@ -5,7 +5,7 @@ import type { Game } from '../workshop/ledger.ts'
 import type { Report } from '../workshop/runtime.ts'
 import { configureAccounts } from './accounts.ts'
 import { readListing } from './listing.ts'
-import { latest, publishTarget } from './index.ts'
+import { latest, pace, publishTarget } from './index.ts'
 import { check, id, inspectSource } from './loopit.ts'
 import { confirmLaunch, experiments, launchCard, verifyClient } from '../trial.ts'
 import { coverFile, ensureCover, readPin } from './pin.ts'
@@ -27,6 +27,9 @@ export async function autoRelease(dir:string,g:Game,signal:AbortSignal,log:Repor
   const listingDigest=listing ? sha(JSON.stringify(listing)) : undefined
   const waitMs=Number(process.env.CONTENT_RSI_V4_REVIEW_WAIT_MS??1_200_000)
   check(Number.isSafeInteger(waitMs)&&waitMs>=0,'CONTENT_RSI_V4_REVIEW_WAIT_MS 无效')
+  // 首发中断后，最多等原交付自然释放多久再自动重传。设为 0 时只核对一次。
+  const idleMs=Number(process.env.CONTENT_RSI_V4_RETRY_WAIT_MS??pace.idleMs)
+  check(Number.isSafeInteger(idleMs)&&idleMs>=0,'CONTENT_RSI_V4_RETRY_WAIT_MS 无效')
   check(!existsSync(join(dir,'origin/record.json')) || prod,'旧作缺原正式回执，禁止自动新建项目')
   const launch=launchCard(dir,g)
   if(launch){
@@ -76,7 +79,7 @@ export async function autoRelease(dir:string,g:Game,signal:AbortSignal,log:Repor
     log('正在核对或发布'+(target==='staging'?'测试号':'正式号'))
     const account=accounts[target]
     check(account,'缺少发布账号')
-    const result=await publishTarget(product,target,account,accounts.binary,signal,log,waitMs,refresh,undefined,singleProd?{singleProd:true}:undefined)
+    const result=await publishTarget(product,target,account,accounts.binary,signal,log,waitMs,refresh,undefined,{pace:{idleMs},...(singleProd?{singleProd:true}:{})})
     check(result.status==='live' && result.step==='release-status' && result.digest===digest &&
       (result.coverDigest??'')===(image.coverDigest??'') && result.listingDigest===listingDigest,'本版尚未确认公开，暂停后续发布')
     return result

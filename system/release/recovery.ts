@@ -1,5 +1,6 @@
-import { lstatSync, mkdirSync, readFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { notReady } from './diagnostics.ts'
 import type { Receipt } from './index.ts'
 import { check, id, parse, project, regular, verifyReceipt, type commands } from './loopit.ts'
 
@@ -24,7 +25,11 @@ export function captureDelivery(source:string, state:Receipt) {
       return
     }
     regular(file,'交付记录',65536)
-    const task=id(parse(readFileSync(file,'utf8')).task_id,'交付任务号')
+    const raw=parse(readFileSync(file,'utf8')).task_id
+    // Creator stores its key before asking for a delivery. An empty ID means that reply never came.
+    // Only an idle project can prove what happened, so there is no ID to keep yet.
+    if(raw==='' && !state.deliveryTaskId && state.step==='deploy-colyseus' && (binding.taskId??null)===parent)return
+    const task=id(raw,'交付任务号')
     check(task!==state.baseTaskId && task!==parent && (binding.taskId??null)===parent &&
       (!state.deliveryTaskId || state.deliveryTaskId===task),'交付任务冲突')
     state.deliveryTaskId=task
@@ -39,6 +44,22 @@ export function interrupted(r:Receipt | undefined) {
     (r.step==='deploy-colyseus'||r.step==='deploy-dock'||r.step==='publish')
 }
 
+// 首发还没有公开版本。核实平台空闲且没有提交后，同一成品可以在原项目自动重传一次。
+// 进程被强行结束时来不及写结论，只留下 pending，按结果未知同样处理。
+export function mayRepeat(r:Receipt | undefined):boolean {
+  return !!r && interrupted(r) && r.baseTaskId===null &&
+    (r.repeat==='allowed' || (r.status==='pending' && !r.repeat && !r.resumeBlocked))
+}
+// 平台在写入前拒绝了首发送审，原任务已经提交完整，只需再送审同一任务。
+export function maySubmit(r:Receipt | undefined):boolean {
+  return !!r && r.baseTaskId===null && !!r.taskId && r.step==='release' && r.status!=='live' && notReady(r.diagnostic)
+}
+// 下一次 publish 能自己接着办的事。上次核对时云端状态与记录不符的，留给人处理。
+export function nextStep(r:Receipt | undefined):'upload'|'review'|undefined {
+  if(maySubmit(r))return 'review'
+  return mayRepeat(r) && r!.observed!=='different' && r!.observed!=='uncommitted' ? 'upload' : undefined
+}
+
 // A failed attempt must not be mistaken for the old public version.
 function history(log:string,r:Receipt) {
   if(!lstatSync(log,{throwIfNoEntry:false}))return {evidence:r.status==='pending' && r.baseTaskId===null}
@@ -51,13 +72,13 @@ function history(log:string,r:Receipt) {
     last.digest===r.digest && last.coverDigest===r.coverDigest && last.baseTaskId===r.baseTaskId &&
     last.runId===r.runId && last.methodId===r.methodId && last.listingDigest===r.listingDigest &&
     last.uploadParentTaskId===r.uploadParentTaskId &&
-    !last.resumeBlocked && !last.taskId)
+    !!last.resumeBlocked===!!r.resumeBlocked && last.repeat===r.repeat && !last.taskId)
   const old=rows.findLast(e=>e.status==='live' && e.step==='release-status' &&
     e.gameId===r.gameId && e.profile===r.profile && e.projectId===r.projectId)
   return {old,evidence}
 }
 
-function publication(raw:string,r:Receipt,old?:Receipt) {
+export function publication(raw:string,r:Receipt,old?:Receipt) {
   const json=parse(raw)
   const rows=Array.isArray(json)?json:json?.results??json?.games
   const row=rows?.[0], pub=row?.publication
@@ -80,6 +101,7 @@ function publication(raw:string,r:Receipt,old?:Receipt) {
 async function readBase(temp:string,r:Receipt,call:Call){
   const expected=id(r.projectId,'原项目')
   const remote=join(temp,'remote')
+  rmSync(remote,{recursive:true,force:true})
   mkdirSync(remote,{mode:0o700})
   await call(remote,'link','--project',expected)
   check(project(remote).projectId===expected,'云端项目不符')
@@ -97,7 +119,8 @@ async function readBase(temp:string,r:Receipt,call:Call){
 }
 
 // Only an idle project with the exact delivery committed and the old public
-// version unchanged can continue to release. This probe never writes remotely.
+// version unchanged can continue to release. An idle, unchanged project without any
+// commit is what a first upload needs before it is sent again. This probe never writes remotely.
 export async function inspectInterruption(temp:string,log:string,r:Receipt,call:Call) {
   const expected=id(r.projectId,'原项目')
   const {old,evidence}=history(log,r)
@@ -114,5 +137,5 @@ export async function inspectInterruption(temp:string,log:string,r:Receipt,call:
     else if(r.deliveryTaskId && remote.taskId===r.deliveryTaskId && r.step==='publish' &&
       r.baseTaskId!==undefined && !r.resumeBlocked && evidence)state='committed'
   }
-  return {state,publication:after,baseTaskId:base??null,remoteTaskId:remote.taskId??null}
+  return {state,evidence,publication:after,baseTaskId:base??null,remoteTaskId:remote.taskId??null}
 }
