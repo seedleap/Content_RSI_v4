@@ -195,12 +195,12 @@ export function enableCommerce(cwd:string) {
   const save = state?.details?.get(id)?.save
   return { progress: 'ready' as Progress, coins: save ? JSON.parse(save).coins as number : 0,
     crowns: [...state?.crowns?.keys() ?? []] as string[], purchases: purchasesOf(state, id) }`)
-  edit('src/Game.tsx', "import { SharedScene } from './SharedScene'", "import { SharedScene } from './SharedScene'\nimport { Shop } from './Shop'\nimport { useCommerce } from './commerce'")
-  edit('src/Game.tsx', "  const score = game.room.me?.score ?? 0\n", "  const score = game.room.me?.score ?? 0\n  const commerce = useCommerce(game, game.view?.purchases)\n")
+  edit('src/Game.tsx', "import { SharedScene } from './SharedScene'", "import { SharedScene } from './SharedScene'\nimport { Shop } from './Shop'\nimport { selectTopUp, useCommerce } from './commerce'")
+  edit('src/Game.tsx', "  const score = game.room.me?.score ?? 0\n", "  const score = game.room.me?.score ?? 0\n  const commerce = useCommerce(game, game.view?.purchases)\n  const pack = selectTopUp(300 - (game.view?.coins ?? 0), [{id: 'coin_pouch', amount: 500}])\n")
   edit('src/Game.tsx', '}}>{score}</button></>', `}}>{score}</button>
     <output data-probe-coins>{game.view?.coins ?? 0}</output><output data-probe-crowns>{game.view?.crowns.length ?? 0}</output>
     <div data-lp-hud><Shop commerce={commerce} />
-      <button data-probe-spend data-lp-short={(game.view?.coins ?? 0) < 300 ? 'coin_pouch' : undefined} disabled={!commerce.canBuy}
+      <button data-probe-spend data-lp-short={pack?.id} disabled={!commerce.canBuy}
         className="absolute bottom-0 left-0 rounded-full bg-black/70 px-4 py-3 text-sm text-white"
-        onClick={() => { if ((game.view?.coins ?? 0) < 300) void commerce.buy('coin_pouch') }}>300</button></div></>`)
+        onClick={() => { if (pack) void commerce.buy(pack.id) }}>300</button></div></>`)
 }
