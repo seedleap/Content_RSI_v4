@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { audit, verify, verifyShop } from '../workshop/check.ts'
+import { audit, shareVerdict, verify, verifyShare, verifyShop } from '../workshop/check.ts'
 import { installBase, pinnedFiles, restorePinned } from '../workshop/foundation.ts'
 import { repo, sha } from '../workshop/files.ts'
 import { RoomCheckError, installedRoomCheck, roomIssues, verifyRoom } from '../workshop/roomCheck.ts'
@@ -305,6 +305,31 @@ test('a shop is only signed off when its own run says it passed', async t => {
   await assert.rejects(gate('shop 跳过：不想测'), /内购自测未通过.*跳过/)
   await assert.rejects(gate('shop 未通过：花费按钮被禁用', 1), /内购自测未通过.*花费按钮被禁用/)
   await assert.rejects(gate('', 1), /退出 1/)
+})
+
+test('the guest share check accepts only an explicit pass, and a new game must describe its interaction', async t => {
+  shareVerdict('share 通过（9 秒）')
+  assert.throws(() => shareVerdict('share 跳过：不想测'), /不能公开.*跳过/)
+  assert.throws(() => shareVerdict(''), /不能公开/)
+  const verdict = (line:string) => { try { shareVerdict(line) } catch (e) { return e } }
+  assert.ok(isLate(verdict('share 未通过：第一位玩家没登录，从分享页打不开正式局：50 秒内没有进入正式局')))
+  assert.ok(!isLate(verdict('share 未通过：第一位玩家已进正式局，但画面只有一种颜色')))
+  const quiet = 'share 通过（9 秒） 未提供 together，没有核对同房互动'
+  assert.throws(() => shareVerdict(quiet), /qa\/game\.mjs 写 together/)
+  // A build that can no longer be edited, or a rollback, is not asked for a new hook.
+  shareVerdict(quiet, false)
+  // The workshop runs its own suite on the copy. The copy cannot replace it with an easier one.
+  const cwd = mkdtempSync(join(tmpdir(), 'Content_RSI_v4-share-gate-'))
+  t.after(() => rmSync(cwd, {recursive:true, force:true}))
+  mkdirSync(join(cwd, 'qa/suites'), {recursive:true})
+  mkdirSync(join(cwd, 'server'))
+  writeFileSync(join(cwd, 'qa/run.mjs'), "console.log('share 通过（1 秒）')")
+  writeFileSync(join(cwd, 'qa/suites/share.mjs'), 'export default async () => {}')
+  writeFileSync(join(cwd, 'qa/game.mjs'), "export default { skip: { share: '不想测' } }")
+  writeFileSync(join(cwd, 'server/dev.mjs'), 'process.exit(1)')
+  await assert.rejects(verifyShare(cwd, new AbortController().signal, () => {}), /不能公开.*share 跳过：不想测/)
+  writeFileSync(join(cwd, 'qa/game.mjs'), 'export default {}')
+  await assert.rejects(verifyShare(cwd, new AbortController().signal, () => {}), /不能公开.*本机房间已退出/)
 })
 
 test('a game is restored to its own kept foundation, and a file that foundation never had is left out', t => {

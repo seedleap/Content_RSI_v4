@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { installBase } from '../workshop/foundation.ts'
-import { verify } from '../workshop/check.ts'
+import { verify, verifyShare } from '../workshop/check.ts'
 import { verifyPlay } from '../workshop/touch.ts'
 import { repo } from '../workshop/files.ts'
 import { spellTitle } from '../release/cover.ts'
@@ -251,6 +251,15 @@ export function Game({ game }: { game: Session }) {
     disabled={!game.canAct} onClick={() => { game.send('tap') }}>{score}</button></>
 }
 `)
+  // 新作要写明两人之间的一次互动，否则不能公开。
+  writeFileSync(join(cwd, 'qa/game.mjs'), `export default {
+  async together({ a, b }, kit) {
+    const total = () => b.locator('[data-probe-tap]').getAttribute('data-probe-total').then(Number), before = await total()
+    await kit.tap(a, '[data-probe-tap]')
+    await kit.until(async () => await total() === before + 1, '对方没有看到得分')
+  },
+}
+`)
   writeFileSync(testPath, `import { test } from 'node:test'
 import { openRoom, until } from './tests/kit.js'
 
@@ -274,6 +283,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     await verify(cwd, signal, console.log)
     const evidence = await verifyPlay(cwd, signal, console.log)
     assert.equal(evidence.core, 'verified')
+    await verifyShare(cwd, signal, console.log)
     console.log('1214 联调通过')
   } finally {
     rmSync(work, { recursive: true, force: true })

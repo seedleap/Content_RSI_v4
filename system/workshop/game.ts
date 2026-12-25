@@ -5,10 +5,10 @@ import { assertDigest, copySource, digestSource, nextGameId, validGame } from '.
 import { checkHash, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
 import { installBase, restorePinned } from './foundation.ts'
 import { foundationFor, keepFoundation } from './ownFoundation.ts'
-import { verify, verifyShop } from './check.ts'
+import { verify, verifyShare, verifyShop } from './check.ts'
 import { verifyPlay } from './touch.ts'
 import { heavy } from './heavy.ts'
-import { environmentFailure, isLate, safeLine, type Report } from './runtime.ts'
+import { environmentFailure, isLate, late, safeLine, type Report } from './runtime.ts'
 import { tidyQuietly } from './tidy.ts'
 import { checkLaunch, installLaunch, launchInstruction, registerLaunch } from '../trial.ts'
 import { discardDraft, workPath } from './workspace.ts'
@@ -224,16 +224,23 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
     let evidence:Evidence
     try{
       checkIap(g,temp)
-      const examine=()=>heavy(dirname(dir),signal,log,async()=>{
+      const examine=()=>heavy(dirname(dir),signal,log,async():Promise<Evidence>=>{
         if(verifier)return verifier(temp,signal,log)
         await verify(temp,signal,log,own)
-        const played=await verifyPlay(temp,signal,log)
-        // 首个核心操作也未证实时一起报，原会话一次修完。
-        if(g.iap)await verifyShop(temp,signal,log).catch(e=>{
-          if(e instanceof Error && played.core!=='verified')e.message=played.problem+'；'+e.message
-          throw e
-        })
-        return played
+        const played=await verifyPlay(temp,signal,log), core=played.core==='verified'
+        // 几项没过时一起报，原会话一次修完。首个核心操作的问题只报一次。
+        const failed:Error[]=[]
+        const collect=(e:unknown)=>{
+          if(signal.aborted || !(e instanceof Error) || environmentFailure(e))throw e
+          failed.push(e)
+        }
+        if(g.iap)await verifyShop(temp,signal,log).catch(collect)
+        await verifyShare(temp,signal,log,{core}).catch(collect)
+        if(failed.length){
+          const all=new Error([...(core?[]:[played.problem]),...failed.map(e=>e.message)].join('；'))
+          throw failed.some(isLate)?late(all):all
+        }
+        return {...played,share:'verified'}
       })
       evidence=await examine().catch(e=>{
         if(signal.aborted || !isLate(e))throw e

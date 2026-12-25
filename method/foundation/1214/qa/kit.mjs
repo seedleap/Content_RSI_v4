@@ -3,11 +3,13 @@
 import assert from 'node:assert/strict'
 import { fork } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
+import { bar, guestFrame, inside, project, sharePage, shareOrigin, shareUrl, wholePage } from './share-host.mjs'
 
-export const root = dirname(dirname(fileURLToPath(import.meta.url)))
+// 工坊签收和公开前用自己的这份工具核对作品副本，LP_QA_ROOT 指向那份副本。作品自己运行时不用设。
+export const root = process.env.LP_QA_ROOT ? resolve(process.env.LP_QA_ROOT) : dirname(dirname(fileURLToPath(import.meta.url)))
 // 封存和签收都不收 .screenshots，截图、拼图和日志只留在工作副本。
 export const out = join(root, '.screenshots', 'qa')
 export const languages = ['en-US', 'zh-CN', 'pt-BR', 'es-ES', 'id-ID']
@@ -71,9 +73,9 @@ function snapshot() {
   }
 }
 
-async function serve() {
+async function serve(env) {
   const child = fork(join(root, 'server/dev.mjs'), [], {
-    cwd: root, env: { ...process.env, CONTENT_RSI_V3_PROBE: '1' }, stdio: ['ignore', 'pipe', 'inherit', 'ipc'],
+    cwd: root, env: { ...process.env, ...env, CONTENT_RSI_V3_PROBE: '1' }, stdio: ['ignore', 'pipe', 'inherit', 'ipc'],
   })
   const local = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('本机房间 45 秒内没有启动，先确认 pnpm dev 能运行')) }, 45000)
@@ -109,17 +111,19 @@ const noSafeArea = '这个浏览器不能模拟安全区，全屏只切换了底
 const escape = text => String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
 
 // 每个套件一份：独立的本机房间和浏览器，结束时一起关掉。
-export async function open(name, hooks = {}) {
+export async function open(name, hooks = {}, env = {}) {
   const { chromium } = await import('playwright').catch(() => { throw new Error('缺少 playwright，先运行 pnpm install') })
   const chosen = chosenLanguages()
   mkdirSync(out, { recursive: true })
-  const server = await serve()
+  const server = await serve(env)
   const channel = process.env.LP_QA_BROWSER || 'chrome'
   const browser = await chromium.launch({
     ...(channel === 'bundled' ? {} : { channel }),
-    args: ['--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'],
+    // 最后一项只为分享页替身：它用线上域名，默认不许内嵌本机地址。线上的游戏也在公网，没有这层限制。
+    args: ['--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
+      '--disable-features=LocalNetworkAccessChecks'],
   }).catch(async error => { await server.close(); throw error })
-  const pages = new Set(), problems = new WeakMap(), rooms = new Set(), notes = []
+  const pages = new Set(), problems = new WeakMap(), matches = new WeakMap(), rooms = new Set(), notes = []
   const box = async (page, target) => {
     if (typeof target === 'object' && typeof target.x === 'number') return { x: target.x, y: target.y, width: 0, height: 0 }
     const locator = typeof target === 'string' ? page.locator(target).filter({ visible: true }).first() : target
@@ -150,9 +154,31 @@ export async function open(name, hooks = {}) {
       await page.locator('[data-game-stage][data-control-mode="' + value + '"]').waitFor({ state: 'attached', timeout })
         .catch(() => { throw new Error(Math.round(timeout / 1000) + ' 秒内没有进入' + ({ live: '正式局', practice: '练习' }[value] ?? value)) })
     },
+    // 一位没登录的外部玩家在自己的浏览器里打开分享链接，游戏在分享页的 iframe 里。link 可以带房间参数。
+    // 返回的对象和 phone 返回的一样用。还没有等到进房，接着用 arrive。
+    async guest({ link = shareUrl, ...options } = {}) {
+      const page = await kit.phone({ height: acceptance[1] + bar, ...options }), game = inside(page), context = page.context()
+      const uid = String(2000000000 + Math.floor(Math.random() * 1e9)), rooms = []
+      await context.addInitScript(guestFrame, project)
+      // 分享页在本机应答。平台域名里只放行静态资源，接口一律不访问。
+      await context.route(url => /(^|\.)loopit\.(me|com\.cn)$/.test(url.hostname) && !url.hostname.startsWith('cdn'), route =>
+        route.request().url().startsWith(shareOrigin + '/game/') ? route.fulfill({ contentType: 'text/html', body: sharePage({ game: server.url, uid }) }) : route.abort())
+      page.on('request', request => { const seen = /\/matchmake\/(\w+)\/([^/?]+)/.exec(request.url()); if (seen) rooms.push({ method: seen[1], target: seen[2] }) })
+      pages.delete(page)
+      pages.add(game)
+      problems.set(game, problems.get(page))
+      matches.set(game, rooms)
+      await page.goto(link, { waitUntil: 'domcontentloaded', timeout: 48000 })
+      return game
+    },
+    // 这位玩家发出过的进房请求，如 joinOrCreate（随机匹配）或 joinById（进指定房间）。
+    matches: page => matches.get(page) ?? [],
     // 打开游戏并等到正式局就绪。mode 传 practice 时只等到可以练习。
     async enter(page, { mode = 'live', timeout = 50000 } = {}) {
       await page.goto(server.url, { waitUntil: 'domcontentloaded', timeout: 48000 })
+      return kit.arrive(page, { mode, timeout })
+    },
+    async arrive(page, { mode = 'live', timeout = 50000 } = {}) {
       await kit.mode(page, mode, timeout)
       if (mode === 'live') await page.waitForFunction(ready, undefined, { timeout: 10000 })
         .catch(() => { throw new Error('已进入正式局，但 10 秒内没有发出 useGameReady({ ready: true })，平台会停在加载页') })
@@ -184,7 +210,7 @@ export async function open(name, hooks = {}) {
     },
     // 多指。每次调用都要列出此刻仍在屏上的全部触点，如 start(a) → start(a, b) → end(a)。
     async fingers(page) {
-      const cdp = await page.context().newCDPSession(page)
+      const cdp = await page.context().newCDPSession(wholePage(page))
       const send = (type, ...touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints })
       return {
         start: (...points) => send('touchStart', ...points), move: (...points) => send('touchMove', ...points),
@@ -220,10 +246,34 @@ export async function open(name, hooks = {}) {
       }
     },
 
+    // 只按 data-lp-enter 和 data-lp-core 真实触控，直到底座记录一次首个核心操作。规则与工坊签收前的回放相同。
+    async firstAction(page, limit = 8) {
+      const first = async () => (await kit.events(page, 'first_core_action')).filter(e => e.element_type === 'game')
+      assert.equal((await first()).length, 0, '没有任何触控就记录了首个核心操作')
+      const enter = page.locator('[data-lp-enter]').filter({ visible: true })
+      const mark = page.locator('[data-lp-core]').filter({ visible: true })
+      for (let step = 1; step <= limit; step++) {
+        const found = await enter.or(mark).first().waitFor({ timeout: 8000 }).then(() => true, () => false)
+        assert.ok(found, step === 1 ? '正式局中找不到可见的 data-lp-core 标记'
+          : '第 ' + (step - 1) + ' 步后找不到下一处标记，正式局仍未记录 first_core_action')
+        const opening = await enter.count() > 0
+        const target = opening ? enter.first() : mark.first()
+        const raw = opening ? 'tap' : (await target.getAttribute('data-lp-core'))?.trim()
+        await kit.gesture(page, target, !raw || raw === 'true' ? 'tap' : raw)
+        const seen = await kit.until(async () => (await first()).length, '', 2500).catch(() => 0)
+        if (!seen) continue
+        await page.waitForTimeout(600)
+        const actions = await first()
+        assert.equal(actions.length, 1, '一次挂载记录了 ' + actions.length + ' 次首个核心操作')
+        return { step, action: String(actions[0].element_id).slice(0, 64) }
+      }
+      throw new Error('按标记真实触控 ' + limit + ' 步后，正式局仍未记录 first_core_action')
+    },
+
     // 与宿主相同的全屏切换。全屏时模拟带刘海手机的安全区，卡片模式没有安全区。
     // insets 是宿主给的四边内缩比例，safe 是安全区像素，都可以换成本作要测的值。
     async fullscreen(page, on, { insets = { top: 0, right: 0, bottom: 0, left: 0 }, safe = { top: 47, bottom: 34 } } = {}) {
-      const cdp = await page.context().newCDPSession(page)
+      const cdp = await page.context().newCDPSession(wholePage(page))
       await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: on ? safe : {} })
         .catch(() => { if (on && !notes.includes(noSafeArea)) notes.push(noSafeArea) })
       await cdp.detach().catch(() => {})
@@ -260,6 +310,24 @@ export async function open(name, hooks = {}) {
       return room
     },
 
+    // 画面是不是只有一种颜色。昵称、提示和邀请按钮由底座画在上层，先藏起来，免得它们掩盖黑屏。
+    async blank(page) {
+      const style = await page.addStyleTag({ content: '[data-lp-heads],[data-lp-notice],[data-lp-web-guest]{visibility:hidden!important}' })
+      const frame = await page.locator('body').screenshot().finally(() => style.evaluate(node => node.remove()))
+      const canvas = await browser.newPage()
+      try {
+        return await canvas.evaluate(async data => {
+          const image = await createImageBitmap(await (await fetch('data:image/png;base64,' + data)).blob())
+          const context = new OffscreenCanvas(image.width, image.height).getContext('2d')
+          context.drawImage(image, 0, 0)
+          const { data: px } = context.getImageData(0, 0, image.width, image.height)
+          let changed = 0
+          for (let i = 0; i < px.length; i += 4)
+            if (Math.abs(px[i] - px[0]) + Math.abs(px[i + 1] - px[1]) + Math.abs(px[i + 2] - px[2]) > 42 && ++changed >= 200) return false
+          return true
+        }, frame.toString('base64'))
+      } finally { await canvas.close() }
+    },
     async shot(page, label) {
       const file = join(out, label + '.jpg')
       await page.screenshot({ path: file, type: 'jpeg', quality: 80 })

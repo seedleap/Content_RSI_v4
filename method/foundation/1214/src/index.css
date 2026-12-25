@@ -121,6 +121,65 @@ canvas {
 }
 [data-game-stage]:has([data-lp-notice]) [data-lp-guide] {visibility:hidden}
 
+/* 浏览器分享页的邀请按钮，放在官方胶囊留出的位置，不超出它的宽高。 */
+[data-lp-web-guest] {
+  position:absolute;
+  z-index:100;
+  top:calc(var(--safe-top) + 6px);
+  right:var(--lp-hud-right);
+  display:grid;
+  justify-items:end;
+  gap:2px;
+  color:white;
+  font:600 11px/14px system-ui,sans-serif;
+  text-align:right;
+  text-shadow:0 1px 2px rgb(17 35 53 / 95%),0 0 4px rgb(17 35 53 / 95%);
+  pointer-events:none;
+}
+[data-lp-web-guest] small {max-width:calc(var(--lp-capsule-width) - 8px);font-size:inherit}
+[data-lp-invite] {
+  min-height:44px;
+  max-width:calc(var(--lp-capsule-width) - 8px);
+  padding-inline:16px;
+  border:2px solid #0f233d;
+  border-radius:22px;
+  background:#ffd351;
+  color:#102440;
+  font:700 15px/1.2 system-ui,sans-serif;
+  text-shadow:none;
+  touch-action:manipulation;
+  pointer-events:auto;
+}
+[data-lp-invite-panel] {
+  display:grid;
+  gap:6px;
+  width:min(280px, calc(100vw - 16px));
+  padding:10px;
+  border:2px solid #0f233d;
+  border-radius:16px;
+  background:#173653;
+  font-size:13px;
+  line-height:1.3;
+  text-align:left;
+  text-shadow:none;
+  pointer-events:auto;
+}
+/* 全局禁了选中和长按菜单，这里要靠它们复制。 */
+[data-lp-invite-link] {
+  width:100%;
+  min-height:44px;
+  padding-inline:10px;
+  border-radius:10px;
+  background:white;
+  color:#102440;
+  font:500 16px/1.2 system-ui,sans-serif;
+  -webkit-touch-callout:default;
+  -webkit-user-select:text;
+  user-select:text;
+  touch-action:auto;
+}
+[data-lp-invite-panel] button {min-height:44px;border-radius:12px;background:#ffd351;color:#102440;font-weight:700;touch-action:manipulation}
+
 [data-lp-heads] {
   position:absolute;
   inset:0;

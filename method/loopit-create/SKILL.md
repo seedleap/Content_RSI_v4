@@ -39,6 +39,7 @@ The result should play like the original. Play or read the source first, then br
 - Published positions are for display only. The starter covers shared presence and independent actions. If the brief involves combat, stealing, shared objects, turns or winners, write that arbitration in `rules.ts`.
 - Set `maxPlayers` to suit the game, and make sure it works for one player.
 - Put private data in `state.personal(id)` and write it only when it changes. `toView` also runs before the first snapshot, so guard with `room?.details?.get(sessionId)`.
+- People open shared links in a browser without signing in. They have no `player.uid`: give them a fresh game right away, keep their progress in the room only, and never wait for a save or ask them to log in.
 - If progress should persist, use `createSaver` and `createDockSaveAdapter` from `server/cloudSave.ts`. Report `loading` until the save has been read, never treat a failed read as an empty save, and `flush()` when a player leaves or the room closes.
 - Call `game.firstAction` and `game.milestone` only after the server confirms the action.
 
@@ -60,7 +61,7 @@ Play the game with touch input and look at the screenshots. Text needs zh-CN, en
 
 - Mark the next thing a new player should touch with `data-lp-core`, and any start button with `data-lp-enter`. The checks use these to play.
 - Describe one real interaction between two players in the `together` hook of `qa/game.mjs`.
-- `pnpm -s qa core room offline layout perf` covers first action, two players, disconnection, languages and screen sizes, and speed.
+- `pnpm -s qa core room share offline layout perf` covers first action, two players, signed-out players on the share page, disconnection, languages and screen sizes, and speed.
 - `run room "$GAME"` runs Creator's own two-player check locally, without login or upload.
 - `pnpm build` runs type checks, tests and lint.
 
@@ -76,6 +77,8 @@ Put these in the game root, and keep reference videos and scratch files elsewher
 - `release.en.json`: English `title` and `description`
 - `cover.png`: an image from the game, or pass `--cover "$IMAGE"`
 
+`publish` first opens the game as two signed-out players on a local copy of the share page. They must get in, meet in one room through a room link, see each other, complete the `together` interaction, and a new player must complete the first action. Nothing is released until this passes, and there is no way to skip it. Run `pnpm -s qa share` to see the same check.
+
 Then use one command:
 
 - `run preview "$GAME"` uploads a preview.
@@ -90,4 +93,4 @@ Only `live` means public. `in_review` is submitted and waiting, and `preview` is
 
 ## Report
 
-Give the game's path, how it plays, which checks ran and what they showed, anything left untested, and the publish status with its link if there is one.
+Give the game's path, how it plays, which checks ran and what they showed, anything left untested (the live share page and in-app browsers always are), and the publish status with its link if there is one.

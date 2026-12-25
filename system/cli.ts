@@ -114,6 +114,8 @@ function acceptance(g:Game) {
   else if (legacy) self.push('单指玩法声明')
   if (e.core==='verified') tool.push('首个核心操作')
   else unverified.unshift('首个核心操作')
+  if (e.share==='verified') tool.push('未登录分享页的启动、同房、互见和操作')
+  else unverified.push('未登录分享页')
   if (g.iap) unverified.push('真实扣币和到账')
   return {evidence,tool,self,unverified}
 }

@@ -4,7 +4,8 @@
 
 | 想做什么 | 用什么 | 说明 |
 | --- | --- | --- |
-| 分享作品 | `src/bridge.ts` 的 `shareGame()` | 打开 App 分享面板，不支持时改为复制作品链接 |
+| 分享作品 | `src/bridge.ts` 的 `shareGame()` | 打开 App 分享面板，不支持时改为复制作品链接，打开的人随机匹配 |
+| 邀请同房 | `shareGame(game.shareUrl)` | 同上，但复制的链接带当前房间，打开的人直接同房 |
 | 复制文字 | `copyText(文字)` | 自带确认和“已复制”提示，返回是否成功，不抛错 |
 | 作品链接 | `getCurrentProjectShareUrl()` | 本机预览没有作品编号，返回 `null` |
 | 震动 | `useVibration()` 的 `vibrate('light')` | 失败不提示 |
@@ -32,6 +33,8 @@ const config: GameInitConfig = { autoStart: true, maxPixelRatio: MAX_RENDER_SCAL
 ```
 
 开局就要相机或录音的玩法，再加 `'camera'` 或 `'microphone'`。由按钮启动的不用加。
+
+分享页没有给游戏剪贴板权限，网页自己复制不了，Runtime 会弹出文本框让玩家手动复制。底座的邀请按钮已处理这种情况，App 里由官方胶囊邀请，作品通常不用再做一个。不要把 `game.shareUrl` 直接给玩家，在浏览器里它是游戏文件的地址，不是分享页，要用时经 `shareLink(game.shareUrl)` 换成分享页链接。
 
 分享按钮：
 

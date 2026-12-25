@@ -136,7 +136,8 @@ if(op==='release'||op==='release-status'){
     assert.equal(JSON.parse(r.stdout).publication,ok?'live':'incomplete',r.stdout)
   }
   const current={runId:'revision2',methodId:'a'.repeat(64),digest:digestSource(src)}
-  const game={schemaVersion:1,gameId,status:'ready',current,run:{...current,phase:'done'}}
+  const game={schemaVersion:1,gameId,status:'ready',current,run:{...current,phase:'done'},
+    evidence:{core:'verified',action:'tap',steps:1,share:'verified',digest:current.digest}}
   writeJSON(record,game)
   const common={gameId,...current,coverDigest:sha(cover),status:'live',step:'release-status',
     listingDigest:sha(JSON.stringify(readJSON(join(src,'release.en.json'))))}

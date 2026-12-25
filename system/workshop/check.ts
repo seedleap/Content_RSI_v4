@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { assertPinned } from './foundation.ts'
+import { assertPinned, base } from './foundation.ts'
 import { installedRoomCheck, verifyRoom } from './roomCheck.ts'
 import { SetupError,cleanEnv,isLate,late,run,safeLine,type Report } from './runtime.ts'
 import { readListing } from '../release/listing.ts'
@@ -73,4 +73,25 @@ export async function verifyShop(cwd:string,signal:AbortSignal,log:Report){
   }catch(e){if(signal.aborted || !line)throw e}
   ensure(line.startsWith('shop 通过'),'内购自测未通过，修好后用 pnpm -s qa shop 复查。'+line)
   log(line)
+}
+// 没登录的外部玩家从分享页打开作品：两个独立浏览器先后进来，第二位走房间链接，同房、互见、互动。
+// 公开前必须通过，签收时就测，没过还能返修。用工坊自己的套件核对副本，旧底座装的作品也一样测。
+// hook 要求作品写了 together，互动才算真的核对过。core 为假时不重复核对原先就未证实的首个核心操作。
+export async function verifyShare(cwd:string,signal:AbortSignal,log:Report,{hook=true,core=true}={}){
+  log('两位未登录玩家从分享页试玩')
+  let line=''
+  try{
+    await run(process.execPath,[join(base,'qa/run.mjs'),'share'],cwd,signal,s=>{if(s.startsWith('share '))line=safeLine(s)},
+      {env:{...cleanEnv(),CI:'true',LP_QA_ROOT:cwd,LP_QA_CORE:core?'1':'0',LP_QA_BROWSER:process.env.CONTENT_RSI_V4_BROWSER||'chrome'},timeout:400000})
+  }catch(e){if(signal.aborted || !line)throw e}
+  shareVerdict(line,hook)
+  log(line)
+}
+// 只认明确的通过。被跳过不算，到点没等到的可能是本机太慢，标出来好让调用方重试。
+export function shareVerdict(line:string,hook=true){
+  if(!line.startsWith('share 通过')){
+    const failed=new Error('未登录分享页自测未通过，不能公开，修好后用 pnpm -s qa share 复查。'+line)
+    throw /\d+ 秒内/.test(line)?late(failed):failed
+  }
+  ensure(!hook || !line.includes('没有核对同房互动'),'未登录分享页自测没有核对两人互动，不能公开。请在 qa/game.mjs 写 together：a 做了什么，b 应当看到什么')
 }

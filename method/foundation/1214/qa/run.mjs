@@ -2,12 +2,14 @@
 // 每个套件用独立的本机房间和浏览器，这里只回一行结论，明细、截图和拼图在 .screenshots/qa/。
 import { fork } from 'node:child_process'
 import { createWriteStream, existsSync, mkdirSync, readdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const here = dirname(fileURLToPath(import.meta.url)), root = dirname(here)
+const here = dirname(fileURLToPath(import.meta.url))
+// 工坊用自己的套件核对作品副本时，LP_QA_ROOT 指向那份副本：钩子、房间和截图都用副本里的。
+const root = process.env.LP_QA_ROOT ? resolve(process.env.LP_QA_ROOT) : dirname(here)
 const out = join(root, '.screenshots', 'qa')
-const order = ['core', 'room', 'full', 'offline', 'layout', 'shop']
+const order = ['core', 'room', 'share', 'full', 'offline', 'layout', 'shop']
 const load = async file => (await import(pathToFileURL(file).href)).default
 
 // suites/ 是底座的通用套件，own/ 是本作自写的套件，两边共用 kit.mjs。
@@ -15,12 +17,12 @@ function suites() {
   const list = dir => existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.mjs')).map(f => f.slice(0, -4)).sort() : []
   // shop 只给开启内购的作品。
   const sells = existsSync(join(root, 'public/commerce.json'))
-  const base = list(join(here, 'suites')).filter(name => name !== 'shop' || sells), own = list(join(here, 'own'))
+  const base = list(join(here, 'suites')).filter(name => name !== 'shop' || sells), own = list(join(root, 'qa/own'))
   const clash = own.find(name => base.includes(name))
   if (clash) throw new Error('qa/own/' + clash + '.mjs 与通用套件同名，请换个名字')
   return [...order.filter(name => base.includes(name)), ...base.filter(name => !order.includes(name))]
     .map(name => ({ name, file: join(here, 'suites', name + '.mjs') }))
-    .concat(own.map(name => ({ name, file: join(here, 'own', name + '.mjs') })))
+    .concat(own.map(name => ({ name, file: join(root, 'qa/own', name + '.mjs') })))
 }
 const brief = error => String(error?.message ?? error).split('\n').map(s => s.trim()).filter(Boolean)[0]?.slice(0, 300) ?? '未知错误'
 
@@ -28,13 +30,15 @@ const brief = error => String(error?.message ?? error).split('\n').map(s => s.tr
 async function one(name, file) {
   let kit
   try {
-    const hooks = await load(join(here, 'game.mjs')).catch(error => { throw new Error('qa/game.mjs 无法加载：' + brief(error)) }) ?? {}
+    // 早期作品没有 qa/，按没写钩子处理。
+    const game = join(root, 'qa/game.mjs')
+    const hooks = existsSync(game) ? await load(game).catch(error => { throw new Error('qa/game.mjs 无法加载：' + brief(error)) }) ?? {} : {}
     const reason = hooks.skip?.[name]
     if (reason) return process.send({ skip: String(reason) })
-    const run = await load(file)
+    const { default: run, env } = await import(pathToFileURL(file).href)
     if (typeof run !== 'function') throw new Error('套件需要默认导出一个 async 函数')
     const { open } = await import('./kit.mjs')
-    kit = await open(name, hooks)
+    kit = await open(name, hooks, env)
     await run(kit)
     const errors = kit.pages().reduce((sum, page) => sum + kit.errors(page).length, 0)
     if (errors) kit.note('页面报错 ' + errors + ' 条，见日志')

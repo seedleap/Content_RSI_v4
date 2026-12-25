@@ -12,6 +12,7 @@
 - **提示**　连接、读档和恢复的五语提示由底座统一处理。正式局用 `game.playState.notify(文案, 毫秒, 去重键)` 排队显示反馈，用 `explain(文案)` 短暂解释操作要求。`--lp-notice-y` 和 `--lp-notice-width` 可让出操作区。
 - **顶部胶囊与安全区**　背景铺满，两个 `data-lp-hud` 安全区同级，右上避开官方胶囊，不再整体减一行。胶囊固定占右上角 200×68 px，全屏时从刘海下方算起，不随屏宽缩放。左上区高 60 px，宽为屏宽减 216 px，360 宽时只有 144 px，超出部分会被裁掉。弹窗不在安全区内时要自己让开胶囊，标题、内容和关闭按钮都放在它下方。只给短指引标 `data-lp-guide`，联网提示会临时隐藏它。
 - **昵称**　底座以空名字进房，RoomKit 读取 Loopit 昵称并同步到两端。作品不查资料、不调用 `setName`。
+- **浏览器分享页**　外部玩家不用登录，点开作品链接就随机匹配进房。那里没有官方胶囊，底座在它留出的位置放“邀请好友”按钮，给出带当前房间的链接，好友打开直接同房，并提示关闭页面后进度不保留。App 里不显示。胶囊的位置在哪里都不要占用。
 - **清晰度**　`src/renderQuality.ts` 统一渲染倍率和抗锯齿，所有设备固定按 2 倍渲染，保留它和 main.tsx 里最先的导入。three.js 不必再设像素比，2D 画布和其他引擎按 `window.devicePixelRatio` 原值设后备尺寸，不要再封顶。Runtime 画布辅助传 `maxPixelRatio: 2`。帧率不足时精简模型、阴影和后处理，不降分辨率。
 
 ## 创作者接入
@@ -70,6 +71,7 @@ play?.finish()  // 动作结束或取消时
 ## 云存档
 
 - 保留 `backend/src/handler.ts` 和 `backend/dock.indexes.json`。需要保存进度时，用 `server/cloudSave.ts` 的 `createDockSaveAdapter` 和 `createSaver`，不要直接用 `server/room/persist.ts` 里的。只使用宿主核实的 `player.uid`。
+- **没有 `player.uid` 就是游客**，来自浏览器分享页。直接给一份新进度，view 立刻返回 ready，整套玩法照常开放，进度只留在这个座位里，不读写云存档，也不要求登录。线上的房间总有云端，所以要按 `player.uid` 判断，不能只看 `dock.available`。
 - 读档和写档失败由底座一直重试，作品不要再写自己的重试。每个 createSaver 都要在对应玩家离开、房间销毁或回合结束时执行 `flush()`，官方房间检查会核对。
 - 入座即可互见，读档没成功前只允许试玩。`onError` 收到 load 时把 progress 设为 retrying。`isSuperseded()` 为真说明同一账号已从别处打开，返回 failed，底座会提示重进。只有明确读到空档才启用新档，不能把异常当成空档。
 
@@ -149,11 +151,12 @@ game.track('action_result', 'drop', { height })
 ## 本机自测套件
 
 - `pnpm -s qa` 跑完底座的通用自测，`pnpm -s qa room layout` 只跑指定套件，`pnpm -s qa --list` 列出套件。每个套件用独立的本机房间和浏览器，终端只回一行结论。明细、截图和拼图在 `.screenshots/qa/`，这个目录不进封存。未通过时先看那一行，需要时再看 `<套件>.log` 和失败截图。
-- 通用套件只依赖底座的标记和事件，不含玩法假设，接入后不写任何代码就能跑。`core` 按 `data-lp-enter` 和 `data-lp-core` 真实触控，核对就绪、底座事件和首个核心操作只记一次，规则与工坊签收前的回放相同。`room` 让两台独立手机同房，核对互见昵称、刚进房断线回原座和离开后消失。`full` 按本作自定的人数核对满房、超员分房和满房断线回座。`offline` 核对连不上和掉线时可练习、练习不记首操、恢复后回原房。`layout` 走五种语言、四档尺寸、卡片和全屏，全屏时模拟带刘海手机的安全区，每档尺寸出一张拼图，有问题的格子标红，官方胶囊的位置画成虚线框，框内不应有文字和按钮。DOM 控件的有效点击区不足 44×44 时在结论里提醒，不算未通过，画布自绘的按钮要自己核对。
+- 通用套件只依赖底座的标记和事件，不含玩法假设，接入后不写任何代码就能跑。`core` 按 `data-lp-enter` 和 `data-lp-core` 真实触控，核对就绪、底座事件和首个核心操作只记一次，规则与工坊签收前的回放相同。`room` 让两台独立手机同房，核对互见昵称、刚进房断线回原座和离开后消失。`full` 按本作自定的人数核对满房、超员分房和满房断线回座。`share` 见下一条。`offline` 核对连不上和掉线时可练习、练习不记首操、恢复后回原房。`layout` 走五种语言、四档尺寸、卡片和全屏，全屏时模拟带刘海手机的安全区，每档尺寸出一张拼图，有问题的格子标红，官方胶囊的位置画成虚线框，框内不应有文字和按钮。DOM 控件的有效点击区不足 44×44 时在结论里提醒，不算未通过，画布自绘的按钮要自己核对。
+- `share` 是**公开前必须通过**的一套，签收时工坊会用自己的那份再跑一遍，没过就不能发布，也不能用 `skip` 跳过。两位没登录的玩家各用一个独立的浏览器，在本机的分享页替身里打开游戏：第一位走普通作品链接随机匹配，第二位走邀请按钮给出的房间链接。核对画面不是一片黑、两人同房、互相看见、跑通 `together`，再由一位新玩家完成首个核心操作。替身和线上分享页一样只提供匿名身份，房间接上本机云端替身，所以会一直等读档或等登录的作品在这里过不了。
 - 开启内购的作品多一个 `shop` 套件，用法见 [guides/commerce.md](guides/commerce.md)。没开启时不会列出。
-- 本作专属的部分写在 `qa/game.mjs`，都是可选钩子。`loop` 在正式局完成一次核心循环，`practice` 在练习中做同样的操作，`ledger` 返回本人正式进度的可比较快照，`together` 核对两台同房手机之间的一次互动，`screens` 列出首屏之外要核对五种语言的界面，`dom` 在界面由 DOM 绘制时开启按钮在屏内、可点、不溢出的检查，`shop` 打开商店，只在入口不是一次点按时需要，`short` 逐个打开余额不够时有花费按钮的界面，`skip` 写明原因后跳过确实不适用的套件。没有提供的钩子会在结论里写明哪一步没有核对。
+- 本作专属的部分写在 `qa/game.mjs`，都是可选钩子。`loop` 在正式局完成一次核心循环，`practice` 在练习中做同样的操作，`ledger` 返回本人正式进度的可比较快照，`together` 核对两台同房手机之间的一次互动，`room` 和 `share` 都用它，**必须提供**，两台手机都刚进房，a 是英语，b 是中文，`screens` 列出首屏之外要核对五种语言的界面，`dom` 在界面由 DOM 绘制时开启按钮在屏内、可点、不溢出的检查，`shop` 打开商店，只在入口不是一次点按时需要，`short` 逐个打开余额不够时有花费按钮的界面，`skip` 写明原因后跳过确实不适用的套件。没有提供的钩子会在结论里写明哪一步没有核对。
 - 通用套件覆盖不到的玩法写成 `qa/own/<名字>.mjs`，默认导出 `async kit => {}`，用 `pnpm -s qa <名字>` 运行，和通用套件共用房间、日志和结论格式。拖牌、长按、双指组合、帧率、镜头和声音这类检查都放这里，写法和数量由本作决定。没有摇杆或角色的玩法不需要为套件补这些控件。
-- `kit` 的常用能力：`phone({ locale, width, height })` 开一台竖屏手机，默认 400×580，与工坊验收的视口相同，宿主语言与浏览器语言一致。`enter(page)` 进到正式局就绪。`stage(page)` 读底座标记给出的模式、房间、人数、昵称、语言和当前的核心操作标记。`events(page, 类型)` 读经底座上报的事件及字段。`tap` 和 `gesture` 是真实的单指点按、按住和拖动，`fingers` 是多指。`link('drop' | 'online')` 切换本机房间的网络，`reconnect(page)` 只断开一台手机并等它回座，`client()` 加一个不开页面的房间客户端。`fullscreen(page, 开关)` 走宿主的全屏切换，`shot` 和 `sheet` 截图和拼图。测试页面不接开发服的热更新，改完代码可以直接跑。
+- `kit` 的常用能力：`guest({ link })` 开一台没登录、从分享页打开游戏的手机，`arrive(page)` 等它进到正式局，其余用法与 `phone` 相同。`phone({ locale, width, height })` 开一台竖屏手机，默认 400×580，与工坊验收的视口相同，宿主语言与浏览器语言一致。`enter(page)` 进到正式局就绪。`stage(page)` 读底座标记给出的模式、房间、人数、昵称、语言和当前的核心操作标记。`events(page, 类型)` 读经底座上报的事件及字段。`tap` 和 `gesture` 是真实的单指点按、按住和拖动，`fingers` 是多指。`link('drop' | 'online')` 切换本机房间的网络，`reconnect(page)` 只断开一台手机并等它回座，`client()` 加一个不开页面的房间客户端。`fullscreen(page, 开关)` 走宿主的全屏切换，`shot` 和 `sheet` 截图和拼图。测试页面不接开发服的热更新，改完代码可以直接跑。
 - 套件默认用本机的 Google Chrome，`LP_QA_BROWSER` 可换成其他通道，`LP_QA_TIMEOUT` 调整单个套件的秒数上限，默认 300。改完个别语言后复查，用 `LP_QA_LANGUAGES=en-US,pt-BR` 只跑其中几种，交付前仍要跑全五种。
 - 套件是自测工具，结果属于自报，连同未核对的步骤写进 README 的实测范围。工坊签收仍以自己的验收为准，套件通过不代表完整试玩。
 
@@ -163,5 +166,5 @@ game.track('action_result', 'drop', { height })
 - 在 400×580、360×640、390×844、430×932 逐项检查卡片和全屏。对照当前联机版截图，核对主体构图、官方胶囊、顶部留空、提示与按钮遮挡、长译文和触屏操作。`pnpm -s qa layout` 的拼图覆盖这些组合的首屏，画布内的文字和构图仍要逐格看图。
 - 运行 pnpm install --frozen-lockfile、pnpm build、pnpm dev。pnpm dev 每次启动都换端口，以终端打印的地址为准。服务端规则不会热更新，改完要重启并重新打开页面。页面一直停在“重连中”，通常是开发服已停止或页面还是旧地址。
 - 由制作会话自测并写入 README：按住操作时转正式不跳位、不闪、不用重按，试玩动作中途读档成功，正式首操只记一次，本作的断线表现。只有房间人数、榜单或固定替身不算同房通过，要看到双方模型和昵称跟随、离开后一起消失。
-- 工坊会另开本地开发服回放首个核心操作，并在验收副本上运行部署使用的官方 check-room.mjs，检查数据库读写和双人房间，未通过不签收。遇到 saver_missing_flush，按提示核对退出路径写完该存档，复测离开、回座和换房后的进度。
+- 工坊会另开本地开发服回放首个核心操作，并在验收副本上运行部署使用的官方 check-room.mjs，检查数据库读写和双人房间，还会跑一遍 `share`，未通过不签收。遇到 saver_missing_flush，按提示核对退出路径写完该存档，复测离开、回座和换房后的进度。
 - 以下底座文件须与原版逐字节一致，验收逐个比对：src 下的 events.ts、useSession.ts、startupTiming.ts、trial-schema.ts、room-digest.ts、continuity.ts、prejoinPractice.ts、RoomNotice.tsx、presence.ts 和 room/ 全部文件，server 下的 game.ts、presence.ts、cloudSave.ts、cloudSave.test.ts、dev.mjs、room/ 全部文件和 shared/pose.ts，以及 backend/src/handler.ts、backend/dock.indexes.json、scripts/check-workshop.mjs。内购部分同样保持原版：src/commerce.ts、src/dock/ 的 index.ts 和 bootstrap.ts、server/commerce.ts、server/shared/purchases.ts、server/localDock.mjs、backend/src/commerce.ts、scripts/commerce.mjs、qa/suites/shop.mjs。本作自己的后端接口写在 backend/src/extend.ts，不能删除。首次验收发现改动时，工坊放回原版，由原会话把本作改动移到玩法文件。

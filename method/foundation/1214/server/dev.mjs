@@ -9,9 +9,10 @@ import { createServer as createVite } from 'vite'
 
 register({ tsconfig: fileURLToPath(new URL('tsconfig.json', import.meta.url)) })
 const { gamePlugin } = await import('./game.ts')
-// 只有开启内购的作品才接本机模拟平台，其余作品的本机房间没有云端，和以前一样。
+// 开启内购的作品接本机模拟平台，其余作品的本机房间没有云端，和以前一样。
+// 分享页自测用 LP_LOCAL_CLOUD=1 给所有作品接上：线上房间一直有云端，游客只是没有 uid。
 const project = fileURLToPath(new URL('..', import.meta.url))
-const dock = existsSync(new URL('../public/commerce.json', import.meta.url))
+const dock = process.env.LP_LOCAL_CLOUD === '1' || existsSync(new URL('../public/commerce.json', import.meta.url))
   ? await (await import('./localDock.mjs')).createLocalDock(project) : undefined
 const host = '127.0.0.1'
 const http = createServer()
