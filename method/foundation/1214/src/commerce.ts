@@ -16,6 +16,14 @@ export type ProductState = 'available' | 'pending' | 'owned' | 'active'
 export type Outcome = 'delivered' | 'owned' | 'cancelled' | 'failed' | 'refunded' | 'pending' | 'support' | 'unavailable' | 'unknown' | 'busy'
 export type ShopStatus = 'idle' | 'loading' | 'ready' | 'buying' | 'error'
 
+/** 按这一种游戏资源的缺口选档。只选商品，不发起购买；实际售价和可售状态由平台确认。 */
+export function selectTopUp(gap: number, packs: readonly { id: string; amount: number }[]) {
+  if (!Number.isFinite(gap) || gap <= 0) return
+  const sorted = packs.filter(p => p.id && Number.isFinite(p.amount) && p.amount > 0)
+    .sort((a, b) => a.amount - b.amount)
+  return sorted.find(p => p.amount >= gap) ?? sorted[sorted.length - 1]
+}
+
 const messages: Record<Outcome, string[]> = {
   delivered: ['购买成功', 'Purchase complete', 'Compra concluída', 'Compra completada', 'Pembelian berhasil'],
   owned: ['已拥有', 'Already owned', 'Você já tem', 'Ya lo tienes', 'Sudah dimiliki'],

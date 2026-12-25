@@ -14,7 +14,7 @@ const {createStore, createHost, HttpError} = await load('server/localDock.mjs')
 const {createCommerce} = await load('backend/src/commerce.ts')
 const {default:plain} = await load('backend/src/handler.ts')
 const {claim, withCommerce} = await load('server/commerce.ts')
-const {createShop, outcomeText} = await load('src/commerce.ts')
+const {createShop, outcomeText, selectTopUp} = await load('src/commerce.ts')
 const {purchasesOf} = await load('server/shared/purchases.ts')
 const {DockClientError} = await load('src/dock/index.ts')
 const {catalogProblems, check} = await import(pathToFileURL(join(base, 'scripts/commerce.mjs')).href)
@@ -234,6 +234,22 @@ test('a purchase settles before it is reported, permanent goods sell once and co
   assert.equal(await shop.buy('hidden'), 'unavailable')
   assert.equal(buys(), 5)
   assert.equal(shop.snapshot().status, 'ready')
+})
+
+test('top-ups use the resource gap, keep the catalog order and avoid an implicit upgrade', async () => {
+  const packs = [{id:'large',amount:1200}, {id:'small',amount:100}, {id:'medium',amount:550}]
+  for (const gap of [-1, 0, NaN, Infinity]) assert.equal(selectTopUp(gap,packs), undefined)
+  assert.equal(selectTopUp(1,[]), undefined)
+  assert.equal(selectTopUp(1,[{id:'broken',amount:0}]), undefined)
+  for (const [gap,id] of [[25-20,'small'], [100,'small'], [101,'medium'], [220-20,'medium'],
+    [550,'medium'], [551,'large'], [1201,'large']] as const) {
+    assert.equal(selectTopUp(gap,packs).id,id)
+  }
+  assert.deepEqual(packs.map(p => p.id),['large','small','medium'])
+  const {shop,buys} = shopWith(['delivered'])
+  const pack = selectTopUp(25-20,[{id:'unlisted',amount:100}, {id:'coin_pouch',amount:500}])
+  assert.equal(await shop.buy(pack.id), 'unavailable')
+  assert.equal(buys(), 0)
 })
 
 test('a spend button can buy before the shop was ever opened, and a double tap opens one order', async () => {

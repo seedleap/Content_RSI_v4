@@ -89,7 +89,7 @@ function init(root) {
     copyFileSync(join(starter, from), dest)
     console.log('写入 ' + to)
   }
-  console.log('接着按 INTEGRATION.md 的“内购（按需）”改 server/rules.ts、src/view.ts 和 src/Game.tsx，备好商品图片后把 enabled 改为 true')
+  console.log('按 guides/commerce.md 接入商店和发货。卖局内资源时，把余额不足的花费按钮也接到 commerce.buy，用 pnpm -s qa shop 试玩。')
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
