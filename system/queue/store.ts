@@ -14,7 +14,8 @@ export type Item = {
   id:string, input:string, options:Options, addedAt:string, state:State, gameId?:string, problem?:string,
   // retries 已自动续办的次数，nextAt 之前不再派发。
   retries:number, nextAt?:number, startedAt?:number, signedAt?:number,
-  publish?:{day?:string, since:number, tries:number},
+  // stuck 首发中断、等待核对后续办的起始时间。
+  publish?:{day?:string, since:number, tries:number, stuck?:number},
   usage?:{memoryMB:number, cores:number}, turns?:Record<string,number>, late?:number,
 }
 export type Config = {max:number, daily:number, memory:number, load:number}

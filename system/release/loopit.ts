@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { delimiter, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { CommandFailure, releaseResult } from './diagnostics.ts'
 import type { ReleaseTags } from './revs.ts'
@@ -103,8 +103,30 @@ export function installEnv(home=homedir(),platform:string=process.platform):Reco
     return {...options,npm_config_store_dir:store,npm_config_package_import_method:'copy',npm_config_verify_store_integrity:'true'}
   }catch{return options}
 }
+// Creator checks the Dock backend with deno under a new HOME each time, so the SDK is downloaded
+// again within its 60 second limit. Put a deno with a lasting cache first on the PATH of that one
+// step. Its arguments, permissions and results stay as they are. Without deno nothing changes.
+export function dockPath(temp:string,path=process.env.PATH,home=homedir(),platform:string=process.platform) {
+  const plain={path,used:()=>true}
+  if(platform==='win32'||!isAbsolute(home)||!process.getuid)return plain
+  try{
+    const deno=(path??'').split(delimiter).filter(isAbsolute).map(dir=>join(dir,'deno')).find(file=>{
+      try{accessSync(file,constants.X_OK);return statSync(file).isFile()}catch{return false}
+    })
+    if(!deno)return plain
+    const cache=join(realpathSync(home),platform==='darwin'?'Library/Caches':'.cache','Content_RSI_v4/deno')
+    mkdirSync(cache,{recursive:true,mode:0o700})
+    const st=lstatSync(cache)
+    if(realpathSync(cache)!==cache||st.uid!==process.getuid()||(st.mode&0o022))return plain
+    const dir=join(temp,'deno-bin'),mark=join(dir,'used')
+    mkdirSync(dir,{recursive:true,mode:0o700})
+    const quote=(s:string)=>"'"+s.replaceAll("'","'\\''")+"'"
+    writeFileSync(join(dir,'deno'),'#!/bin/sh\n: > '+quote(mark)+'\nDENO_DIR='+quote(cache)+' exec '+quote(deno)+' "$@"\n',{mode:0o700})
+    return {path:dir+delimiter+path,used:()=>existsSync(mark)}
+  }catch{return plain}
+}
 export function commands(home:string, temp:string, signal?:AbortSignal, binary=process.env.CONTENT_RSI_V4_LOOPIT_BIN,
-  tags?:ReleaseTags, options?:{optionalServer?:boolean}) {
+  tags?:ReleaseTags, options?:{optionalServer?:boolean;report?:(message:string)=>void}) {
   if(binary!==undefined) check(isAbsolute(binary),'CONTENT_RSI_V4_LOOPIT_BIN 必须是可执行文件的绝对路径')
   const env={...tags,PATH:process.env.PATH, LANG:process.env.LANG, HOME:temp, CI:'true', TMPDIR:process.env.TMPDIR}
   async function run(cwd:string, tool:'pnpm'|'loopit', args:string[]) {
@@ -112,6 +134,7 @@ export function commands(home:string, temp:string, signal?:AbortSignal, binary=p
     if(tool==='loopit'&&args[0]==='release'){
       try{releaseProject=project(cwd).projectId}catch{} // Optional, never confer authority.
     }
+    const dock=tool==='loopit' && args[0]==='deploy-dock' ? dockPath(temp) : undefined
     const start=performance.now()
     const deadline=AbortSignal.timeout(args[0].startsWith('deploy-')?1_500_000:1_200_000)
     const stop=signal?AbortSignal.any([signal,deadline]):deadline
@@ -119,7 +142,7 @@ export function commands(home:string, temp:string, signal?:AbortSignal, binary=p
     try {
       stop.throwIfAborted()
       result=await exec(tool==='loopit' && binary ? binary : tool,args,{
-        cwd, signal:stop, env:tool==='loopit' ? {...env,LOOPIT_HOME:home,LOOPIT_NO_BROWSER:'1'}
+        cwd, signal:stop, env:tool==='loopit' ? {...env,...(dock ? {PATH:dock.path} : {}),LOOPIT_HOME:home,LOOPIT_NO_BROWSER:'1'}
           : args[0]==='install' ? {...env,...installEnv()} : env,
         encoding:'utf8', maxBuffer:8*1024*1024, killSignal:'SIGKILL'
       })
@@ -127,6 +150,7 @@ export function commands(home:string, temp:string, signal?:AbortSignal, binary=p
       const stopped=!stop.aborted ? undefined : deadline.aborted&&stop.reason===deadline.reason ? 'timeout' : 'interrupted'
       throw new CommandFailure(tool,args[0],performance.now()-start,e,stopped,releaseProject)
     }
+    if(dock && !dock.used())options?.report?.('Dock 类型检查没有用上固定缓存，请核对 Creator 启动脚本的 PATH')
     // 部分版本的工具将错误放在 JSON 中，进程仍正常退出。
     if(tool==='loopit' && args[0]==='release' && releaseResult(result.stdout,releaseProject))
       throw new CommandFailure(tool,'release',performance.now()-start,{code:0,stdout:result.stdout},'command',releaseProject)

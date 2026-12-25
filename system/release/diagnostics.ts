@@ -19,12 +19,15 @@ export type Diagnostic = {
   detail?:string
   // 工具已明确拒绝，或本机没能执行。这次上传不会有提交。
   rejected?:true
+  // 停在 Creator 的本机检查，部署请求还没有发出。没有这个标记的失败，结果都按未知处理。
+  unsent?:Unsent
   releaseResult?:ReleaseResult
   httpStatus?:number
   exitCode?:number
   signal?:string
   elapsedMs?:number
 }
+type Unsent = 'typecheck'|'build'|'room'
 type ReleaseResult = {status:'unknown'|'failed', code?:string, blockReason?:string, detail?:string}
 
 // 按形状脱敏：凭据、网址、邮箱、引号内的内容、路径、账号名和各类编号都不保留。
@@ -59,6 +62,14 @@ const refused=new RegExp('\\b(?:source_changed|artifact_changed|delivery_failed|
   'base_task_mismatch|ENOENT|EACCES|ENOSPC|ENOMEM|EMFILE|ERR_CHILD_PROCESS_STDIO_MAXBUFFER)\\b|The project build failed:|'+
   'closed without a commit|changed after the game was built|not a build of this delivery|project is busy|running for this project','i')
 const offline=/\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE|UND_ERR_(?:CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|SOCKET)|CERT_HAS_EXPIRED|UNABLE_TO_VERIFY_LEAF_SIGNATURE)\b/i
+// Creator 在 deploy-* 里先跑本机检查，全部通过才发部署请求。
+const local:[RegExp,Unsent][] = [
+  [/Dock backend type-check failed:/,'typecheck'],
+  [/The project build failed:/,'build'],
+  [/Fix the game, rebuild, then call deploy_colyseus again/,'room'],
+]
+// 被时限终止的 deno 没有任何输出，断网时报依赖加载失败。其余都是作品自己的类型错误，重试没有意义。
+const unfinished=/type-check failed:\s*(?:Command failed: deno check|error: Failed loading [^\n]*\s+(?:\d+: )?error sending request)/
 const httpStatus=/\b(?:HTTP(?:\/\d(?:\.\d)?)?|status(?:Code)?|Loopit answered)["']?[\s:=]+([45]\d\d)\b/gi
 
 // 单个作品的 release 回执。只认项目相符、计数一致的一行，返回平台给出的状态、错误码和未满足的前置条件。
@@ -87,12 +98,26 @@ export function validationDiagnostic(step:string,e:unknown):Diagnostic {
   return {tool:'loopit',command:step,reason:'validation',...(detail?{detail}:{})}
 }
 
-// 仅允许进一步核对提交。明确的拒绝、校验失败或其他步骤错误都不能续办上传。
-export function uncertainUpload(d:Diagnostic):boolean {
-  return d.tool==='loopit' && d.command==='publish' && !d.rejected &&
+// 没有明确结论的失败：不是拒绝、校验失败或参数问题，平台上可能有也可能没有变化。
+function inconclusive(d:Diagnostic):boolean {
+  return d.tool==='loopit' && !d.rejected &&
     ['command','network','interrupted','timeout','signalled'].includes(d.reason) &&
     d.exitCode!==0 && (d.httpStatus===undefined || d.httpStatus>=500) &&
     (d.reason!=='command' || d.httpStatus!==undefined || d.exitCode!==undefined)
+}
+// 仅允许进一步核对提交。明确的拒绝、校验失败或其他步骤错误都不能续办上传。
+export function uncertainUpload(d:Diagnostic):boolean {
+  return d.command==='publish' && inconclusive(d)
+}
+// 首发可以在核实平台没有提交后重传的失败。
+export function repeatableUpload(d:Diagnostic):boolean {
+  return ['deploy-colyseus','deploy-dock','publish'].includes(d.command) && inconclusive(d)
+}
+// 平台在写入发布之前就拒绝了：任务还没更新完，或产物还在准备。同一任务稍后再送审是安全的。
+export function notReady(d:Diagnostic|undefined):boolean {
+  const r=d?.releaseResult
+  return d?.command==='release' && r?.status==='failed' && r.code==='NOT_PUBLISHABLE' &&
+    (r.blockReason==='task_running'||r.blockReason==='artifacts_pending')
 }
 
 export class CommandFailure extends Error {
@@ -106,14 +131,19 @@ export class CommandFailure extends Error {
       if(typeof e.signal==='string' && Object.hasOwn(constants.signals,e.signal)) d.signal=e.signal
       const release=releaseResult(e.stdout,releaseProject)
       const output=[text(e.code),text(e.stderr),release?'':text(e.stdout)].join('\n')
-      const detail=release ? undefined : text(e.code) || explain(text(e.stdout),text(e.stderr))
+      const plain=output.replace(/\u001b\[[\d;]*m/g,'')
+      if(tool==='loopit' && command.startsWith('deploy-'))d.unsent=local.find(([shape])=>shape.test(plain))?.[1]
+      const stalled=unfinished.test(plain)
+      const check=d.unsent==='typecheck' ? stalled ? 'Dock 类型检查没有跑完' : /TS\d+[^\n]*/.exec(plain)?.[0] : undefined
+      const detail=release ? undefined : check ? shortReason(check) : text(e.code) || explain(text(e.stdout),text(e.stderr))
+      if(!d.unsent)delete d.unsent
       if(release)d.releaseResult=release
       if(detail)d.detail=detail
       for(const http of output.matchAll(httpStatus)){
         d.httpStatus=Number(http[1])
         if(d.httpStatus<500)break
       }
-      if(refused.test(output))d.rejected=true
+      if(refused.test(output) || d.unsent==='room' || (d.unsent==='typecheck' && !stalled))d.rejected=true
       if(upgrade.test(output))d.reason='upgrade'
       else if(d.signal)d.reason='signalled'
       else if(!d.rejected && offline.test(output))d.reason='network'

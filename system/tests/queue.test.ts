@@ -334,6 +334,39 @@ test('an unproven game stays local, a pending review is only checked again, an u
   assert.equal(f.item(1).state,'live')
 })
 
+test('a cut first release waits its turn and is checked again, then handed over when it cannot be confirmed',async t => {
+  const f = setup(t,{daily:0})
+  f.add(3)
+  for (let n=1; n<=3; n++) { await f.ticks(2); f.end(n,signed) }
+  await f.tick()
+  f.store.configure({daily:30})
+  const [cut,stuck,mixed] = [1,2,3].map(n => f.item(n).gameId!)
+  const waiting = (staging:object, prod:object|null) => ({...released('live','live','没有重传也没有取消'),releases:{staging,prod}})
+  let settled = false
+  f.act.publish = args => {
+    f.status.set(args[1],args[1]===cut && settled ? live
+      : args[1]===mixed ? waiting({status:'unknown',next:'upload'},{status:'unknown'})
+      : waiting({status:'live'},{status:'unknown',next:args[1]===cut ? 'review' : 'upload'}))
+    return {code:1,problem:'没有重传也没有取消'}
+  }
+  await f.ticks(3)
+  assert.deepEqual(f.states(),['signed','signed','held'])
+  assert.equal(f.env.at(-1)?.CONTENT_RSI_V4_RETRY_WAIT_MS,'0')
+  const count = (id:string) => f.did('publish').filter(c => c[1]===id).length
+  assert.deepEqual([count(cut),count(stuck),count(mixed)],[1,1,1],'十分钟内不再核对')
+  settled = true
+  await f.ticks(2,11*minute)
+  assert.equal(f.item(1).state,'live')
+  assert.equal(f.item(2).publish!.tries,0)
+  for (let n=0; n<20; n++) await f.tick(11*minute)
+  assert.equal(f.item(2).state,'held')
+  assert.match(f.item(2).problem!,/超过 3 小时仍不能确认安全/)
+  const last = count(stuck)
+  await f.ticks(3,11*minute)
+  assert.equal(count(stuck),last)
+  assert.equal(count(mixed),1)
+})
+
 test('drop forgets an entry without stopping its game, and retry picks a failed one up where it was',async t => {
   const f = setup(t)
   f.add(3)
