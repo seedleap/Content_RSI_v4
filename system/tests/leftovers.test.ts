@@ -15,7 +15,7 @@ import { logState } from '../workshop/ledger.ts'
 import { hub } from '../workshop/opus.ts'
 import { reclaim, services, type Carried } from '../workshop/processes.ts'
 import { writer } from '../workshop/progress.ts'
-import { settled, tidy } from '../workshop/tidy.ts'
+import { revisionRoots, settled, tidy, tidyQuietly } from '../workshop/tidy.ts'
 import { openDraft, workPath } from '../workshop/workspace.ts'
 
 const signal = new AbortController().signal
@@ -247,6 +247,55 @@ test('tidy removes only dependencies that a lock file can restore, from finished
   for (const file of [join(loopit,'pnpm-lock.yaml'),join(done,'evidence/shot.png'),join(active,'evidence/run/node_modules/pkg/index.js'),
     join(dir,'work/node_modules/pkg/index.js')]) assert.ok(existsSync(file),file)
   assert.deepEqual(cli().games.map((x:{mb:number}) => x.mb),[0])
+})
+
+test('tidy thins long frame bursts in finished evidence and keeps every picture a note names',t => {
+  const library = folder(t), dir = join(library,'sample'), id = (n:number) => '00000000-0000-4000-8000-00000000000'+n
+  const g = create(library,'https://example.org/review',{model:'claude-test',effort:'high'},{id:'sample'})
+  writeJSON(join(dir,'game.json'),{...g,status:'ready',current:{runId:g.run.runId,methodId:g.run.methodId,digest:'a'.repeat(64)},run:{...g.run,phase:'done'}})
+  const shoot = (path:string, count:number, name=(n:number) => 'frame-'+String(n).padStart(5,'0')+'.jpg') => {
+    mkdirSync(path,{recursive:true})
+    for (let n=0; n<count; n++) writeFileSync(join(path,name(n)),'x'.repeat(4096))
+    return path
+  }
+  const [first,second,active] = [1,2,3].map(n => join(dir,'revisions',id(n)))
+  const film = shoot(join(first,'evidence/film/frames'),500)
+  writeFileSync(join(film,'frames.json'),JSON.stringify(readdirSync(film)))
+  writeFileSync(join(film,'../film.mp4'),'video')
+  // 不补零的编号按数值排，同一文件夹里的另一组各算各的。
+  const live = shoot(join(second,'evidence/live'),300,n => n+'.jpg')
+  shoot(live,119,n => 'step-'+n+'.png')
+  // 测试副本里的序列图可能是游戏素材，制作副本更不能动。
+  const asset = shoot(join(first,'evidence/copy/public/walk'),200)
+  writeFileSync(join(first,'evidence/copy/package.json'),'{}')
+  const source = shoot(join(first,'work/public/walk'),200)
+  const open = shoot(join(active,'evidence/frames'),200)
+  // 后来的改版和实验也会引用以前的画面。可省扩展名，纯数字要写全名。
+  writeFileSync(join(first,'feedback.md'),'第 77 帧 `evidence/film/frames/frame-00077.jpg`，对比 frame-00078。')
+  writeFileSync(join(second,'feedback.md'),'见 evidence/live/101.jpg. 共 102 次')
+  mkdirSync(join(dir,'experiments/next'),{recursive:true})
+  writeFileSync(join(dir,'experiments/next/draft.json'),JSON.stringify({why:'上轮 frame-00079.jpg 显示遮挡'}))
+  writeFileSync(join(first,'completed.json'),'{}')
+  writeFileSync(join(second,'cancelled.json'),'{}')
+  writeJSON(join(dir,'revision.json'),{id:id(3),phase:'checked'})
+
+  const listed = tidy(settled(dir),false)
+  assert.deepEqual(listed.frames.map(f => [f.path,f.total,f.keep]).sort(),[[join(film,'frame-*.jpg'),500,27],[join(live,'*.jpg'),300,25]].sort())
+  assert.equal(readdirSync(film).length,501,'只列出时不删除')
+  const log:string[] = []
+  tidyQuietly([...revisionRoots(first),...revisionRoots(second)],s => log.push(s))
+  assert.match(log[0],/依赖 0 处，连拍帧 748 张/)
+  const left = readdirSync(film).filter(name => name.endsWith('.jpg'))
+  assert.equal(left.length,27)
+  for (const name of ['frame-00000.jpg','frame-00499.jpg','frame-00077.jpg','frame-00078.jpg','frame-00079.jpg']) assert.ok(left.includes(name),name)
+  assert.ok(existsSync(join(film,'frames.json')) && existsSync(join(film,'../film.mp4')))
+  const kept = readdirSync(live)
+  assert.ok(['0.jpg','299.jpg','101.jpg'].every(name => kept.includes(name)) && !kept.includes('102.jpg'))
+  assert.equal(kept.filter(name => name.startsWith('step-')).length,119)
+  assert.deepEqual([asset,source,open].map(path => readdirSync(path).length),[200,200,200])
+  assert.deepEqual(JSON.parse(readFileSync(join(live,'thinned.json'),'utf8')).series,[{name:'*.jpg',total:300,kept:25}])
+  // 再执行一次没有可精简的。
+  assert.deepEqual(tidy(settled(dir),true).frames,[])
 })
 
 test('available memory counts the file cache as free',mac,() => {
