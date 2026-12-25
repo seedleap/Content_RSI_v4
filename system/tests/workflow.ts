@@ -141,7 +141,7 @@ async function single(){
   // session and workspace, until the repair passes the real checks.
   writeFileSync(join(root,'interrupts'),'create kill\nintegrate drop\nrepair sigint\n')
   // The recorded --blind carries through every resume below.
-  const crashed=start('make',review,'--local-only','--blind')
+  const crashed=start('make',review,'--local-only','--blind','--no-iap')
   assert.equal(crashed.signal,'SIGKILL')
   const [gameId,...others]=library()
   assert.deepEqual(others,[])
@@ -275,6 +275,10 @@ async function queued(){
     const queued=cli(0,'status',held.gameId)
     assert.deepEqual([queued.status,queued.localOnly,queued.publication],['ready',false,'incomplete'])
     assert.equal(queued.acceptance.evidence.core,'verified')
+    // 默认开启内购：样例商店随真实底座通过构建和验收，真实扣币仍列为未验证。
+    assert.equal(queued.iap,true)
+    assert.ok(queued.acceptance.unverified.includes('真实扣币和到账'))
+    assert.match(readFileSync(join(games,held.gameId,'current/public/commerce.json'),'utf8'),/"enabled": true/)
     assert.ok(!existsSync(join(games,held.gameId,'work/loopit/node_modules')),'签收后清掉依赖')
     const sent=readFileSync(calls,'utf8')
     assert.equal(sent.split('\n').filter(line=>line==='stage-account release').length,1)
@@ -296,7 +300,7 @@ function merged(){
   const dropped=cli(1,'make',review,'--merged','--local-only')
   assert.deepEqual([dropped.status,dropped.resume],['blocked','npm run -s v4 -- resume '+dropped.gameId])
   const game=cli(0,'resume',dropped.gameId), home=join(games,game.gameId)
-  assert.deepEqual([game.status,game.merged,game.repairs,game.publication],['ready',true,1,'local-only'])
+  assert.deepEqual([game.status,game.merged,game.iap,game.repairs,game.publication],['ready',true,true,1,'local-only'])
   assert.deepEqual(game.snapshots,['repair-1'])
   assert.deepEqual(game.acceptance.evidence,{core:'verified',action:'tap',steps:1})
   assert.ok(game.acceptance.tool.includes('双端独立进入同一房间'))
