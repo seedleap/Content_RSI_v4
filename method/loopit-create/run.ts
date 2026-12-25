@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { check } from '../../system/release/loopit.ts'
+import { verifyShare } from '../../system/workshop/check.ts'
 import { cleanEnv, safeLine } from '../../system/workshop/runtime.ts'
 import { make, sync } from './base.ts'
 import { creator, toolkit } from './mcp.ts'
@@ -58,6 +59,11 @@ async function main() {
   }
   if(cmd==='preview' || cmd==='publish' || cmd==='status'){
     check(statSync(dir).isDirectory(),'请提供游戏目录')
+    // 公开之前，两位没登录的玩家要能从分享页打开、同房、互见和互动。预览和查状态不受影响。
+    if(cmd==='publish'){
+      check(existsSync(join(dir,'node_modules')) && existsSync(join(dir,'server/node_modules')),'先在游戏目录和 server/ 里运行 pnpm install，公开前要实际打开游戏核对')
+      await verifyShare(dir,AbortSignal.timeout(600_000),line=>console.error(line))
+    }
     const result=await creator(call=>publish(dir,cmd,call,values.cover && resolve(values.cover)))
     if(['unknown','failed'].includes(result.status))process.exitCode=1
     return result

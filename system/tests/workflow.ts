@@ -188,8 +188,9 @@ async function single(){
   // Both full checks pass the room check and seat two clients in one room. Only the repaired
   // build records the first core action after a real touch on the marked button.
   assert.equal(readFileSync(rooms,'utf8').trim().split('\n').length,2)
-  assert.deepEqual(game.acceptance.evidence,{core:'verified',action:'tap',steps:1})
+  assert.deepEqual(game.acceptance.evidence,{core:'verified',action:'tap',steps:1,share:'verified'})
   assert.ok(game.acceptance.tool.includes('首个核心操作'))
+  assert.ok(game.acceptance.tool.includes('未登录分享页的启动、同房、互见和操作'))
   assert.ok(game.acceptance.tool.includes('双端独立进入同一房间'))
   const events=readFileSync(join(home,'runs',ledger(gameId).run.runId,'events.jsonl'),'utf8')
   // Frames seen before the crash count toward round one's viewing record.
@@ -203,6 +204,7 @@ async function single(){
   assert.match(readFileSync(join(home,'current','README.md'),'utf8'),/Blind play: the counter now explains itself\./)
   assert.match(events,/两个独立客户端同在房间/)
   assert.match(events,/首个核心操作回放通过/)
+  assert.match(events,/share 通过/)
   assert.equal(readFileSync(join(home,'current','src/events.ts'),'utf8'),readFileSync(join(repo,'method/foundation/1214/src/events.ts'),'utf8'))
   console.log('首轮崩溃、接入断线和返修中断后，按编号续作仍在同一会话完成原型、接入和一次返修。接入后新会话试玩临时副本上运行的真实游戏，报告交原会话处理后再验收。首次验收恢复底座文件、双端同房，首个核心操作未证实后返修，复验回放通过。再次续作不重做也不发布')
 
@@ -302,7 +304,7 @@ function merged(){
   const game=cli(0,'resume',dropped.gameId), home=join(games,game.gameId)
   assert.deepEqual([game.status,game.merged,game.iap,game.repairs,game.publication],['ready',true,true,1,'local-only'])
   assert.deepEqual(game.snapshots,['repair-1'])
-  assert.deepEqual(game.acceptance.evidence,{core:'verified',action:'tap',steps:1})
+  assert.deepEqual(game.acceptance.evidence,{core:'verified',action:'tap',steps:1,share:'verified'})
   assert.ok(game.acceptance.tool.includes('双端独立进入同一房间'))
   assert.deepEqual(readFileSync(turns,'utf8').trim().split('\n'),['create drop','create','repair'])
   assert.equal(readFileSync(rooms,'utf8').trim().split('\n').length,2)

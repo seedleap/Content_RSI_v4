@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -35,6 +35,20 @@ test('prompt only, optional video, independent of factory and tool login',t=>{
   assert.equal(result.reference.video,video)
   assert.equal(result.prompt,'视频与创意')
   assert.equal(existsSync(join(root,'next','review.mp4')),false)
+})
+
+test('publish stops before Creator when the share page check cannot run or fails',t=>{
+  const root=directory(t), dir=join(root,'game'), run=join(repo,'method/loopit-create/run.ts')
+  make(dir,'a game')
+  // No Creator toolkit exists under this HOME, so reaching it would fail with another message.
+  const attempt=()=>spawnSync(process.execPath,['--experimental-strip-types',run,'publish',dir],{encoding:'utf8',env:{HOME:root,PATH:''}})
+  const bare=attempt()
+  assert.equal(bare.status,1)
+  assert.match(bare.stderr,/先在游戏目录和 server\/ 里运行 pnpm install/)
+  for(const folder of ['node_modules','server/node_modules'])mkdirSync(join(dir,folder))
+  const broken=attempt()
+  assert.equal(broken.status,1)
+  assert.match(broken.stderr,/未登录分享页自测未通过，不能公开/)
 })
 
 test('canvas view handles the first empty snapshot, filters seats and repairs the original example',async t=>{

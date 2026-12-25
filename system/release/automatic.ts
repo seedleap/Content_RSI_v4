@@ -5,6 +5,7 @@ import type { Game } from '../workshop/ledger.ts'
 import type { Report } from '../workshop/runtime.ts'
 import { configureAccounts } from './accounts.ts'
 import { readListing } from './listing.ts'
+import { clearance } from './guest.ts'
 import { latest, pace, publishTarget } from './index.ts'
 import { check, id, inspectSource } from './loopit.ts'
 import { confirmLaunch, experiments, launchCard, verifyClient } from '../trial.ts'
@@ -57,6 +58,8 @@ export async function autoRelease(dir:string,g:Game,signal:AbortSignal,log:Repor
       check(prior.digest===digest,'上次发布未决且成品已变，请人工核对')
     }
   }
+  // 画封面和上传之前。
+  await clearance(dir,g,source,signal,log,!candidate)
   let image:{cover?:Buffer, coverDigest?:string}={}
   if(singleProd){
     const pin=readPin(dir,g.gameId)

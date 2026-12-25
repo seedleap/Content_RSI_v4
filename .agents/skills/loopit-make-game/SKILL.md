@@ -67,12 +67,14 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 
 - **编号与结果**　`status`、`publication`（`live` 双号已公开，`local-only` 本地已验收，`incomplete` 发布未完成），失败时附 `problem`。返修过的附次数 `repairs`。有 `merged` 字段的是一步到位，没有的是两轮。
 - **试玩方式**　`play` 字段给出的命令。
-- **验收范围**　分列 `acceptance.tool`（工坊实测）、`acceptance.self`（会话自报）和 `acceptance.unverified`（未验证）。`acceptance.evidence.core` 为 `verified` 才算证实首个核心操作。
+- **验收范围**　分列 `acceptance.tool`（工坊实测）、`acceptance.self`（会话自报）和 `acceptance.unverified`（未验证）。`acceptance.evidence.core` 为 `verified` 才算证实首个核心操作，`acceptance.evidence.share` 为 `verified` 才算通过未登录分享页。
 - **盲玩**　仅开启盲玩的作品有，没有 `blind` 字段时不用提。`blind.status`（`played` 已盲玩，`skipped` 游戏未能打开而未盲玩）、`blind.changed`（原会话是否据报告改动了作品）和 `blind.report` 报告路径。盲玩是试玩反馈，不计入验收范围。
 - **两端回执**　`releases.staging` 与 `releases.prod` 的状态、项目号和失败原因。已公开时附分享链接，有封面时附 `cover.file`。
 - **标签队列**　有 `tag` 字段时报告 `tag.status`：`synced` 已登记，`off` 本作已关闭。其他状态表示作品已公开但标签没有登记完，说明 `tag.problem` 并给出 `tag.next` 的补交命令，不当作发布失败，由用户决定是否补交。没有该字段时不用提。
 
 默认模式下首个核心操作未证实时，作品停在本地 `ready` 并以退出码 1 结束。如实说明未公开，人工试玩确认首个核心操作后再运行 `npm run -s v4 -- publish <编号>`。
+
+未登录分享页是公开的硬门槛，没有放行选项。`problem` 写明“未登录分享页自测未通过，不能公开”时如实报告，不换别的命令绕过。未签收的按「按原编号续办」返修，已签收的旧作说明原因，交用户决定。
 
 ## 批量队列
 

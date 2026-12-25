@@ -291,7 +291,12 @@ test('status is read-only and distinguishes local acceptance, partial and confir
     evidence:{core:'verified',action:'tap',steps:1,digest:current.digest}})
   const lean=query().acceptance
   assert.deepEqual(lean.tool,['底座固定文件与原版一致','构建与房间测试','官方房间检查','双端独立进入同一房间','首个核心操作'])
-  assert.deepEqual(lean.unverified,['云存档读写与重进','本作断网恢复','真机与线上弱网'])
+  assert.deepEqual(lean.unverified,['云存档读写与重进','本作断网恢复','真机与线上弱网','未登录分享页'])
+  writeJSON(file,{...g,status:'ready',current,run:{...g.run,phase:'done'},
+    evidence:{core:'verified',action:'tap',steps:1,share:'verified',digest:current.digest}})
+  const shared=query().acceptance
+  assert.equal(shared.tool.at(-1),'未登录分享页的启动、同房、互见和操作')
+  assert.ok(!shared.unverified.includes('未登录分享页'))
   // Records signed before it carry the retired touch result and list what was checked then.
   const evidence={core:'unverified',problem:'首个核心操作回放未通过',touch:'single',digest:current.digest}
   writeJSON(file,{...g,status:'ready',current,evidence,run:{...g.run,phase:'done'}})

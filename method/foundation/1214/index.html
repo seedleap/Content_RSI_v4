@@ -17,6 +17,10 @@
         -webkit-tap-highlight-color: transparent;
       }
       html { touch-action: manipulation; }
+      /* 启动失败时加载器只写几行没有样式的文字，此时作品样式还没加载，黑底的分享页上就是一片黑。给它自带底色。 */
+      #root > div > h1:first-child, #root > div > h1:first-child + p {
+        margin: 0; padding: 12px 16px; background: #173653; color: #fff; font: 600 16px/1.4 system-ui, sans-serif;
+      }
     </style>
     <script>
       if (window && typeof window === 'object') {

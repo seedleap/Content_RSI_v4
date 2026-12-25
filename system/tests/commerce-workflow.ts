@@ -44,10 +44,11 @@ try {
   assert.equal(readFileSync(join(cwd, 'dist/commerce.json'), 'utf8'), readFileSync(join(cwd, 'public/commerce.json'), 'utf8'))
   assert.ok(existsSync(join(cwd, 'dist/assets/image/shop@r1.png')), '商品图没有进成品')
   assert.ok(existsSync(join(cwd, 'dist/server/commerce.js')))
-  // 没有引用的 App 能力不进成品。
+  // 没有引用的 App 能力不进成品。底座只有分享页的邀请按钮用到分享和复制。
   const graph = JSON.parse(readFileSync(join(cwd, 'dist/.vite/loopit-modules.json'), 'utf8'))
-  assert.ok(!graph.modules.some((m:{path:string}) => ['src/bridge.ts', 'src/abilities.ts'].includes(m.path)))
-  assert.deepEqual(graph.runtime_imports.filter((name:string) => [...names, 'openGameSharePanel'].includes(name)), [])
+  assert.ok(!graph.modules.some((m:{path:string}) => m.path === 'src/abilities.ts'))
+  assert.deepEqual(graph.runtime_imports.filter((name:string) => [...names, 'openGameSharePanel'].includes(name)).sort(),
+    ['copyText', 'getCurrentProjectShareUrl', 'openGameSharePanel'])
   // 模拟平台只活在开发服里。
   assert.doesNotMatch(script, /local_dock|loopit\.local\.uid/)
   assert.ok(!existsSync(join(cwd, 'dist/dock-binding.json')))

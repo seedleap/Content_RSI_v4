@@ -43,6 +43,35 @@ const own = `export default async function pair(kit) {
 }
 `
 
+// 分享页套件要拦下的坏作品：等一个没有账号的玩家读档、画面全黑、邀请按钮被拿掉、邀请链接没带房间。
+type Result = {status:number|null, stdout:string}
+function checkShare(project:string, run:(...suites:string[]) => Result) {
+  const broken = (edits:Record<string, [string, string]>, expected:RegExp, also?:() => void) => {
+    const kept = Object.keys(edits).map(file => [join(project, file), readFileSync(join(project, file), 'utf8')])
+    try {
+      for (const [file, [from, to]] of Object.entries(edits)) {
+        const path = join(project, file), source = readFileSync(path, 'utf8')
+        assert.ok(source.includes(from), file)
+        writeFileSync(path, source.replace(from, to))
+      }
+      const result = run('share')
+      assert.equal(result.status, 1, result.stdout)
+      assert.match(result.stdout.split('\n')[0], expected)
+      also?.()
+    } finally { for (const [path, source] of kept) writeFileSync(path, source) }
+  }
+  // 线上房间有云端而游客没有 uid。本机房间没有云端，平时的双端自测看不出这个问题。
+  broken({
+    'server/rules.ts': ['addPlayer() {},', "addPlayer() {},\n  playerJoined(state, player, dock) { state.personal(player.sessionId).save = dock.available && !player.uid ? 'loading' : 'ready' },"],
+    'src/view.ts': ["progress: 'ready'", "progress: (_state as any)?.details?.get(_sessionId)?.save === 'ready' ? 'ready' : 'loading'"],
+  }, /^share 未通过：第一位玩家没登录，从分享页打不开正式局/, () => assert.equal(run('room').status, 0, '同一作品的双端自测应照常通过'))
+  broken({'src/Game.tsx': ['return <><SharedScene', "return <><style>{'[data-game-stage]>*:not([data-lp-web-guest]){filter:brightness(0)}'}</style><SharedScene"]},
+    /^share 未通过：第一位玩家已进正式局，但画面只有一种颜色/)
+  broken({'src/App.tsx': ['      <InviteButton game={game} />\n', '']}, /^share 未通过：分享页里没有出现邀请按钮/)
+  broken({'src/bridge.ts': ["url.searchParams.set('roomId', roomId)", 'void roomId']},
+    /^share 未通过：邀请按钮复制的链接没有带上当前房间/)
+}
+
 export function checkQa(project:string, env:Record<string, string|undefined>) {
   const game = join(project, 'src/Game.tsx')
   const start = (extra:Record<string, string>, ...suites:string[]) => spawnSync(process.execPath, ['qa/run.mjs', ...suites], {
@@ -53,10 +82,12 @@ export function checkQa(project:string, env:Record<string, string|undefined>) {
   const lines = (text:string) => text.trim().split('\n')
 
   // 新接入的底座不写任何钩子也能跑完通用检查，结论里写明哪些步骤没有核对。
-  const bare = run('room', 'offline')
+  writeFileSync(join(project, 'qa/game.mjs'), 'export default {}\n')
+  const bare = run('room', 'share', 'offline')
   assert.equal(bare.status, 0, bare.stdout + bare.stderr)
   assert.match(lines(bare.stdout)[0], /^room 通过（\d+ 秒） 未提供 together，没有核对同房互动$/)
-  assert.match(lines(bare.stdout)[1], /^offline 通过.*未提供 practice.*未提供 loop.*未提供 ledger/)
+  assert.match(lines(bare.stdout)[1], /^share 通过（\d+ 秒） 未提供 together，没有核对同房互动$/)
+  assert.match(lines(bare.stdout)[2], /^offline 通过.*未提供 practice.*未提供 loop.*未提供 ledger/)
 
   writeFileSync(join(project, 'qa/game.mjs'), hooks)
   mkdirSync(join(project, 'qa/own'))
@@ -64,16 +95,17 @@ export function checkQa(project:string, env:Record<string, string|undefined>) {
   const all = run()
   assert.equal(all.status, 0, all.stdout + all.stderr)
   const report = lines(all.stdout)
-  assert.equal(report.length, 7, all.stdout)
+  assert.equal(report.length, 8, all.stdout)
   assert.match(report[0], /^core 通过（\d+ 秒） 1 步触控后记录首个核心操作 tap$/)
   assert.match(report[1], /^room 通过（\d+ 秒）$/)
-  assert.match(report[2], /^full 通过（\d+ 秒） 可见昵称 \d+\/255$/)
-  assert.match(report[3], /^offline 通过（\d+ 秒）$/)
-  assert.match(report[4], /^layout 通过（\d+ 秒） 拼图 \.screenshots\/qa\/layout-\*\.jpg/)
-  assert.doesNotMatch(report[4], /提醒/, '44×44 的按钮不应提醒')
-  assert.match(report[5], /^pair 通过（\d+ 秒） 自写套件可用$/)
-  assert.equal(report[6], '自测合计：6 通过，0 未通过，0 跳过')
-  for (const name of ['layout-400', 'layout-360', 'layout-390', 'layout-430', 'layout-counter', 'core-ready', 'room-a', 'full-room', 'offline-back'])
+  assert.match(report[2], /^share 通过（\d+ 秒）$/)
+  assert.match(report[3], /^full 通过（\d+ 秒） 可见昵称 \d+\/255$/)
+  assert.match(report[4], /^offline 通过（\d+ 秒）$/)
+  assert.match(report[5], /^layout 通过（\d+ 秒） 拼图 \.screenshots\/qa\/layout-\*\.jpg/)
+  assert.doesNotMatch(report[5], /提醒/, '44×44 的按钮不应提醒')
+  assert.match(report[6], /^pair 通过（\d+ 秒） 自写套件可用$/)
+  assert.equal(report[7], '自测合计：7 通过，0 未通过，0 跳过')
+  for (const name of ['layout-400', 'layout-360', 'layout-390', 'layout-430', 'layout-counter', 'core-ready', 'room-a', 'share-a', 'share-b', 'share-invite', 'full-room', 'offline-back'])
     assert.ok(existsSync(join(project, '.screenshots/qa', name + '.jpg')), name)
   assert.match(readFileSync(join(project, '.screenshots/qa/core.log'), 'utf8'), /^本机房间 http:\/\/127\.0\.0\.1:\d+\/$/m)
 
@@ -99,6 +131,8 @@ export function checkQa(project:string, env:Record<string, string|undefined>) {
     assert.equal(failed[2], '自测合计：0 通过，2 未通过，0 跳过')
     assert.match(readFileSync(join(project, '.screenshots/qa/core.log'), 'utf8'), /手机 1 \{"mode":"live"/)
   } finally { writeFileSync(game, source) }
+
+  checkShare(project, run)
 
   // 按钮压在平台的胶囊或刘海下面点不到，算未通过。底座退回只在全屏时避让的写法，沉浸首页那一行会报出来。
   const css = join(project, 'src/index.css'), styles = readFileSync(css, 'utf8')

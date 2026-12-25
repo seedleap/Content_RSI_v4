@@ -69,7 +69,8 @@ registerHooks({load(url,context,next){
     writeFileSync(join(current,'release.en.json'), JSON.stringify({title:'Light Up',description:'Tap every tile to light up the board.'}))
     const snapshot={runId:'r'+n,methodId:'a'.repeat(64),digest:digestSource(current)}
     writeFileSync(join(game,'game.json'), JSON.stringify({
-      schemaVersion:1,gameId:id,title:'点亮方块',status:'ready',current:snapshot,run:{...snapshot,phase:'done'}
+      schemaVersion:1,gameId:id,title:'点亮方块',status:'ready',current:snapshot,run:{...snapshot,phase:'done'},
+      evidence:{core:'verified',action:'tap',steps:1,share:'verified',digest:snapshot.digest}
     }))
     return snapshot
   }
@@ -514,4 +515,26 @@ test('未公开的不登记，单作关闭后记在档案里，之后续发也�
   assert.deepEqual(f.requests(),[])
   // 仍可单独补交。
   assert.equal(JSON.parse(f.cli('tag',id).stdout).status,'synced')
+})
+
+test('no game is made public before two signed-out players pass the share page check',posix,t=>{
+  const f=fixture(t), file=join(f.game,'game.json')
+  const record=readJSON<{evidence:Record<string,unknown>,current:{digest:string}}>(file)
+  const {share:_,...older}=record.evidence
+  // Signed off before the check existed: publishing runs it on a copy. This fixture has no playable room.
+  for(const evidence of [older,undefined,{...record.evidence,digest:'0'.repeat(64)}]){
+    writeFileSync(file,JSON.stringify({...record,evidence}))
+    assert.match(f.invoke(false).problem,/未登录分享页自测未通过，不能公开/)
+    assert.deepEqual(readJSON<{evidence?:unknown}>(file).evidence,evidence)
+  }
+  // Nothing was drawn or sent to either account.
+  assert.equal(f.captures(),'')
+  assert.deepEqual(f.platform(),[])
+  writeFileSync(file,JSON.stringify(record))
+  f.invoke(true)
+  const sent=f.writes()
+  // The same build already public is only checked again, also without the record.
+  writeFileSync(file,JSON.stringify({...record,evidence:older}))
+  f.invoke(true)
+  assert.deepEqual(f.writes(),sent)
 })

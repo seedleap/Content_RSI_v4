@@ -1,3 +1,4 @@
+import { InviteButton } from './InviteButton'
 import { RoomNotice } from './RoomNotice'
 import {
   AppContainer, GameView, buildAssetManifest, useAssetLoader, useGameInit, type AssetRef,
@@ -28,6 +29,7 @@ function Stage({ game }: { game: Session }) {
             hidden>{p.name || 'Player ' + (p.seat + 1)}</bdi>)}
       </div>
       <RoomNotice game={game} />
+      <InviteButton game={game} />
     </main>
   )
 }

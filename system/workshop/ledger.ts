@@ -15,7 +15,8 @@ type Method = {
 export type BlindRecord = {runId:string, status:'played'|'skipped', thread?:string, problem?:string, changed?:boolean}
 export type Snapshot = {runId:string, methodId:string, digest:string}
 // 工坊自己测到的玩法证据。core 为 verified 才表示真实触控后底座在正式局记录了首个核心操作。
-export type Evidence = {core:'verified', action:string, steps:number} | {core:'unverified', problem:string}
+// share 为 verified 表示两位未登录玩家从分享页打开、同房、互见和操作都通过，没有它不能公开。
+export type Evidence = ({core:'verified', action:string, steps:number} | {core:'unverified', problem:string}) & {share?:'verified'}
 // 精简前签收的证据另带双指结果，原样保留，status 按当时的范围列出。
 type Legacy = {touch?:'combo'|'single'}
 export type Game = {
@@ -53,8 +54,10 @@ export function checkHash(){
 // 底座再次变化后新摘要不在表里，旧作照常拒绝，须重新判断能否兼容。没有这样的在途作品时留空。
 const sameFoundation:Record<string,readonly string[]>={
   // 93ec 之后新增按需使用的 App 能力指南和 src/bridge.ts，56fd 之后安全区改为始终按系统报的值避让并扩充 layout 自测。
-  // 固定文件与验收标准都不变。
-  '0ad1612c5dee096bdea0f3a049378508bd7c85834e3e73f99ef93981c10af0ac':['56fd28d240e92f0d26622a0df95b812ea76ebb6e70aafbaf15c77be9281f7100',
+  // 0ad1 之后固定文件只换了 server/dev.mjs，验收会补齐，其余是分享页的邀请按钮、share 自测和说明，旧副本没有也能玩。
+  // 换上新固定文件的旧副本已实测构建和未登录分享页自测通过。
+  'cebcc7c8c455f52798be9ecb1a2d40e5bcca7281c8bf4ac410fd014040d247a2':['0ad1612c5dee096bdea0f3a049378508bd7c85834e3e73f99ef93981c10af0ac',
+    '56fd28d240e92f0d26622a0df95b812ea76ebb6e70aafbaf15c77be9281f7100',
     '93ec8560bafa57ac91e2ecb0266d00d919470487572591006c91b0dcd1221c09'],
 }
 export const priorFoundations=()=>sameFoundation[foundationDigest()]??[]
