@@ -7,7 +7,7 @@ import { audit, verify } from '../workshop/check.ts'
 import { installBase, pinnedFiles, restorePinned } from '../workshop/foundation.ts'
 import { repo, sha } from '../workshop/files.ts'
 import { RoomCheckError, installedRoomCheck, roomIssues, verifyRoom } from '../workshop/roomCheck.ts'
-import { SetupError, environmentFailure, run, safeLine } from '../workshop/runtime.ts'
+import { SetupError, environmentFailure, isLate, run, safeLine } from '../workshop/runtime.ts'
 import { writeProbe } from './probe.ts'
 
 function fresh(t: TestContext) {
@@ -270,6 +270,16 @@ test('the room check comes from the toolkit or an absolute override, and missing
   delete process.env.CONTENT_RSI_V4_ROOM_CHECK
   process.env.CONTENT_RSI_V4_LOOPIT_BIN = join(dir, 'no-such-loopit')
   assert.throws(() => installedRoomCheck(), /CONTENT_RSI_V4_ROOM_CHECK/)
+})
+
+test('a command that runs out of time is marked late, an ordinary failure is not', async () => {
+  const signal = new AbortController().signal
+  const seen = async (code:string, timeout:number) => run(process.execPath, ['-e', code], tmpdir(), signal, () => {}, { timeout }).then(() => undefined, e => e)
+  const [slow, broken] = await Promise.all([seen('setInterval(() => {}, 1000)', 300), seen('process.exit(3)', 20000)])
+  assert.match(slow.message, /执行超时/)
+  assert.ok(isLate(slow) && !environmentFailure(slow))
+  assert.match(broken.message, /退出 3/)
+  assert.ok(!isLate(broken))
 })
 
 test('only local tool and resource failures are classified as environment problems', () => {

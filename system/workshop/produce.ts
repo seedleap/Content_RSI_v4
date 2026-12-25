@@ -6,6 +6,7 @@ import { bind, check, fail, instructions, integrate, savePrototype, type Verifie
 import { digestSource } from './files.ts'
 import { type Game, logState, readMethod } from './ledger.ts'
 import { type Report, environmentFailure, safeLine } from './runtime.ts'
+import { reclaim, type Carried } from './processes.ts'
 import { openDraft } from './workspace.ts'
 import { RoomCheckError } from './roomCheck.ts'
 import { viewed } from '../review/record.ts'
@@ -82,6 +83,10 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
       g.run.outputTokens=(g.run.outputTokens??0)+usage.output_tokens
     }
   }
+  const carried:Carried=new Map()
+  // 上一回合结束时还归会话管的服务，验收后会话多半已经退出，再收一次。
+  const examine=(final:boolean)=>check(dir,g,signal,record,verifier,final)
+    .finally(()=>reclaim(join(dir,'work'),record,{patience:0,carried}))
   async function turn(label:Turn,override?:string){
     signal.throwIfAborted()
     const {work,prompt,phase,actor}=instructions(dir,g)
@@ -93,7 +98,7 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
       signal,log:record,onThread:id=>{
         bind(g,id)
         logState(dir,g,'session')
-      }})
+      }}).finally(()=>reclaim(work,record,{carried}))
     bind(g,response.id)
     count(response.tokens)
     g.status=phase==='create'?'creating':'integrating'
@@ -160,7 +165,7 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
   }
   if(!g.run.repairs){
     try{
-      return await check(dir,g,signal,record,verifier,false)
+      return await examine(false)
     }catch(e){
       if(signal.aborted || existsSync(join(dir,'.switch')) || environmentFailure(e))throw e
       // 先落盘摘录再记入返修，中断后重跑验收会覆盖它。
@@ -180,7 +185,7 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
       throw failure
     }
   }
-  return check(dir,g,signal,record,verifier)
+  return examine(true)
 }
 
 // 只复验接入或返修已完成的副本。未完成的回合只能由 resume 接回原会话，盲玩也一样。

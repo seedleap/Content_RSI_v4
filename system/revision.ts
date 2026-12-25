@@ -16,6 +16,8 @@ import { assertDigest, copySource, digestSource, readJSON, sha, writeJSON } from
 import { logState, readGame, type Evidence, type Game, type Snapshot } from './workshop/ledger.ts'
 import { cleanEnv, run, safeLine, type Report } from './workshop/runtime.ts'
 import { verifyPlay } from './workshop/touch.ts'
+import { heavy } from './workshop/heavy.ts'
+import { revisionRoots, tidyQuietly } from './workshop/tidy.ts'
 
 import { reschedule, bindCard, checkKit, prepareCard, verifyClient, experiments, groups, type Card } from './trial.ts'
 type State = {
@@ -224,6 +226,7 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
       activeTargets(r).every(t=>latest(dir,t)?.releaseId===(t==='prod'?r.prod:r.staging!).releaseId)),'已开始交付，请按原单核实')
     save('cancelled')
     writeJSON(join(path,'cancelled.json'),{at:new Date().toISOString()})
+    tidyQuietly(revisionRoots(path),log)
     return info()
   }
   check(g.current?.runId===r.base.runId || (r.phase==='switching' && g.current?.runId===r.next?.runId),'基线已变化')
@@ -255,8 +258,8 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
       const useLegacy=!r.staging && deps.verify===validate &&
         !existsSync(join(cur,'scripts/check-workshop.mjs')) && !existsSync(join(temp,'scripts/check-workshop.mjs'))
       const tags=c && useLegacy && hasTrialMarker(temp) ? releaseTags(digest,r.id) : undefined
-      r.evidence=useLegacy ? await validateLegacyBuild(temp,signal,log,tags) :
-        await deps.verify(temp,signal,log,signedReference(dir,cur,r,digest))
+      r.evidence=await heavy(dirname(dir),signal,log,()=>useLegacy ? validateLegacyBuild(temp,signal,log,tags) :
+        deps.verify(temp,signal,log,signedReference(dir,cur,r!,digest)))
       if(c)checkBundle(temp,experiments(c).flatMap(x=>[x.epoch,x.revision]))
       if(r.evidence.core!=='verified')log(r.evidence.problem)
       check(r.evidence.core==='verified' || manual,'首个操作未自动证实，人工实测后可随 --check 给出 --core-evidence')
@@ -305,5 +308,6 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
   writeJSON(join(path,'completed.json'),{...r,phase:'done'})
   writeJSON(join(dir,'last-revision.json'),{...r,phase:'done'})
   save('done')
+  tidyQuietly(revisionRoots(path),log)
   return info()
 }

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { readJSON, writeJSON } from './files.ts'
+import { abandoned, bootedAt, readJSON, writeJSON } from './files.ts'
 
 // 关键节点取自本作的 runs.jsonl，序号就是记录的行号，只增不改。等待方凭上次的序号取新节点，
 // 不读制作日志，也不占写锁。其余记录（建档、会话、开始验收等）只推进序号，不作为节点。
@@ -39,7 +39,7 @@ export function progress(dir:string, after=0) {
 // 写锁里的进程还在，就算本作仍有操作在进行。锁文件正在写入时按仍在进行处理。
 export function writer(dir:string):number|undefined {
   const lock = join(dir,'.writer')
-  if (!existsSync(lock)) return
+  if (!existsSync(lock) || abandoned(lock)) return
   let pid:number
   try { pid = readJSON<{pid:number}>(lock).pid } catch { return existsSync(lock) ? 0 : undefined }
   if (!Number.isSafeInteger(pid) || pid<1) return
@@ -58,6 +58,6 @@ export function background(dir:string):Background|undefined {
   try { note = readJSON<Background>(record(dir)) } catch { return }
   if (note.endedAt) return note
   // 没来得及写下结果就没了，比如被强行结束。
-  try { process.kill(note.pid,0); return note }
+  try { if (Date.parse(note.startedAt)<bootedAt()) throw new Error('已重启'); process.kill(note.pid,0); return note }
   catch { return {...note,problem:'后台进程异常退出，没有留下结果，请用 status 核对后再续办'} }
 }

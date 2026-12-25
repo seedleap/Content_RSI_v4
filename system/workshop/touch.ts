@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { chromium, type Page } from 'playwright'
 import { openGame } from './check.ts'
 import type { Evidence } from './ledger.ts'
-import { cleanEnv, type Report } from './runtime.ts'
+import { cleanEnv, isLate, late, type Report } from './runtime.ts'
 
 type Point = { id:number, x:number, y:number }
 type TouchType = 'touchStart'|'touchMove'|'touchEnd'|'touchCancel'
@@ -118,26 +118,32 @@ export async function verifyPlay(cwd: string, signal: AbortSignal, log: Report):
         const seen = watch ? await watchCore(page) : async () => []
         await page.goto(url, {waitUntil:'domcontentloaded', timeout:48000})
         await page.locator('[data-game-stage][data-control-mode="live"]').waitFor({state:'attached', timeout:50000})
-          .catch(() => { throw new Error(who + ' 50 秒内未进入正式局') })
+          .catch(() => { throw late(new Error(who + ' 50 秒内未进入正式局')) })
         await page.waitForFunction(gameReady, undefined, {timeout:10000})
-          .catch(() => { throw new Error(who + ' 已进入正式局，但未发出 useGameReady({ ready: true }) 就绪信号，平台会停在加载页') })
+          .catch(() => { throw late(new Error(who + ' 已进入正式局，但未发出 useGameReady({ ready: true }) 就绪信号，平台会停在加载页')) })
         return {page, seen}
       }
-      const first = await enter('首位玩家', true).catch(error => { throw new Error(error.message + hint()) })
-      let together = ''
+      const first = await enter('首位玩家', true).catch((error: Error) => {
+        const seen = new Error(error.message + hint())
+        throw isLate(error) ? late(seen) : seen
+      })
+      let together = '', slow = false
       try {
         const second = await enter('第二位玩家', false)
         let rooms: ReturnType<typeof seat>[] = []
         for (const end = Date.now() + 15000; ; await first.page.waitForTimeout(250)) {
           rooms = await Promise.all([first.page.evaluate(seat), second.page.evaluate(seat)])
           if (rooms.every(r => r.live && r.room) && rooms[0].room === rooms[1].room) break
-          if (Date.now() > end) throw new Error('两个独立客户端未同时在同一房间的正式局：房间 ' +
-            rooms.map(r => (r.room ?? '无') + (r.live ? '' : '（未在正式局）')).join(' / '))
+          if (Date.now() > end) throw late(new Error('两个独立客户端未同时在同一房间的正式局：房间 ' +
+            rooms.map(r => (r.room ?? '无') + (r.live ? '' : '（未在正式局）')).join(' / ')))
         }
         log('两个独立客户端同在房间 ' + rooms[0].room + ' 的正式局，房间人数 ' + rooms.map(r => r.players || '未知').join(' / '))
-      } catch (error) { together = (error as Error).message }
+      } catch (error) { together = (error as Error).message; slow = isLate(error) }
       const core = await replayCore(first.page, first.seen, log)
-      if (together) throw new Error([together, core.core === 'unverified' && core.problem].filter(Boolean).join('；') + hint())
+      if (together) {
+        const apart = new Error([together, core.core === 'unverified' && core.problem].filter(Boolean).join('；') + hint())
+        throw slow ? late(apart) : apart
+      }
       if (core.core === 'unverified') return {...core, problem:core.problem + hint()}
       if (errors.length) log('验收期间页面报错 ' + errors.length + ' 条，未影响双端同房和首个核心操作')
       return core

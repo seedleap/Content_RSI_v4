@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { assertPinned } from './foundation.ts'
 import { installedRoomCheck, verifyRoom } from './roomCheck.ts'
-import { SetupError,cleanEnv,run,safeLine,type Report } from './runtime.ts'
+import { SetupError,cleanEnv,isLate,late,run,safeLine,type Report } from './runtime.ts'
 import { readListing } from '../release/listing.ts'
 import { inspectSource } from '../release/loopit.ts'
 
@@ -24,7 +24,7 @@ export function openGame(cwd:string,signal:AbortSignal,log:Report) {
   const both=AbortSignal.any([signal,local.signal])
   let ok!:(url:string)=>void,fail!:(err:Error)=>void
   const ready=new Promise<string>((resolve,reject)=>{ok=resolve;fail=reject})
-  const timeout=setTimeout(()=>{fail(new Error('预览服务启动超时'));local.abort()},45000)
+  const timeout=setTimeout(()=>{fail(late(new Error('预览服务启动超时')));local.abort()},45000)
   const exit=run(process.execPath,['server/dev.mjs'],cwd,both,line=>{
     if(!line.startsWith('{'))return
     let url=''
@@ -52,6 +52,7 @@ export async function verify(cwd:string,signal:AbortSignal,log:Report,signed?:st
     }catch(e){
       if(signal.aborted || (e as NodeJS.ErrnoException).code)throw e
       const text=last.join('\n')||String(e)
+      if(isLate(e))throw late(new Error('pnpm '+args[0]+' 超过 10 分钟未完成：'+text))
       throw args[0]==='install'&&offline.test(text)?new SetupError('依赖下载失败，请检查本机网络：'+text):new Error(text)
     }
   }
