@@ -38,18 +38,26 @@ export const rules = withPresence(withCommerce(gameplay, {
 - **消耗品必须有云存档。** `claimed` 和发放的内容写在同一份存档里，存成了就不会再发，没存成下次会重新算出来。没有存档的作品只卖永久商品。
 - **权益只由房间生效。** 页面不加币、不解锁，也不根据 `delivered` 自己发货。商店按 `product.state` 显示：`available` 可买，`pending` 上一笔没有结论，`owned` 已付款正在生效，`active` 已生效。
 - **购买只调用 `commerce.buy(id)`**，不另做确认弹窗。用 `outcomeText(结果)` 显示返回值，里面的“没有扣费”只用在确定没有提交的结果上。
-- **余额不够时要能直接买。** 卖金币、钻石这类会花掉的资源时，每个花它的按钮在余额不够时仍可点，点了直接 `buy` 够用的最小一档，都不够就选最大一档。不要禁用按钮，也不要只给提示。到账后由玩家再点一次，不自动扣。
-- `buy` 弹出的是 App 付款面板。作品只能传商品编号，面板里的文字、价格和余额由 App 显示，改不了。
+- **分清两种余额。** 游戏判断玩家是否有足够的局内资源。Loopit 币余额、报价、确认和充值都由 App 收银台处理。只传商品 ID 给 `commerce.buy`，不直接调用原生桥或读取平台钱包。
 - 试玩和断线练习时不能付款，购买按钮按 `commerce.canBuy` 禁用。不要用商店打断开局、强制弹出或挡住核心操作。
 - 上线后不改资产编号和类别，不删已卖过的资产。改价格或发放内容时把 `product_version` 加 1，只改文字和图片不用加。
 - 老 App 和外部浏览器不能付款，`buy` 返回 `unavailable`，其余玩法照常。
 
-余额不够的花费按钮标 `data-lp-short`，值为要买的商品编号：
+## 局内资源不足
+
+卖可花费的资源时，检查每个消费入口，包括商店外、装扮、礼包、加成和送礼。玩家缺资源时按钮仍可点，标明要补的资源和数量。点击后直接拉起对应商品的 App 收银台，结束本次消费。取消、待处理、失败都不发货。到账后刷新余额，由玩家再点一次购买原道具。保留免费获取途径。没卖的资源只提示玩法获取方式。
+
+从 `src/commerce.ts` 导入 `selectTopUp`，传入该资源的缺口和各档实际到账数量。选够用的最小档；都不够时选最大档，明确还差多少。选中的档位暂不可买时不自动换更贵的档。按产出变化的礼包用当前估算值，说明实际到账规则。商品 ID 和数量与本作发放逻辑共用一份定义，首屏未打开商店时也能选档。
 
 ```tsx
-const short = coins < price
-<button data-lp-short={short ? 'coin_pouch' : undefined} disabled={!commerce.canBuy}
-  onClick={async () => short ? setOutcome(await commerce.buy('coin_pouch')) : spend()}>{price}</button>
+const gap = price - coins
+const pack = selectTopUp(gap, coinPacks) // 例如 [{ id: 'coin_pouch', amount: 500 }]
+<button data-lp-short={pack?.id} disabled={!game.canAct || (!!pack && !commerce.canBuy)}
+  onClick={async () => {
+    if (gap <= 0) return spend()
+    if (!pack) return showHowToEarn()
+    setOutcome(await commerce.buy(pack.id))
+  }}>{pack ? topUpLabel(pack.amount, Math.max(0, gap - pack.amount)) : price}</button>
 ```
 
 ## 本机跑通
