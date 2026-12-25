@@ -76,7 +76,7 @@ function install(key:string) {
   function status() {
     const el = pick()
     if (!el) return null
-    return {time: +el.currentTime || 0, duration: Number.isFinite(el.duration) ? el.duration : 0,
+    return {time: +el.currentTime || 0, clock: performance.now() / 1000, duration: Number.isFinite(el.duration) ? el.duration : 0,
       paused: !!el.paused, ended: !!el.ended, ready: el.readyState ?? 0,
       external: s.external, hidden: document.visibilityState === 'hidden', title: document.title}
   }
@@ -184,6 +184,7 @@ export async function hasPicture(images:string[]) {
 
 export const pageKey = 'content-rsi-v4.review'
 export const guardSource = `(${install.toString()})(${JSON.stringify(pageKey)})`
-export type PageStatus = {time:number, duration:number, paused:boolean, ended:boolean, ready:number,
+// clock is the page's own clock in seconds, read together with time.
+export type PageStatus = {time:number, clock:number, duration:number, paused:boolean, ended:boolean, ready:number,
   external:number, hidden:boolean, title:string}
 export type Cue = {from:number, to:number, text:string}

@@ -17,7 +17,7 @@ import { coverFile, readPin, replaceCover } from './release/pin.ts'
 import { launchPaths, refreshCatalog } from './trial.ts'
 import { noRevision, revise } from './revision.ts'
 import { recommend } from './recommend/index.ts'
-import { probeReview } from './review/client.ts'
+import { playReview, probeReview } from './review/client.ts'
 import { login, loginPage } from './review/login.ts'
 
 process.umask(0o077)
@@ -47,6 +47,9 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   cover <编号> <图片路径|--redraw>
        人工更换已固定的封面：指定 2:3 竖版图片，或按实机画面重新绘制。
        只换本机封面，已发布的作品再运行 publish 同步两端。
+  probe <公开 HTTPS 视频链接>
+       只测这一条能否观看：从头连续播放到结尾，抽查画面有效才通过，耗时约等于视频全长。
+       不建档，不制作。make 自带的快速试看不变
   recommend (<编号> | --pid <PID>) [--status | --apply [--vv 500]]
        给已上线的正式版申请推荐。默认只做本机预检，--status 查询线上名单，
        --apply 实际写入推荐名单（默认 500 VV）。
@@ -191,6 +194,25 @@ async function watchable(url:string) {
   log('测评可观看：'+[seen.title && '《'+seen.title+'》','全长 '+clock(seen.duration),'抽查画面 '+seen.frames+' 张',
     seen.subtitles?.length && '字幕 '+seen.subtitles.join('、')].filter(Boolean).join('，'))
   if (seen.login===false) log('B 站未登录：只能以游客身份观看，画质受限且可能没有字幕。登录请运行 npm run -s v4 -- login')
+}
+
+// 只测一条链接，不建档，不调用制作。通过和失败都输出一行结果，失败时退出码为 1。
+async function probe(value:string, args:string[]) {
+  if (args.length) throw new Error('probe 只接受一条公开 HTTPS 视频链接')
+  const url = reviewLink(value)
+  log('从头播放到结尾，耗时约等于视频全长')
+  let row:{playable:boolean, title?:string, duration?:number, frames?:number, problem?:string}
+  try {
+    const {title,duration,frames} = await playReview(url,{signal})
+    row = {playable:true,title,duration,frames}
+  } catch (e) {
+    if (signal.aborted) throw new Error('已取消')
+    process.exitCode = 1
+    row = {playable:false,problem:message(e)}
+  }
+  if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
+  console.log(row.playable ? ['可观看',row.title && '《'+row.title+'》','全长 '+clock(row.duration!)+'，已从头播到结尾','抽查画面 '+row.frames+' 张'].filter(Boolean).join('  ')
+    : '无法观看  '+row.problem)
 }
 
 async function make(value:string, args:string[]) {
@@ -384,6 +406,7 @@ async function main([command,value,...args]:string[]) {
   if (command==='login') return signIn(value ? [value,...args] : [])
   if (!value || value.startsWith('-')) throw new Error(help)
   if (command==='make') return make(value,args)
+  if (command==='probe') return probe(value,args)
   if (command==='revise'){
     const dir=gamePath(root,value)
     if(args.length===1 && args[0]==='--status')return console.log(JSON.stringify(await revise(dir,args,signal,log)))

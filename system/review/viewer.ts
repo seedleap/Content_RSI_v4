@@ -256,15 +256,66 @@ export class ReviewWindow {
       throw new Error('测评视频无法连续播放' + (watched.notes.length ? '：' + watched.notes.join('；') : ''))
     const {frames} = await this.stills({at: duration * 0.5, count: 2, interval: duration * 0.3, width: 320})
     const all = [...watched.frames, ...frames]
+    await this.assertPicture(all)
+    return this.seen(duration, all.length)
+  }
+
+  // The probe command's look: the whole review at normal speed, from its first second to its end.
+  // Only real playback counts. The video may fall behind the page's clock while it buffers, but
+  // it never runs ahead of it. A short video on loop has reached its end when it starts over.
+  async playThrough() {
+    const since = this.mark()
+    const {duration} = await this.ready()
+    const frames:Frame[] = [], count = 8
+    const at = (t:number) => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0')
+    let before = await this.page<PageStatus>('seek', 0)
+    // How far the video is ahead of the clock. The lowest value so far is the baseline.
+    const initial = before.time - before.clock
+    let lowest = initial
+    try {
+      let status:PageStatus|null = await this.page<PageStatus|null>('start')
+      for (;;) {
+        this.assertOnReview(since)
+        if (!status) throw new Error('播放到 ' + at(before.time) + ' 时视频从页面消失')
+        const ahead = status.time - status.clock
+        if (ahead - lowest > 1) throw new Error('视频没有连续播放：在 ' + at(before.time) + ' 之后跳过了内容或快放')
+        if (status.time < before.time - 0.3) {
+          if (before.time + status.clock - before.clock >= duration - 0.5) break
+          throw new Error('视频没有连续播放：播放到 ' + at(before.time) + ' 时跳回 ' + at(status.time))
+        }
+        if (status.ended) {
+          if (status.time < duration - 1) throw new Error('视频没有播完：全长 ' + at(duration) + '，在 ' + at(status.time) + ' 提前结束')
+          break
+        }
+        lowest = Math.min(lowest, ahead)
+        if (initial - ahead > 30) throw new Error('视频没有连续播放：累计卡顿超过 30 秒，停在 ' + at(status.time))
+        if (frames.length < count && status.time >= duration * (frames.length + 0.5) / count) frames.push(await this.frame(320))
+        before = status
+        await sleep(200)
+        status = await this.page<PageStatus|null>('status')
+      }
+    } finally {
+      if (!this.gone) await this.page('stop').catch(() => {})
+    }
+    if (!frames.length) frames.push(await this.frame(320))
+    this.assertOnReview(since)
+    await this.assertPicture(frames)
+    return this.seen(duration, frames.length)
+  }
+
+  private async assertPicture(frames:Frame[]) {
     const {executionContextId} = await this.chrome.send('Page.createIsolatedWorld', {frameId: this.mainFrame}, this.session)
     const check = await this.chrome.send('Runtime.evaluate', {
-      contextId: executionContextId, expression: `(${hasPicture})(${JSON.stringify(all.map(f => f.data))})`,
+      contextId: executionContextId, expression: `(${hasPicture})(${JSON.stringify(frames.map(f => f.data))})`,
       awaitPromise: true, returnByValue: true,
     }, this.session)
     if (typeof check.result?.value !== 'boolean') throw new Error('无法检查测评视频画面，请重试')
     if (!check.result.value) throw new Error('测评视频画面全黑或没有内容，可能无法解码')
+  }
+
+  private async seen(duration:number, frames:number) {
     const info:{title?:unknown, subtitles?:string[]}|undefined = await this.info().catch(() => undefined)
-    return {title: typeof info?.title === 'string' ? info.title : undefined, duration, frames: all.length,
+    return {title: typeof info?.title === 'string' ? info.title : undefined, duration, frames,
       subtitles: info?.subtitles, login: await this.login()}
   }
 

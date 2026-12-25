@@ -99,10 +99,16 @@ export async function ensureBroker(path:string, profile:string, signal?:AbortSig
 export type Probe = {title?:string, duration:number, frames:number, subtitles?:string[], login?:boolean}
 // Before any model is called: open the review in the workshop browser, play a few seconds and
 // look at frames across it. Rejects with the reason when the review cannot be watched.
-export async function probeReview(url:string, opts:{profile?:string, signal?:AbortSignal} = {}) {
+export const probeReview = (url:string, opts:LookOptions = {}) => look('probe', url, 240000, opts)
+// The probe command: play the whole review from its first second to its end. The window gives up on
+// a stalled video by itself, so the limit here only has to be longer than any review.
+export const playReview = (url:string, opts:LookOptions = {}) => look('play', url, 24 * 3600 * 1000, opts)
+
+type LookOptions = {profile?:string, signal?:AbortSignal}
+async function look(op:'probe'|'play', url:string, timeout:number, opts:LookOptions) {
   const profile = opts.profile ?? reviewProfile()
   const client = await ensureBroker(reviewSocket(profile), profile, opts.signal)
-  try { return await client.request<Probe>('probe', {url}, 240000) } finally { client.close() }
+  try { return await client.request<Probe>(op, {url}, timeout) } finally { client.close() }
 }
 
 // login needs the profile to itself: an idle broker closes its Chrome and exits, a busy one refuses.

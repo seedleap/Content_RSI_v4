@@ -6,14 +6,14 @@
 import assert from 'node:assert/strict'
 import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:https'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Chrome, reviewBrowserEnv } from '../review/cdp.ts'
-import { ensureBroker, probeReview, reviewSocket, type BrokerClient } from '../review/client.ts'
+import { ensureBroker, playReview, probeReview, reviewSocket, type BrokerClient } from '../review/client.ts'
 import { login } from '../review/login.ts'
 import { viewed } from '../review/record.ts'
 import { frame, label, watch } from '../review/view.ts'
@@ -62,6 +62,20 @@ window.speak = () => { channel.postMessage('user'); localStorage.setItem('from-u
 // Reloads itself once a moment after opening, as Bilibili moves to /zh-Hans/.
 const reloading = page.replace('<script>', `<script>
 if (!sessionStorage.reloaded) { sessionStorage.reloaded = 1; setTimeout(() => location.reload(), 1500) }`)
+// Pages for playing a whole review: short-video loops, and scripts that would fake or break a full playback.
+const whole:Record<string, string> = {
+  loop: '',
+  rewind: "v.addEventListener('timeupdate', () => { if (v.currentTime > 11.6) v.currentTime = 0 })",
+  skip: "setTimeout(() => { v.currentTime += 5 }, 3000)",
+  finish: "setTimeout(() => { v.currentTime = v.duration }, 3000)",
+  speed: "setTimeout(() => { v.playbackRate = 4 }, 3000)",
+  back: "setTimeout(() => { v.currentTime = 0.5 }, 4000)",
+  // Claims twice its real length, like a stream cut off halfway.
+  short: '',
+}
+const wholePage = (name:string) => `<!doctype html><title>短视频</title><video id=v src="/clip.mp4" playsinline ${name === 'loop' ? 'loop' : ''}></video>
+<script>${name === 'short' ? "Object.defineProperty(v, 'duration', {get: () => 24})" : ''}
+v.addEventListener('play', () => { ${whole[name]} }, {once: true})</script>`
 const vtt = 'WEBVTT\n\n00:00.000 --> 00:02.000\n第一句\n\n00:06.000 --> 00:09.000\n第二句\n'
 
 before(async () => {
@@ -86,6 +100,7 @@ before(async () => {
     res.writeHead(200, {'content-type': 'text/html; charset=utf-8'}).end(req.url?.startsWith('/review/') ? page
       : req.url?.startsWith('/mine/') ? mine
       : req.url?.startsWith('/reload/') ? reloading
+      : req.url?.startsWith('/whole/') ? wholePage(req.url.split('/')[2])
       : req.url?.startsWith('/black/') ? '<!doctype html><title>黑屏</title><video src="/black.mp4" playsinline></video>'
       : '<title>其他作品</title>')
   })
@@ -99,7 +114,7 @@ for arg do
   case "$arg" in --use-mock-keychain|--password-store=basic) exit 2 ;; esac
 done
 exec ${JSON.stringify(binary)} --headless=new --ignore-certificate-errors --use-mock-keychain --password-store=basic ` +
-    `"--host-resolver-rules=MAP ${host} 127.0.0.1, MAP media.example.test 127.0.0.1, MAP api.bilibili.com 127.0.0.1" ` +
+    `"--host-resolver-rules=MAP ${host}:443 127.0.0.1:${port}, MAP ${host} 127.0.0.1, MAP media.example.test 127.0.0.1, MAP api.bilibili.com 127.0.0.1" ` +
     `--remote-debugging-port=0 "$@"\n`, {mode: 0o700})
   // Brokers started from this process by probe and login use the same Chrome.
   process.env = {...env, CONTENT_RSI_V4_REVIEW_CHROME: wrapper, CONTENT_RSI_V4_REVIEW_LINGER_MS: '1500'}
@@ -433,6 +448,43 @@ test('probe inspects screenshots when cross-origin video cannot be read via canv
   assert.equal(good.value.frames, 4)
   assert.equal(black.status, 'rejected')
   assert.match(black.reason.message, /画面全黑或没有内容/)
+})
+
+// The probe command plays the whole review. Everything runs at once, so it takes one length of the clip.
+test('a full playback passes only when the video really plays from start to end, once around a loop', {skip}, async () => {
+  const games = join(root, 'games')
+  mkdirSync(games)
+  // The command as the user runs it, on a link without a port as the CLI requires.
+  const cli = (path:string) => new Promise<{code:number, stdout:string, stderr:string}>(ok => {
+    execFile(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../cli.ts'), 'probe', 'https://' + host + path], {cwd: root, env: {
+      PATH: root, HOME: root, TMPDIR: root, CONTENT_RSI_V4_GAMES_DIR: games, CONTENT_RSI_V4_REVIEW_CHROME: wrapper,
+      CONTENT_RSI_V4_REVIEW_PROFILE: profile, CONTENT_RSI_V4_REVIEW_LINGER_MS: '1500',
+    }}, (e, stdout, stderr) => ok({code: e ? Number(e.code) : 0, stdout, stderr}))
+  })
+  const play = (path:string) => playReview(site + path, {profile})
+  const started = Date.now()
+  const passing = Promise.all([play('/review/'), play('/whole/loop/'), play('/whole/rewind/'), play('/cross-video/')]
+    .map(p => p.then(seen => ({seen, took: Date.now() - started}))))
+  const [passed, good, bad] = await Promise.all([passing, cli('/whole/loop/'), cli('/whole/skip/'),
+    assert.rejects(play('/whole/finish/'), /没有连续播放：在 0:0[23] 之后跳过了内容或快放/),
+    assert.rejects(play('/whole/speed/'), /没有连续播放：.*跳过了内容或快放/),
+    assert.rejects(play('/whole/back/'), /没有连续播放：播放到 0:0[34] 时跳回 0:00/),
+    assert.rejects(play('/whole/short/'), /没有播完：全长 0:24，在 0:1[12] 提前结束/),
+    assert.rejects(play('/black/'), /画面全黑或没有内容/),
+  ])
+  for (const {seen, took} of passed) {
+    assert.equal(seen.duration, 12)
+    assert.equal(seen.frames, 8)
+    assert.ok(took > 11000, '实际播放了整段：' + took)
+  }
+  assert.equal(good.code, 0, good.stderr)
+  assert.deepEqual(JSON.parse(good.stdout), {playable: true, title: '短视频', duration: 12, frames: 8})
+  assert.equal(bad.code, 1)
+  const failed = JSON.parse(bad.stdout)
+  assert.equal(failed.playable, false)
+  assert.match(failed.problem, /跳过了内容或快放/)
+  assert.deepEqual(readdirSync(games), [], '不建档')
+  assert.equal(await settle(0), 0, '播完即关闭窗口')
 })
 
 test('cancelling a stalled probe promptly closes just that window', {skip}, async t => {
