@@ -100,6 +100,29 @@ export function checkQa(project:string, env:Record<string, string|undefined>) {
     assert.match(readFileSync(join(project, '.screenshots/qa/core.log'), 'utf8'), /手机 1 \{"mode":"live"/)
   } finally { writeFileSync(game, source) }
 
+  // 按钮压在平台的胶囊或刘海下面点不到，算未通过。底座退回只在全屏时避让的写法，沉浸首页那一行会报出来。
+  const css = join(project, 'src/index.css'), styles = readFileSync(css, 'utf8')
+  const layout = () => {
+    const result = start({LP_QA_LANGUAGES:'en-US'}, 'layout')
+    assert.equal(result.status, 1, result.stdout + result.stderr)
+    return lines(result.stdout)[0]
+  }
+  try {
+    const right = source.replace('left:8,', 'right:8,')
+    assert.notEqual(right, source)
+    writeFileSync(game, right)
+    // 四档尺寸各三种形态，加上 screens 钩子打开的一个界面。
+    assert.match(layout(), /^layout 未通过：13 处布局或语言问题，.*：layout-400-card en-US：按钮 \d+ 压到官方胶囊；layout-400-feed en-US：按钮 \d+ 压到官方胶囊；/)
+    writeFileSync(game, source)
+    const flat = styles.replace('--safe-top: var(--lp-host-safe-top, env(safe-area-inset-top, 0px));', '--safe-top: 0px;')
+    assert.notEqual(flat, styles)
+    writeFileSync(css, flat + '\n:root[data-lp-fullscreen] { --safe-top: env(safe-area-inset-top, 0px); }\n')
+    assert.match(layout(), /^layout 未通过：4 处布局或语言问题，.*：layout-400-feed en-US：按钮 \d+ 伸进刘海；layout-360-feed en-US：/)
+    // 宿主给出的值优先于系统安全区，包括 0。
+    writeFileSync(css, styles + '\n:root { --lp-host-safe-top: 0px; }\n')
+    assert.match(layout(), /^layout 未通过：8 处布局或语言问题，.*：layout-400-feed en-US：按钮 \d+ 伸进刘海；layout-400-full en-US：/)
+  } finally { writeFileSync(game, source); writeFileSync(css, styles) }
+
   // 触控区偏小只提醒，套件照常通过。
   try {
     const shrunk = source.replace('minWidth:44, minHeight:44', 'width:30, height:36')
