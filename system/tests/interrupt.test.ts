@@ -1,7 +1,7 @@
 // `resume <编号>` end to end through the CLI. A temporary game library, a fake
-// `codex` as the only executable on PATH and no browser or package manager.
+// session hub in a temporary home and no browser or package manager.
 // Interruptions are real: Ctrl+C reaches the CLI and a crash kills it outright.
-// Every call goes through the real Codex argument builder, so resume must keep
+// Every call goes through the real session dispatch, so resume must keep
 // the two-round disclosure: an interrupted round one returns to its own session
 // with the round-one note. Later turns get the viewer back, never the round-one note.
 import assert from 'node:assert/strict'
@@ -14,18 +14,18 @@ import { copySource, digestSource, gamePath, repo, writeJSON } from '../workshop
 import { bind, create, fail, instructions, integrate, savePrototype } from '../workshop/game.ts'
 import { logState, readGame, readMethod } from '../workshop/ledger.ts'
 import { openDraft } from '../workshop/workspace.ts'
+import { fakeHub, split } from './fake-hub.ts'
 import { fakeReview } from './fake-review.ts'
 
 const A='aa000000-0000-4000-8000-00000000000a'
 const id='game_1217_0001'
 const review='https://example.org/review/resume'
-const actor={model:'fixture-model',effort:'high'}
+const actor={model:'claude-fixture',effort:'high'}
 const html='<button>0</button><script>document.querySelector("button").onclick=e=>e.target.innerText++</script>'
 const foundation=/loopit|1214|底座|INTEGRATION|接入/i
 const posix={skip:process.platform==='win32' && 'Signals and the fake CLI require POSIX'}
-const signal=new AbortController().signal
 
-type Call={args:string[],cwd:string,prompt:string,env:Record<string,string>,tree:string[],files:Record<string,string|null>}
+type Call={args:string[],cwd:string,prompt:string,env:Record<string,string>,review?:Record<string,string>,files:Record<string,string|null>}
 type Step={write?:Record<string,string>,read?:string[],message?:string,interrupt?:'sigint'|'kill'}
 
 function sandbox(t:TestContext) {
@@ -38,25 +38,17 @@ function sandbox(t:TestContext) {
   writeFileSync(room,"console.log('TWO-PLAYER CHECK PASSED')")
   // A step may stop the CLI once the session is on record: SIGINT is Ctrl+C,
   // SIGKILL leaves the lock and the ledger exactly as a crash would.
-  writeFileSync(join(bin,'codex'),`#!${process.execPath}
-const fs=require('node:fs'),path=require('node:path')
+  fakeHub(home,`
 const log=${JSON.stringify(log)},planFile=${JSON.stringify(plan)},games=${JSON.stringify(games)}
 const plan=JSON.parse(fs.readFileSync(planFile,'utf8'))
 const step=plan.shift()
 fs.writeFileSync(planFile,JSON.stringify(plan))
-if(!step){console.error('error: unexpected Codex call');process.exit(9)}
-const args=process.argv.slice(2),cwd=process.cwd(),prompt=fs.readFileSync(0,'utf8')
-const tree=[]
-const walk=(dir,prefix)=>{for(const e of fs.readdirSync(dir,{withFileTypes:true})){
-  if(e.isDirectory())walk(path.join(dir,e.name),prefix+e.name+'/');else tree.push(prefix+e.name)}}
-walk(cwd,'')
+if(!step){console.error(JSON.stringify({error:'unexpected session'}));process.exit(9)}
 const files=Object.fromEntries((step.read||[]).map(f=>[f,fs.existsSync(f)?fs.readFileSync(f,'utf8'):null]))
-fs.appendFileSync(log,JSON.stringify({args,cwd,prompt,env:process.env,tree:tree.sort(),files})+'\\n')
-const at=args.indexOf('resume'), thread=at<0?${JSON.stringify(A)}:args[at+1]
-console.log(JSON.stringify({type:'thread.started',thread_id:thread}))
-// Stands in for the viewer: frames of the review went back to this turn.
-const viewer=(args.find(a=>a.startsWith('mcp_servers.content_rsi_review.env='))||'').match(/CONTENT_RSI_V4_REVIEW_RECORD=("[^"]*")/)
-if(viewer)fs.appendFileSync(JSON.parse(viewer[1]),JSON.stringify({tool:'review_frame',frames:1,from:3,to:3,duration:40})+'\\n')
+fs.appendFileSync(log,JSON.stringify({args,cwd,prompt,env:process.env,review,files})+'\\n')
+const thread=session??${JSON.stringify(A)}
+started(thread)
+look(1)
 for(const [file,body] of Object.entries(step.write||{})){
   fs.mkdirSync(path.dirname(file),{recursive:true})
   fs.writeFileSync(file,body)
@@ -70,11 +62,8 @@ if(step.interrupt){
   if(step.interrupt==='kill'){process.kill(process.ppid,'SIGKILL');process.exit(0)}
   process.kill(process.ppid,'SIGINT')
   setTimeout(()=>process.exit(3),20000)
-  return
-}
-console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:step.message||'ok'}}))
-console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_tokens:1}}))
-`,{mode:0o700})
+}else finished(thread,step.message||'ok',{input_tokens:1,output_tokens:1})
+`)
   // A stand-in for the workshop browser answers the probe before round one.
   const profile=join(home,'review-profile')
   const review=fakeReview(profile,join(home,'probe.json'))
@@ -89,7 +78,7 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
   function run(...args:string[]) {
     const result=spawnSync(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),...args],{
       cwd:home,encoding:'utf8',timeout:30000,
-      env:{HOME:home,PATH:bin,TMPDIR:temp,CODEX_HOME:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
+      env:{HOME:home,PATH:bin,TMPDIR:temp,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
         CONTENT_RSI_V4_REVIEW_PROFILE:profile},
     })
     assert.ifError(result.error)
@@ -107,7 +96,10 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
   const events=()=>readFileSync(join(dir,'runs.jsonl'),'utf8').trim().split('\n').map(s=>JSON.parse(s))
   return {home,games,temp,dir,run,cli,calls,queue,pending,events}
 }
-const developer=(call:Call)=>JSON.parse(call.args.find(a=>a.startsWith('developer_instructions='))!.slice(23)) as string
+const session=(call:Call)=>call.args.slice(0,3)
+const request=(call:Call)=>split(call.prompt).request
+// The commands a turn receives live in a folder of their own.
+const developer=(call:Call)=>split(call.prompt).note.replaceAll(/v4-\w{6}/g,'v4-')
 const inside=(path:string,root:string)=>path===root || path.startsWith(root+sep)
 const dead=()=>{
   const child=spawnSync(process.execPath,['-e',''])
@@ -133,7 +125,8 @@ for(const interrupt of ['sigint','kill'] as const){
   test('resume continues a first round stopped by '+(interrupt==='sigint'?'Ctrl+C':'a crash')+' in the same session and draft',posix,t=>{
     const f=sandbox(t)
     f.queue([{write:{'notes.md':'half'},interrupt}])
-    const stopped=f.run('make',review,'--id',id,'--local-only')
+    const blind=interrupt==='sigint'
+    const stopped=f.run('make',review,'--id',id,'--local-only',...(blind?['--blind']:[]))
     if(interrupt==='kill')assert.equal(stopped.signal,'SIGKILL',stopped.stderr)
     else {
       assert.equal(stopped.status,130,stopped.stderr+stopped.stdout)
@@ -142,8 +135,9 @@ for(const interrupt of ['sigint','kill'] as const){
     const before=readGame(f.dir)
     assert.equal(before.threadId,A)
     assert.equal(before.localOnly,true)
-    // make fixes blind play after integration, with the verbatim prompt, when the game is created.
-    assert.equal(readMethod(f.dir,before.run.methodId).blind,'请你从竖屏手机玩家视角试玩这个游戏，给出你的修改建议。核心是单人视角，补充一点多人视角即可。')
+    // make fixes the blind choice when the game is created: the verbatim prompt with --blind, nothing by default.
+    const prompt=blind?'请你从竖屏手机玩家视角（400*580）试玩这个游戏，给出你的修改建议。核心是单人视角，补充一点多人视角即可。':undefined
+    assert.equal(readMethod(f.dir,before.run.methodId).blind,prompt)
     assert.equal(before.status,interrupt==='kill'?'creating':'interrupted')
     assert.ok(before.draft && !before.prototype && !before.current)
     assert.equal(existsSync(join(f.dir,'.writer')),interrupt==='kill')
@@ -159,25 +153,27 @@ for(const interrupt of ['sigint','kill'] as const){
     assert.equal(f.pending(),0)
     const [first,next]=f.calls()
     assert.equal(f.calls().length,2)
-    assert.ok(!first.args.includes('resume'))
-    assert.deepEqual(next.args.slice(-3),['resume',A,'-'])
-    assert.ok(next.prompt!==first.prompt && next.prompt.endsWith('\n\n'+first.prompt))
+    assert.equal(first.args[0],'run')
+    assert.deepEqual(session(next),['reply','--session',A])
+    assert.ok(request(next)!==request(first) && request(next).endsWith('\n\n'+request(first)))
     assert.equal(next.cwd,first.cwd)
     assert.equal(next.cwd,before.draft)
     assert.equal(next.files['notes.md'],'half')
     for(const root of [repo,f.games])assert.ok(!inside(next.cwd,root))
     // Resuming must not leak round two into round one.
     assert.equal(developer(next),developer(first))
-    const viewers=[first,next].map(call=>call.args.find(arg=>arg.startsWith('mcp_servers.content_rsi_review.env=')))
-    for(const config of viewers)assert.ok(config?.includes('CONTENT_RSI_V4_REVIEW_URL='+JSON.stringify(review)))
-    assert.notEqual(viewers[0],viewers[1], '首轮续作用新的观看窗口连接同一测评')
-    assert.doesNotMatch(developer(next)+next.prompt,foundation)
+    for(const call of [first,next])assert.equal(call.review?.CONTENT_RSI_V4_REVIEW_URL,review)
+    assert.doesNotMatch(next.prompt,foundation)
+    // Ctrl+C also closes the interactive session, which outlives its launcher otherwise.
+    if(interrupt==='sigint')assert.equal(readFileSync(join(f.home,'stopped'),'utf8'),'test:'+A+'\n')
     assert.ok(!Object.keys(next.env).some(key=>/^CONTENT_RSI|^LOOPIT/i.test(key)))
 
     assert.deepEqual(readdirSync(f.games),[id])
     assert.ok(!existsSync(join(f.dir,'.writer')))
     const after=readGame(f.dir)
     assert.equal(after.run.runId,before.run.runId)
+    assert.equal(after.run.methodId,before.run.methodId)
+    assert.equal(readMethod(f.dir,after.run.methodId).blind,prompt)
     assert.equal(after.threadId,A)
     assert.equal(after.status,'blocked')
     assert.match(after.problem??'',/预留的 loopit/)
@@ -204,24 +200,19 @@ test('resume continues an interrupted integration in its work copy and keeps the
   const [again,repair]=f.calls()
   assert.equal(f.calls().length,2)
   for(const call of [again,repair]){
-    assert.deepEqual(call.args.slice(-3),['resume',A,'-'])
-    assert.equal(call.args[call.args.indexOf('-m')+1],actor.model)
-    assert.ok(call.args.includes('model_reasoning_effort='+JSON.stringify(actor.effort)))
-    assert.ok(call.args.includes('agents.default_subagent_model='+JSON.stringify(actor.model)))
-    assert.ok(call.args.includes('agents.default_subagent_reasoning_effort='+JSON.stringify(actor.effort)))
+    assert.deepEqual(session(call),['reply','--session',A])
+    assert.equal(call.args[call.args.indexOf('--model')+1],actor.model)
+    assert.equal(call.args[call.args.indexOf('--effort')+1],actor.effort)
     assert.equal(call.cwd,join(dir,'work'))
     assert.doesNotMatch(call.prompt,/https?:\/\/example\.org\b/i)
     assert.match(developer(call),/loopit\//)
-    assert.match(developer(call),/回看测评原视频/)
-    assert.doesNotMatch(developer(call),/看不到视频画面时停止/)
     // The prompt never repeats the link. Only the viewer, bound to this game's review, carries it.
-    const viewer=call.args.find(arg=>arg.startsWith('mcp_servers.content_rsi_review.env='))
-    assert.ok(viewer?.includes('CONTENT_RSI_V4_REVIEW_URL='+JSON.stringify(review)))
-    assert.ok(viewer?.includes('CONTENT_RSI_V4_REVIEW_RECORD='+JSON.stringify(join(dir,'runs',g.run.runId,'review.jsonl'))))
+    assert.equal(call.review?.CONTENT_RSI_V4_REVIEW_URL,review)
+    assert.equal(call.review?.CONTENT_RSI_V4_REVIEW_RECORD,join(dir,'runs',g.run.runId,'review.jsonl'))
   }
-  assert.ok(again.prompt.endsWith('\n\n'+readFileSync(join(repo,'method/prompts/integrate.md'),'utf8').trim()))
+  assert.ok(request(again).endsWith('\n\n'+readFileSync(join(repo,'method/prompts/integrate.md'),'utf8').trim()))
   // Only the interrupted turn carries the continuation note. The repair is a first dispatch.
-  assert.ok(!repair.prompt.includes(again.prompt.slice(0,again.prompt.indexOf('\n\n'))))
+  assert.ok(!repair.prompt.includes(request(again).slice(0,request(again).indexOf('\n\n'))))
   assert.equal(again.files['loopit/NOTES.md'],'half')
   assert.equal(again.files['index.html'],html)
   assert.equal(repair.files['loopit/NOTES.md'],'resumed')

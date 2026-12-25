@@ -1,11 +1,14 @@
-import { existsSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { spawn } from 'node:child_process'
+import { closeSync, existsSync, openSync, readFileSync, statSync } from 'node:fs'
+import { basename, join, resolve } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
-import { defaultActor, finished, resumeCheck, runTurns } from './workshop/codex.ts'
 import { gamePath, newGameId, recoverLock, repo, withLock } from './workshop/files.ts'
-import { create, reviewLink } from './workshop/game.ts'
-import { evidenceOf, heldReason, readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
-import { canResume, resumeTurns } from './workshop/resume.ts'
+import { create, localVideo, reviewLink } from './workshop/game.ts'
+import { endLocalMake, evidenceOf, heldReason, readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
+import { finished, productionActor, resumeCheck, runTurns } from './workshop/produce.ts'
+import { background, forgetBackground, noteBackground, progress, stopping, writer, type Background } from './workshop/progress.ts'
+import { canResume, resumePoint, resumeTurns } from './workshop/resume.ts'
 import { installedRoomCheck } from './workshop/roomCheck.ts'
 import { safeLine } from './workshop/runtime.ts'
 import { autoRelease } from './release/automatic.ts'
@@ -14,32 +17,39 @@ import { coverFile, readPin, replaceCover } from './release/pin.ts'
 import { launchPaths, refreshCatalog } from './trial.ts'
 import { noRevision, revise } from './revision.ts'
 import { recommend } from './recommend/index.ts'
-import { probeReview } from './review/client.ts'
+import { playReview, probeReview } from './review/client.ts'
 import { login, loginPage } from './review/login.ts'
-import { blindExisting, latestBlind } from './blind/standalone.ts'
 
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
-  make <公开测评链接> [--local-only] [--id game_MMDD_NNNN] [--card 首发实验草稿]
-       有首发实验时传 --card，第二轮才注入对应实验配置。
-       每次新建一款游戏。接入后另开新会话盲玩，报告交原会话自行决定是否优化，
-       验收后默认公开发布到测试号和正式号。
+  make <公开测评链接或本地视频路径> [--local-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap] [--detach]
+       有首发实验时传 --card，接入轮才注入对应实验配置。
+       --iap 开启内购，接入轮要求做商店。商品随正式发布真实上架。不传时不接内购。
+       每次新建一款游戏，验收后默认公开发布到测试号和正式号。
+       默认不盲玩。--blind 在接入后另开新会话盲玩一次，报告交原会话自行决定是否优化。
+       --no-blind 显式跳过，与默认相同。选择在建档时固定，后台制作和 resume 都沿用。
        首个核心操作未经回放证实时只做本地成品，不自动公开。
        --local-only 仅做本地成品。--id 指定未使用的新编号。
+       --detach 建档后转入后台制作，立即返回编号、进程号和序号，之后用 wait 等待。
   revise <编号> --card 文件 | --plain | --restore | --restore-from 改版编号    准备实验、普通改版或恢复指定改版前的版本
   revise <编号> --reschedule 起点   移动未送审实验窗口并重新验收
   revise <编号> --status | --check | --cancel | --publish   --publish 实际提交原双号
-  resume <编号>   制作中断后按原会话、原工作区和已完成阶段续作，沿用原发布模式
+  resume <编号> [--detach]
+       制作中断后按原会话、原工作区和已完成阶段续作，沿用原发布模式。--detach 转入后台续作
+  wait <编号> [--after 序号] [--timeout 分钟]
+       只读等待：有新的关键节点或本作的操作结束时返回，期间不输出。--after 传上次返回的序号，
+       省略时从头列出。--timeout 到点仍无新节点就返回，可照原样再等
   check <编号>    按原编号复验接入完成但未签收的作品，不重做，不发布
-  blind <编号>     已签收作品单独盲玩：在外层用 revise 准备的改版副本上另开新会话试玩，
-                  报告和试玩会话 ID 交原制作会话自行决定是否优化。不验收，不发布，中断后再次运行续办
   status <编号>   查本机制作记录与两端最近回执
   play <编号>     启动本地试玩，按 Ctrl+C 停止
   publish <编号>  公开发布已验收成品或核对上次未决任务。首发前按实机画面让 AI 绘制封面并固定
   cover <编号> <图片路径|--redraw>
        人工更换已固定的封面：指定 2:3 竖版图片，或按实机画面重新绘制。
        只换本机封面，已发布的作品再运行 publish 同步两端。
+  probe <公开 HTTPS 视频链接>
+       只测这一条能否观看：从头连续播放到结尾，抽查画面有效才通过，耗时约等于视频全长。
+       不建档，不制作。make 自带的快速试看不变
   recommend (<编号> | --pid <PID>) [--status | --apply [--vv 500]]
        给已上线的正式版申请推荐。默认只做本机预检，--status 查询线上名单，
        --apply 实际写入推荐名单（默认 500 VV）。
@@ -75,13 +85,12 @@ function acceptance(g:Game) {
   else if (legacy) self.push('单指玩法声明')
   if (e.core==='verified') tool.push('首个核心操作')
   else unverified.unshift('首个核心操作')
+  if (g.iap) unverified.push('真实扣币和到账')
   return {evidence,tool,self,unverified}
 }
 
-// 最近一次盲玩：单独盲玩优先，否则是制作中的那次。列出报告、原会话的答复和它是否改动了作品。
+// 制作中的盲玩。列出报告、原会话的答复和它是否改动了作品。
 function blindOf(dir:string, g:Game) {
-  const alone = latestBlind(dir)
-  if (alone) return alone
   const b = g.blind
   if (!b) return undefined
   const file = (name:string) => {
@@ -96,22 +105,23 @@ function blindOf(dir:string, g:Game) {
 function summary(dir:string, g:Game) {
   const {gameId,status,current,problem,threadId} = g
   const play = current ? 'npm run -s v4 -- play '+gameId : undefined
-  const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,
+  const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,iap:g.iap,
     problem,play,resume:hint(dir,g),acceptance:acceptance(g),blind:blindOf(dir,g),...launchPaths(dir,g)}
   try {
     const staging = latest(dir,'staging'), prod = latest(dir,'prod')
     const both = [staging,prod]
     if (both.some(r => r && (r.gameId!==gameId || (r.status==='live' && (!r.taskId || !r.projectId)))))
       throw new Error('回执与当前作品不符或缺少项目、任务信息')
-    if (prod && (!staging || prod.profile===staging.profile || prod.projectId===staging.projectId))
+    if (prod && staging && (prod.profile===staging.profile || prod.projectId===staging.projectId))
       throw new Error('两端账号或项目记录冲突，请核对原始回执')
     // Both accounts must carry the pinned cover. Older games keep their first screenshot.
     const pin = readPin(dir,gameId)
-    const coverDigest = pin?.digest ?? staging?.coverDigest
+    const coverDigest = pin?.digest ?? staging?.coverDigest ?? prod?.coverDigest
     const cover = pin && {digest:pin.digest,source:pin.source,file:coverFile(dir,pin.digest)}
-    const live = current && both.every(r => r?.status==='live' && r.step==='release-status'
+    const active = prod && !staging ? [prod] : both
+    const live = current && active.every(r => r?.status==='live' && r.step==='release-status'
       && r.digest===current.digest && r.runId===current.runId && r.methodId===current.methodId
-      && r.coverDigest===coverDigest)
+      && (r.coverDigest??undefined)===coverDigest)
     const publication = live ? 'live' : staging || prod ? 'incomplete' : current ? 'local-only' : undefined
     return {...info,cover,publication,releases:{staging:receipt(staging),prod:receipt(prod)}}
   } catch (e) {
@@ -130,12 +140,14 @@ function failure(dir:string, g:Game, e:unknown) {
   return {gameId:g.gameId,status,repairs:g.run.repairs,localOnly:g.localOnly!==false,problem:message(e),resume:hint(dir,g)}
 }
 
+let printed:{status?:string,problem?:string}|undefined
 function print(row:{gameId:string,status?:string,url?:string,problem?:string,play?:string,resume?:string,
   publication?:string,releases?:ReturnType<typeof summary>['releases'],repairs?:number,cover?:{file:string},acceptance?:ReturnType<typeof acceptance>,
   blind?:ReturnType<typeof blindOf>}) {
+  printed = {status:row.status,problem:row.problem}
   if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
   const {staging,prod} = row.releases ?? {}
-  const result = row.url || (row.publication==='live' ? '双号已上线' :
+  const result = row.url || (row.publication==='live' ? (staging ? '双号已上线' : '正式号已上线') :
     row.publication==='local-only' ? '本地已验收' : row.publication==='incomplete' ? '发布未完成' : row.status)
   const core = row.acceptance && (row.acceptance.evidence.core==='verified' ? '首个核心操作已回放' : '首个核心操作未证实')
   const blind = row.blind && (row.blind.status==='skipped' ? '未盲玩' : row.blind.changed ? '盲玩后已优化' : '已盲玩')
@@ -144,11 +156,12 @@ function print(row:{gameId:string,status?:string,url?:string,problem?:string,pla
     row.problem,row.play,row.resume,row.cover && '封面 '+row.cover.file].filter(Boolean).join('  '))
 }
 
-async function publish(dir:string, g:Game,expiredControl=false) {
+async function publish(dir:string, g:Game,expiredControl=false,explicit=false) {
   try {
-    await autoRelease(dir,g,signal,log,undefined,expiredControl)
+    const {staging} = await autoRelease(dir,g,signal,log,undefined,expiredControl)
     const result = summary(dir,g)
     if (result.publication!=='live') throw new Error(result.problem || '双号回执未对应当前成品，请核对原始回执')
+    if(explicit && !expiredControl && staging && endLocalMake(dir,g))result.localOnly=false
     if(root===join(repo,'games'))refreshCatalog(root,log)
     return result
   } catch (e) {
@@ -183,26 +196,120 @@ async function watchable(url:string) {
   if (seen.login===false) log('B 站未登录：只能以游客身份观看，画质受限且可能没有字幕。登录请运行 npm run -s v4 -- login')
 }
 
+// 只测一条链接，不建档，不调用制作。通过和失败都输出一行结果，失败时退出码为 1。
+async function probe(value:string, args:string[]) {
+  if (args.length) throw new Error('probe 只接受一条公开 HTTPS 视频链接')
+  const url = reviewLink(value)
+  log('从头播放到结尾，耗时约等于视频全长')
+  let row:{playable:boolean, title?:string, duration?:number, frames?:number, problem?:string}
+  try {
+    const {title,duration,frames} = await playReview(url,{signal})
+    row = {playable:true,title,duration,frames}
+  } catch (e) {
+    if (signal.aborted) throw new Error('已取消')
+    process.exitCode = 1
+    row = {playable:false,problem:message(e)}
+  }
+  if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
+  console.log(row.playable ? ['可观看',row.title && '《'+row.title+'》','全长 '+clock(row.duration!)+'，已从头播到结尾','抽查画面 '+row.frames+' 张'].filter(Boolean).join('  ')
+    : '无法观看  '+row.problem)
+}
+
 async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
-    'local-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},
+    'local-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},iap:{type:'boolean'},detach:{type:'boolean'},
+    blind:{type:'boolean'},'no-blind':{type:'boolean'},
   }})
-  if (positionals.length) throw new Error('make 只接受一条公开测评链接')
+  if (positionals.length) throw new Error('make 只接受一条公开测评链接或一个本地视频文件')
+  if (values.blind && values['no-blind']) throw new Error('--blind 与 --no-blind 只能选一个')
   const id = values.id
   if (id!==undefined && !newGameId.test(id))
     throw new Error('--id 格式为 game_MMDD_0001 至 game_MMDD_9999')
   // 验收工具缺失或测评看不了时，在调用模型之前停止，不新建作品。
-  const url = reviewLink(value)
+  const url = localVideo(value) ? undefined : reviewLink(value)
   installedRoomCheck()
   if(values.card!==undefined && !values.card.trim())throw new Error('缺少实验草稿路径')
-  await watchable(url)
-  const g = create(root,value,defaultActor,{id,localOnly:values['local-only']===true,card:values.card,blind:true})
+  if(url)await watchable(url)
+  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,card:values.card,iap:values.iap,blind:values.blind===true})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
+  if (values.detach) return detach(dir,'make')
+  await begin(dir,g)
+}
+// 新建档的作品从首轮做到签收，默认模式接着发布。
+async function begin(dir:string, g:Game) {
   try {
     print(await withLock(dir,async () => finish(dir,await runTurns(dir,g,signal,log))))
   } catch (e) {
     print(failure(dir,g,e))
+  }
+}
+
+// make 和 resume 的 --detach：把余下的制作交给脱离本终端的后台进程，自己立即返回。
+// 后台进程自成会话，调用方退出、终端关闭或所在进程组被结束都不影响它，输出追加到本作的 detached.log。
+// 停止用 kill -TERM <进程号>，本作记为 interrupted，之后照常 resume。
+async function detach(dir:string, kind:'make'|'resume') {
+  const gameId = basename(dir), file = join(dir,'detached.log')
+  const from = existsSync(file) ? statSync(file).size : 0
+  // 序号取在启动之前，后台进程写下的任何节点都排在它之后。
+  const {seq} = progress(dir)
+  forgetBackground(dir)
+  const out = openSync(file,'a',0o600)
+  let code:number|undefined
+  let child
+  try {
+    child = spawn(process.execPath,[...process.execArgv,process.argv[1],'__work',kind,gameId],
+      {detached:true,stdio:['ignore',out,out],windowsHide:true})
+  } finally { closeSync(out) }
+  child.once('exit',(status,killed) => { code = killed ? 1 : status ?? 1 })
+  child.once('error',() => { code = 1 })
+  // 等它拿到本作的写锁再返回，之后 wait 和 status 才能据此判断制作是否还在进行。
+  for (const end = Date.now()+30000; code===undefined && writer(dir)!==child.pid && Date.now()<end;) await sleep(50)
+  child.unref()
+  const running = code===undefined
+  let problem:string|undefined
+  if (code) {
+    process.exitCode = 1
+    problem = background(dir)?.problem ?? safeLine(readFileSync(file,'utf8').slice(from).trim().split('\n').at(-1) || '后台进程没有启动')
+  }
+  const row = {gameId,detached:true,running,pid:child.pid,seq,log:file,wait:'npm run -s v4 -- wait '+gameId+' --after '+seq,problem}
+  if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
+  console.log([gameId,running ? '已转入后台，进程 '+child.pid : code ? '后台进程已退出' : '后台操作已结束',problem,'日志 '+file,row.wait].filter(Boolean).join('  '))
+}
+
+// 只读等待。不占写锁，不读制作日志，期间不输出。有新的关键节点、本作的操作结束或到了 --timeout 才返回。
+// 返回的 seq 传给下一次的 --after，两次调用之间发生的节点不会漏。操作结束时附上与 status 相同的结果。
+async function wait(dir:string, args:string[]) {
+  const {values,positionals} = parseArgs({args,allowPositionals:true,options:{after:{type:'string'},timeout:{type:'string'}}})
+  if (positionals.length) throw new Error(help)
+  const after = values.after===undefined ? 0 : /^\d+$/.test(values.after) ? Number(values.after) : NaN
+  const minutes = values.timeout===undefined ? Infinity : Number(values.timeout)
+  if (!(minutes>0)) throw new Error('--timeout 需要大于 0 的分钟数')
+  const deadline = Date.now()+minutes*60000
+  for (;;) {
+    // 先看写锁再读记录：进程刚结束时，它最后写下的节点也在这次返回里。
+    let running = writer(dir)!==undefined
+    let seen = progress(dir,after)
+    if (seen.milestones.length || !running || Date.now()>=deadline) {
+      // 停止类节点写下后，进程要么马上结束，要么紧接着进入返修。稍等一下，把结局放进同一次返回。
+      for (const end = Date.now()+5000; running && stopping.includes(seen.milestones.at(-1)?.action ?? '') && Date.now()<end;) {
+        await sleep(100)
+        const seq = seen.seq
+        running = writer(dir)!==undefined
+        seen = progress(dir,after)
+        if (seen.seq!==seq) break
+      }
+      const row = {gameId:basename(dir),...seen,running,...(running ? {} : {result:summary(dir,readGame(dir)),background:background(dir)})}
+      if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
+      for (const m of row.milestones) console.log('#'+m.seq+'  '+m.text+(m.problem ? '：'+m.problem : '')+'（第 '+m.minutes+' 分钟）')
+      if (row.result) {
+        if (row.background?.problem && row.background.problem!==row.result.problem) console.log('后台'+(row.background.kind==='make' ? '制作' : '续作')+'：'+row.background.problem)
+        return print(row.result)
+      }
+      return console.log(row.gameId+'  仍在进行  npm run -s v4 -- wait '+row.gameId+' --after '+row.seq)
+    }
+    await sleep(1000,undefined,{signal}).catch(() => {})
+    if (signal.aborted) return
   }
 }
 
@@ -217,9 +324,11 @@ async function resume(dir:string) {
     log('续作 '+g.gameId)
     try {
       if (!g.current) {
+        // 不能续作的作品直接说明原因，不必先试看测评。
+        resumePoint(dir,g)
         installedRoomCheck()
         // 首轮必须看到测评。之后的回看可选，测评看不了时不拦。
-        if (g.run.phase==='create' && !g.prototype && !finished(dir,g,'create')) await watchable(g.url)
+        if (!g.video && g.run.phase==='create' && !g.prototype && !finished(dir,g,'create')) await watchable(g.url)
       }
       print(await finish(dir,g.current ? g : await resumeTurns(dir,g,signal,log)))
     } catch (e) {
@@ -270,26 +379,6 @@ async function cover(dir:string, args:string[]) {
   })
 }
 
-// 已签收作品单独盲玩。改版副本由外层准备，验收和发布也由外层决定。
-async function blind(dir:string, args:string[]) {
-  if (args.length) throw new Error(help)
-  recoverLock(dir)
-  await withLock(dir,async () => {
-    recoverSwitch(dir)
-    let row:{gameId:string,status?:string,report?:string,reply?:string,problem?:string}
-    try {
-      row = await blindExisting(dir,signal,log)
-      if (!row.reply && !signal.aborted) process.exitCode = 1
-    } catch (e) {
-      if (!signal.aborted) process.exitCode = 1
-      row = {gameId:readGame(dir).gameId,...latestBlind(dir),problem:message(e)}
-    }
-    if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
-    console.log([row.gameId,row.reply ? '盲玩报告已交原会话' : row.status==='skipped' ? '未能盲玩' : '盲玩未完成',row.report && '报告 '+row.report,
-      row.reply && '答复 '+row.reply,row.problem].filter(Boolean).join('  '))
-  })
-}
-
 async function recommendation(args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
     pid:{type:'string',multiple:true}, status:{type:'boolean'}, apply:{type:'boolean'}, vv:{type:'string'},
@@ -317,6 +406,7 @@ async function main([command,value,...args]:string[]) {
   if (command==='login') return signIn(value ? [value,...args] : [])
   if (!value || value.startsWith('-')) throw new Error(help)
   if (command==='make') return make(value,args)
+  if (command==='probe') return probe(value,args)
   if (command==='revise'){
     const dir=gamePath(root,value)
     if(args.length===1 && args[0]==='--status')return console.log(JSON.stringify(await revise(dir,args,signal,log)))
@@ -329,7 +419,30 @@ async function main([command,value,...args]:string[]) {
     return console.log(JSON.stringify(result))
   }
   if (command==='cover') return cover(gamePath(root,value),args)
-  if (command==='blind') return blind(gamePath(root,value),args)
+  if (command==='wait') return wait(gamePath(root,value),args)
+  // --detach 启动的后台进程：make 建档后的制作，或与前台相同的续作。
+  if (command==='__work' && args.length===1 && (value==='make' || value==='resume')) {
+    const dir = gamePath(root,args[0])
+    const note:Background = {kind:value,pid:process.pid,startedAt:new Date().toISOString()}
+    log(note.startedAt+' 后台'+(value==='make' ? '制作 ' : '续作 ')+args[0]+'，进程 '+process.pid)
+    noteBackground(dir,note)
+    // 结果连同没有进制作记录的原因留给 wait。
+    let refusal:string|undefined
+    try { await (value==='make' ? begin(dir,readGame(dir)) : resume(dir)) }
+    catch (e) { refusal = message(e); throw e }
+    finally {
+      noteBackground(dir,{...note,endedAt:new Date().toISOString(),exitCode:refusal ? 1 : Number(process.exitCode ?? 0),
+        status:printed?.status,problem:refusal ?? printed?.problem})
+    }
+    return
+  }
+  if (command==='resume' && args.length===1 && args[0]==='--detach') {
+    const dir = gamePath(root,value)
+    // 原操作仍在运行或档案有误时当场报出，不留给后台。
+    recoverLock(dir)
+    readGame(dir)
+    return detach(dir,'resume')
+  }
   const expiredControl=command==='publish' && args.length===1 && args[0]==='--expired-control'
   if (args.length && !expiredControl || !['status','play','publish','resume','check'].includes(command)) throw new Error(help)
   const dir = gamePath(root,value)
@@ -338,7 +451,7 @@ async function main([command,value,...args]:string[]) {
   if (command==='check') return recheck(dir)
   if (command==='play') {
     const {preview} = await import('./workshop/preview.ts')
-    const server = await preview(dir,'current',signal)
+    const server = await preview(dir,signal)
     signal.addEventListener('abort',()=>void server.close(),{once:true})
     return print({gameId:value,url:server.url})
   }
@@ -346,7 +459,7 @@ async function main([command,value,...args]:string[]) {
   await withLock(dir,async () => {
     noRevision(dir)
     recoverSwitch(dir)
-    print(await publish(dir,readGame(dir),expiredControl))
+    print(await publish(dir,readGame(dir),expiredControl,true))
   })
 }
 

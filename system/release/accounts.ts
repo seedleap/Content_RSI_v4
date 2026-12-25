@@ -71,7 +71,7 @@ export function recommendationAccounts() {
   return {homes,binary}
 }
 
-export function configureAccounts(dir:string) {
+export function configureAccounts(dir:string, options?:{singleProd?:boolean}) {
   const {profiles,custom,binary}=accountPaths()
   const folder=join(dir,'releases'), file=join(folder,'official.json')
   const entry=lstatSync(folder,{throwIfNoEntry:false})
@@ -79,18 +79,21 @@ export function configureAccounts(dir:string) {
   const gameId=basename(dir)
   const saved=load<Selection>(file)
   const prior=load<{gameId:string,profile:string}>(join(folder,'prod.json'))
+  const hasStaging=!!lstatSync(join(folder,'staging.json'),{throwIfNoEntry:false})
+  const singleProd=!!options?.singleProd && !!prior && !hasStaging
   check(!saved || (saved.gameId===gameId && saved.accountId && saved.profile),'正式号绑定不完整或作品不符')
   check(!prior || (prior.gameId===gameId && prior.profile && (!saved || saved.profile===prior.profile)),'正式号与既有发布回执不符')
   const expected=saved?.profile??prior?.profile
-  const staging=custom ? explicit('CONTENT_RSI_V4_STAGING_HOME') : {home:realpathSync(join(profiles,'staging')),profile:''}
-  if(!custom){
-    regular(join(staging.home,'credentials.json'),'测试号登录文件')
-    staging.profile=sha(staging.home)
-  }
   const prod=custom ? {...explicit('CONTENT_RSI_V4_PROD_HOME'),accountId:'explicit'}
     : selectOfficial(profiles,expected,saved?.accountId)
   check(!expected || prod.profile===expected,'指定的正式号与首次分配的账号不符')
-  check(prod.home!==staging.home,'测试与正式账号目录必须分开')
+  const staging=singleProd ? undefined
+    : custom ? explicit('CONTENT_RSI_V4_STAGING_HOME') : {home:realpathSync(join(profiles,'staging')),profile:''}
+  if(staging && !custom){
+    regular(join(staging.home,'credentials.json'),'测试号登录文件')
+    staging.profile=sha(staging.home)
+  }
+  if(staging)check(prod.home!==staging.home,'测试与正式账号目录必须分开')
   if(binary!==undefined){
     check(isAbsolute(binary),'CONTENT_RSI_V4_LOOPIT_BIN 必须是可执行文件的绝对路径')
     accessSync(binary,constants.X_OK)

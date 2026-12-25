@@ -1,8 +1,8 @@
 import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { blindStep, finished, invoke, produce, type Turn } from './codex.ts'
-import { foundationDigest } from './foundation.ts'
-import { knownChecks, logState, readMethod, type Game } from './ledger.ts'
+import { knownFoundation, logState, readMethod, type Game } from './ledger.ts'
+import { invoke, supported } from './opus.ts'
+import { blindStep, finished, produce, type Turn } from './produce.ts'
 import type { Report } from './runtime.ts'
 import { workPath } from './workspace.ts'
 import type { Launch } from '../blind/session.ts'
@@ -20,6 +20,8 @@ const names:Record<Step,string> = {
 export function resumePoint(dir:string, g:Game) {
   if (g.current || g.run.phase==='done') throw new Error('本作已通过验收，无需续作')
   const done = (label:Turn) => finished(dir,g,label)
+  const method = readMethod(dir,g.run.methodId)
+  supported(method.actor)
   const step:Step = g.run.phase==='create'
     ? g.prototype ? 'integrate' : done('create') ? 'seal' : 'create'
     : !done('integrate') ? 'integrate' : !g.run.repairs ? blindStep(dir,g) ?? 'check' : done('repair') ? 'recheck' : 'repair'
@@ -28,21 +30,20 @@ export function resumePoint(dir:string, g:Game) {
     if (step==='recheck') throw new Error('返修后验收仍未通过，返修次数已用完，不再续作'+reason)
     if (step==='seal') throw new Error('首轮结果未能封存为原型，不再续作'+reason)
   }
-  const method = readMethod(dir,g.run.methodId)
-  if (!knownChecks(method.checksHash)) throw new Error('验收方法已变化，无法按原方法续作，请核对原任务')
+  // 每个阶段都须与建档时的底座一致，或只差已登记的兼容更新。验收必定拒绝的作品不能先派发模型。
+  if (!knownFoundation(method.foundationHash)) throw new Error('1214 底座已变化，无法按原方法续作')
   if (g.run.phase==='create') {
-    if (method.foundationHash!==foundationDigest()) throw new Error('1214 底座已变化，无法按原方法续作')
     // workPath refuses a missing or relocated draft. Never open a replacement.
     if (!g.prototype && g.draft) {
-      const touched = readdirSync(workPath(dir,g)).length>0
+      const touched = readdirSync(workPath(dir,g)).some(name=>name!==g.video && name!=='.tmp')
       if (touched && !g.threadId) throw new Error('首轮工作区已有文件但没有会话记录，无法按原会话续作')
     }
   } else if (!lstatSync(join(dir,'work','loopit'),{throwIfNoEntry:false})?.isDirectory()) {
-    throw new Error('接入工作副本缺失，无法续作')
+    throw new Error('工作副本缺失，无法续作')
   }
   // The turn that may already have reached the original thread.
   const resumed:Turn|undefined = step==='create' ? (g.threadId ? 'create' : undefined)
-    : step==='integrate' ? (g.run.phase==='integrate' ? 'integrate' : undefined)
+    : step==='integrate' ? (g.run.phase===step ? step : undefined)
     : step==='reply' ? 'reply' : step==='repair' ? 'repair' : undefined
   return {step,resumed}
 }
@@ -58,7 +59,7 @@ export async function resumeTurns(dir:string, g:Game, signal:AbortSignal, log:Re
   const {step,resumed} = resumePoint(dir,g)
   log('从'+names[step]+'继续'+(resumed ? '，沿用原会话' : '')+'，已用返修 '+g.run.repairs+' 次')
   g.status = step==='create' || step==='seal' ? 'creating'
-    : step==='integrate' && g.run.phase==='create' ? 'prototype' : 'integrating'
+    : step==='integrate' && g.run.phase!=='integrate' ? 'prototype' : 'integrating'
   delete g.problem
   logState(dir,g,'resumed')
   return produce(dir,g,signal,log,engine,verifier,resumed,launch)

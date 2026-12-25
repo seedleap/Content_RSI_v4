@@ -11,11 +11,12 @@ import { bind, create, reviewLink } from '../workshop/game.ts'
 import { logState } from '../workshop/ledger.ts'
 import { openDraft } from '../workshop/workspace.ts'
 import { reviewSocket } from '../review/client.ts'
+import { fakeHub, split } from './fake-hub.ts'
 import { fakeReview, watchable } from './fake-review.ts'
 
 const id='game_1217_0001'
 const url='https://example.org/review'
-const actor={model:'stub',effort:'high'}
+const actor={model:'claude-stub',effort:'high'}
 
 function sandbox(t:TestContext) {
   const home=realpathSync(mkdtempSync(join(tmpdir(),'v4-cli-')))
@@ -44,13 +45,28 @@ function sandbox(t:TestContext) {
 test('the CLI exposes its operations and rejects unsupported options before creation',t=>{
   const {cli,game}=sandbox(t)
   const usage=cli(0,'--help').stdout
-  for (const verb of ['make','resume','check','status','play','publish','cover','recommend','login','revise','blind']) assert.match(usage,new RegExp('  '+verb+' '))
+  for (const verb of ['make','probe','resume','wait','check','status','play','publish','cover','recommend','login','revise']) assert.match(usage,new RegExp('  '+verb+' '))
   assert.match(cli(1,'make',url,'--card',' ').stderr,/缺少实验草稿路径/)
   cli(1,'make',url,'--id',id,'--notify')
   cli(1,'make',url,'--id','../escape')
   cli(1,'make',url,'--local-only','false')
+  cli(1,'make',url,'--iap','false')
   cli(1,'publish',id,'--target','prod')
+  cli(1,'blind',id)
   cli(1,'resume',id,'--local-only')
+  cli(1,'resume',id,'--detach','--local-only')
+  cli(1,'make',url,'--id',id,'--detach','extra')
+  assert.match(cli(1,'make',url,'--id',id,'--blind','--no-blind').stderr,/--blind 与 --no-blind 只能选一个/)
+  cli(1,'make',url,'--id',id,'--blind=false')
+  // The blind choice belongs to make. A resume keeps the recorded one and cannot change it.
+  for (const choice of ['--blind','--no-blind']) {
+    cli(1,'resume',id,choice)
+    cli(1,'resume',id,'--detach',choice)
+    cli(1,'check',id,choice)
+  }
+  cli(1,'wait',id)
+  cli(1,'wait','..')
+  cli(1,'wait','--after','1')
   cli(1,'resume','..')
   cli(1,'check',id,'--publish')
   cli(1,'status','..')
@@ -75,28 +91,25 @@ test('the make-game skill routes dispatch through real commands and keeps AGENTS
   // Every dispatched command and option must still exist, so the skill cannot drift from the CLI.
   const spans=[...skill.matchAll(/`([^`\n]+)`/g)].map(m=>m[1])
   const commands=spans.filter(s=>s.startsWith('npm run -s v4 -- '))
-  for (const verb of ['make','resume','check','status','play','publish','login'])
+  for (const verb of ['make','probe','resume','wait','check','status','play','publish','login'])
     assert.ok(commands.some(s=>s.split(' ')[5]===verb),verb)
   for (const s of commands) assert.match(usage,new RegExp('  '+s.split(' ')[5]+' '),s)
   const options=spans.filter(s=>!s.startsWith('python3 ')).flatMap(s=>s.match(/--[a-z][a-z-]*/g)??[])
-  assert.ok(options.includes('--local-only') && options.includes('--card'))
+  assert.ok(options.includes('--local-only') && options.includes('--card') && options.includes('--iap'))
+  // Dispatch runs in the background and the skill waits milestone by milestone.
+  for (const option of ['--detach','--after','--timeout','--blind','--no-blind']) assert.ok(options.includes(option),option)
+  assert.ok(commands.some(s=>/^npm run -s v4 -- make .* --detach$/.test(s)) && commands.some(s=>/^npm run -s v4 -- resume <编号> --detach$/.test(s)))
+  assert.ok(commands.includes('npm run -s v4 -- wait <编号> --after <序号>'))
   for (const option of options) assert.ok(usage.includes(option),option)
   const preflight=spans.find(s=>s.startsWith('python3 system/feedback.py plan --first --card '))
   assert.ok(preflight && text('system/feedback.py').includes("'--first'"))
   // Fields the report relies on are the ones status prints.
   const cli_=text('system/cli.ts')
-  for (const field of ['publication','releases','acceptance','play','resume','problem','blind'])
+  for (const field of ['publication','releases','acceptance','play','resume','problem','blind','seq','milestones','running','result','background'])
     assert.ok(skill.includes('`'+field) && cli_.includes(field),field)
-  // Blind play of a signed game is routed by the iteration skill, through the real command.
-  const iteration=text('.agents/skills/loopit-content-iteration/SKILL.md')
-  const blind=[...iteration.matchAll(/`(npm run -s v4 -- blind [^`]+)`/g)].map(m=>m[1])
-  assert.ok(blind.length && blind.every(s=>s.startsWith('npm run -s v4 -- blind "$GAME"')),'迭代 Skill 应给出 blind 命令')
-  assert.match(usage,/  blind <编号> /)
-  // The outer layer prepares the revision copy first. blind itself neither checks nor publishes.
-  assert.match(iteration,/blind "\$GAME"`[^|\n]*revise[^|\n]*--plain/)
 })
 
-test('make requires exactly one public URL before starting a game',t=>{
+test('make rejects invalid inputs and ambiguous links before starting a game',t=>{
   const {home,games,cli}=sandbox(t)
   const file=join(home,'review.txt')
   writeFileSync(file,url)
@@ -109,11 +122,25 @@ test('make requires exactly one public URL before starting a game',t=>{
   assert.deepEqual(readdirSync(games),[])
 })
 
+test('probe takes exactly one public HTTPS link', {skip:process.platform==='win32'},t=>{
+  const {home,games,cli,review}=sandbox(t)
+  const clip=join(home,'review.mp4')
+  writeFileSync(clip,'clip')
+  for(const link of ['http://example.org/review',clip,'https://localhost/review',url+'?token=do-not-print',url+' '+url]){
+    const {stderr}=cli(1,'probe',link)
+    assert.match(stderr,/需要一条无凭据的公开 HTTPS 测评链接|不能包含凭据/)
+    assert.doesNotMatch(stderr,/do-not-print/)
+  }
+  assert.match(cli(1,'probe',url,url).stderr,/只接受一条/)
+  assert.match(cli(1,'probe',url,'--detach').stderr,/只接受一条/)
+  cli(1,'probe')
+  assert.equal(review.probes(),0)
+  assert.deepEqual(readdirSync(games),[])
+})
+
 test('make stops before any model call or new game when the official room check is missing', {skip:process.platform==='win32'},t=>{
   const {home,games,cli,env}=sandbox(t)
-  writeFileSync(join(home,'codex'),`#!${process.execPath}
-require('node:fs').writeFileSync(__dirname+'/called','yes')
-`,{mode:0o700})
+  fakeHub(home,"fs.writeFileSync(home+'/called','yes')")
   delete env.CONTENT_RSI_V4_ROOM_CHECK
   assert.match(cli(1,'make',url,'--local-only').stderr,/check-room\.mjs/)
   env.CONTENT_RSI_V4_ROOM_CHECK='relative/check-room.mjs'
@@ -126,9 +153,7 @@ require('node:fs').writeFileSync(__dirname+'/called','yes')
 // nothing is created and no model is called, and an unfinished round one is not resumed.
 test('make and a first-round resume stop before any model call when the review cannot be watched', {skip:process.platform==='win32'},t=>{
   const {home,games,game,cli,review}=sandbox(t)
-  writeFileSync(join(home,'codex'),`#!${process.execPath}
-require('node:fs').writeFileSync(__dirname+'/called','yes')
-`,{mode:0o700})
+  fakeHub(home,"fs.writeFileSync(home+'/called','yes')")
   writeFileSync(join(home,'probe.json'),JSON.stringify({error:'测评页面没有出现可播放的视频：视频去哪了呢？'}))
   assert.match(cli(1,'make',url,'--local-only').stderr,/测评无法观看：测评页面没有出现可播放的视频：视频去哪了呢？/)
   assert.deepEqual(readdirSync(games),[])
@@ -179,13 +204,12 @@ test('make reports a missing Chrome before creating anything', {skip:process.pla
 test('reusing a review starts a fresh game and preserves the previous one', {skip:process.platform==='win32'},t=>{
   const {home,games,cli,review}=sandbox(t)
   const calls=join(home,'calls')
-  writeFileSync(join(home,'codex'),`#!${process.execPath}
-const fs = require('node:fs')
-fs.appendFileSync(__dirname+'/calls',JSON.stringify(fs.readFileSync(0,'utf8'))+'\\n')
-console.log(JSON.stringify({type:'thread.started',thread_id:require('node:crypto').randomUUID()}))
-console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'无法观看测评'}}))
-console.log(JSON.stringify({type:'turn.completed'}))
-`,{mode:0o700})
+  fakeHub(home,`
+fs.appendFileSync(home+'/calls',JSON.stringify(prompt)+'\\n')
+const id=crypto.randomUUID()
+started(id)
+finished(id,'无法观看测评')
+`)
   const bv='https://www.bilibili.com/video/BV1234567890/'
   assert.equal(reviewLink(bv+'?p=1&share=example'),reviewLink(bv))
   assert.notEqual(reviewLink(bv+'?p=2'),reviewLink(bv))
@@ -288,34 +312,29 @@ test('resume continues a dropped turn in the original session and never repeats 
   const {home,games,game,cli}=sandbox(t)
   const thread='11111111-2222-3333-4444-555555555555'
   const calls=join(home,'calls'), mode=join(home,'mode')
-  writeFileSync(join(home,'codex'),`#!${process.execPath}
-const fs = require('node:fs')
-fs.appendFileSync(__dirname+'/calls',JSON.stringify({args:process.argv.slice(2),cwd:process.cwd(),prompt:fs.readFileSync(0,'utf8')})+'\\n')
-console.log(JSON.stringify({type:'thread.started',thread_id:'${thread}'}))
-// Stands in for the viewer: frames of the review went back to this turn.
-const viewer=(process.argv.find(a=>a.startsWith('mcp_servers.content_rsi_review.env='))||'').match(/CONTENT_RSI_V4_REVIEW_RECORD=("[^"]*")/)
-if (viewer) fs.appendFileSync(JSON.parse(viewer[1]),JSON.stringify({tool:'review_watch',frames:6,from:0,to:60,duration:60})+'\\n')
-if (fs.readFileSync(__dirname+'/mode','utf8')==='drop') process.exitCode = 3
-else {
-  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'done'}}))
-  console.log(JSON.stringify({type:'turn.completed'}))
-}
-`,{mode:0o700})
+  fakeHub(home,`
+fs.appendFileSync(home+'/calls',JSON.stringify({args,cwd,prompt})+'\\n')
+started('${thread}')
+look(6)
+if (fs.readFileSync(home+'/mode','utf8')==='drop') process.exitCode = 3
+else finished('${thread}','done')
+`)
   const recorded=()=>readFileSync(calls,'utf8').trim().split('\n').map(s=>JSON.parse(s))
   writeFileSync(mode,'drop')
   const dropped=JSON.parse(cli(1,'make',url,'--local-only','--id',id).stdout)
   assert.equal(dropped.status,'blocked')
   assert.equal(dropped.localOnly,true)
   assert.equal(dropped.resume,'npm run -s v4 -- resume '+id)
-  assert.match(dropped.problem,/codex 退出 3/)
+  assert.match(dropped.problem,/Claude 回合未完成 .*退出 3/)
   writeFileSync(mode,'done')
   const resumed=JSON.parse(cli(1,'resume',id).stdout)
   const [first,second]=recorded()
-  assert.ok(!first.args.includes('resume'))
-  assert.deepEqual(second.args.slice(-3),['resume',thread,'-'])
+  assert.equal(first.args[0],'run')
+  assert.deepEqual(second.args.slice(0,3),['reply','--session',thread])
   assert.equal(second.cwd,first.cwd)
-  assert.ok(second.prompt!==first.prompt && second.prompt.endsWith('\n\n'+first.prompt))
-  assert.equal(first.prompt,readFileSync(join(repo,'method/prompts/create.md'),'utf8').replace('{{review_url}}',url))
+  const [asked,again]=[first,second].map(call=>split(call.prompt).request)
+  assert.ok(again!==asked && again.endsWith('\n\n'+asked))
+  assert.equal(asked,readFileSync(join(repo,'method/prompts/create.md'),'utf8').replace('{{review_url}}',url))
   // The fixture leaves no source file, so the seal reaches a verdict and stops here.
   assert.equal(resumed.status,'blocked')
   assert.match(resumed.problem,/没有可封存的源文件/)
@@ -328,9 +347,11 @@ else {
   assert.equal(status.localOnly,true)
   assert.equal(status.resume,undefined)
   // Without --local-only the publishing mode is recorded for resume as well.
+  assert.equal(status.iap,undefined)
   writeFileSync(mode,'drop')
   const other='game_1217_0002'
-  assert.equal(JSON.parse(cli(1,'make',url,'--id',other).stdout).localOnly,false)
+  assert.equal(JSON.parse(cli(1,'make',url,'--iap','--id',other).stdout).localOnly,false)
+  assert.equal(JSON.parse(cli(0,'status',other).stdout).iap,true)
   assert.equal(JSON.parse(readFileSync(join(games,other,'game.json'),'utf8')).localOnly,false)
 })
 
@@ -366,4 +387,30 @@ test('resuming a finished build follows the recorded mode and never rebuilds it'
   assert.match(published.problem,/存档与验收记录不符/)
   assert.ok(!existsSync(join(game,'releases')))
   assert.deepEqual(readFileSync(file),before)
+})
+
+// Unfinished games of the retired Codex writer stay on disk. Nothing continues them.
+test('resume and check refuse a game recorded for the retired Codex writer before any session', {skip:process.platform==='win32'},t=>{
+  const {home,games,game,cli,review}=sandbox(t)
+  fakeHub(home,"fs.writeFileSync(home+'/called','yes')")
+  const g=create(games,url,{model:'gpt-6.3-astra',effort:'max'},{id,localOnly:true})
+  bind(g,'11111111-2222-3333-4444-555555555555')
+  g.status='interrupted'
+  logState(game,g,'interrupted')
+  const file=join(game,'game.json'), before=readFileSync(file)
+  const status=JSON.parse(cli(0,'status',id).stdout)
+  assert.equal(status.status,'interrupted')
+  assert.equal(status.resume,undefined)
+  assert.match(JSON.parse(cli(1,'resume',id).stdout).problem,/旧 Codex 会话制作，已不支持续作和复验/)
+  // Past integration, check gives the same reason.
+  writeJSON(file,{...g,status:'blocked',prototype:{digest:'a'.repeat(64)},run:{...g.run,phase:'integrate'}})
+  mkdirSync(join(game,'work','loopit'),{recursive:true})
+  mkdirSync(join(game,'runs',g.run.runId),{recursive:true})
+  writeFileSync(join(game,'runs',g.run.runId,'integrate.md'),'ok')
+  const integrated=readFileSync(file)
+  assert.match(JSON.parse(cli(1,'check',id).stdout).problem,/旧 Codex 会话制作，已不支持续作和复验/)
+  assert.deepEqual(readFileSync(file),integrated)
+  assert.notDeepEqual(integrated,before)
+  assert.ok(!existsSync(join(home,'called')))
+  assert.equal(review.probes(),0)
 })

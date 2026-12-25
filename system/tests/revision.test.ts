@@ -5,18 +5,25 @@ import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
-import { copyFileSync, readFileSync, realpathSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { digestSource, repo, sha, writeJSON } from '../workshop/files.ts'
+import { appendFileSync, copyFileSync, readFileSync, realpathSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { copySource, digestSource, repo, sha, writeJSON } from '../workshop/files.ts'
 import { readGame, type Game, type Evidence } from '../workshop/ledger.ts'
 import { commands, project } from '../release/loopit.ts'
 import { latest, publishTarget } from '../release/index.ts'
 import { noRevision, revise } from '../revision.ts'
-import { launchCard, confirmLaunch, launchPaths, checkLaunch, refreshCatalog } from '../trial.ts'
+import { launchCard, confirmLaunch, launchPaths, checkLaunch, refreshCatalog, kit, kitDir } from '../trial.ts'
 import { create, bind, instructions, savePrototype, integrate } from '../workshop/game.ts'
+import { audit } from '../workshop/check.ts'
+import { installBase, pinnedFiles } from '../workshop/foundation.ts'
+import { writeProbe } from './probe.ts'
 import { openDraft } from '../workshop/workspace.ts'
 import { createGameEvents, validTrack } from '../../method/foundation/1214/src/events.ts'
 
-test('普通首发只在第二轮给一页说明，实验说明由仓库显式路由',()=>{
+// 分流客户端是私有组件。本机未放置时跳过需要真实客户端的用例，放置方法见 README。
+const privateKit=Object.keys(kit).every(name=>existsSync(join(kitDir,name)))
+const needsKit={skip:!privateKit && '本机未放置私有分流客户端 .Content_RSI_v4/trial-kit/'}
+
+test('普通首发只在接入轮给一页说明，实验说明由仓库显式路由',()=>{
   const text=(path:string)=>readFileSync(join(repo,path),'utf8').replaceAll('\r\n','\n').trim()
   const page=text('.agents/skills/loopit-content-iteration/references/01-首发埋点.md')
   assert.ok(text('method/prompts/integrate.md').endsWith(page))
@@ -51,8 +58,7 @@ test('通用事件不按字段数量或整包字节数拒绝，敏感字段及�
   assert.ok(game.milestone('round_end','round_2'))
 })
 
-test('首发实验只在接入轮提供，签收后凭双端流程的正式回执认领原卡',
-  {skip:!process.env.LOOPIT_TRIAL_SOURCE},async t=>{
+test('首发实验只在接入轮提供，签收后凭双端流程的正式回执认领原卡',needsKit,async t=>{
   const root=realpathSync(mkdtempSync(join(tmpdir(),'first-test-')))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   for(const trial of [false,true]){
@@ -97,7 +103,7 @@ test('首发实验只在接入轮提供，签收后凭双端流程的正式回�
   }
 })
 
-function setup(){
+function setup(auditRevision?: typeof audit){
   const root=realpathSync(mkdtempSync(join(tmpdir(),'rev-test-'))), gameId='game_1217_0001', dir=join(root,gameId)
   const cur=join(dir,'current')
   mkdirSync(join(cur,'src'),{recursive:true})
@@ -115,7 +121,10 @@ function setup(){
   const calls:string[]=[]
   let stop=true
   const deps={
-    async verify():Promise<Evidence>{return {core:'verified',action:'use',steps:1}},
+    async verify(path:string,_signal:AbortSignal,_log:unknown,current:string):Promise<Evidence>{
+      auditRevision?.(path,current)
+      return {core:'verified',action:'use',steps:1}
+    },
     async release(d:string,g:Game){
       assert.equal(d,dir)
       for(const t of ['staging','prod'] as const){
@@ -133,8 +142,130 @@ function setup(){
     run:(...args:string[])=>revise(dir,args,new AbortController().signal,()=>{},deps)}
 }
 
-test('已发布的标准实验可同包接续或明确停止，原属不清时不覆盖',
-  {skip:!process.env.LOOPIT_TRIAL_SOURCE},async t=>{
+const base1214=join(repo,'method/foundation/1214')
+// 把当前版换成签收过的 1214 作品，change 用来造出与现行底座不同的固定文件。
+function signFoundation({dir,cur}:{dir:string,cur:string},change:(work:string)=>void){
+  installBase(dir)
+  const template=join(dir,'loopit')
+  change(template)
+  writeProbe(template)
+  rmSync(cur,{recursive:true})
+  renameSync(template,cur)
+  const digest=digestSource(cur),game=readGame(dir)
+  game.current!.digest=digest
+  writeJSON(join(dir,'game.json'),game)
+  for(const target of ['staging','prod'] as const)
+    writeJSON(join(dir,'releases',target+'.json'),{...latest(dir,target),digest})
+  return digest
+}
+const oldFiles=['src/events.ts','src/useSession.ts','server/room/persist.ts']
+const older=(work:string)=>{for(const file of oldFiles)appendFileSync(join(work,file),'\n// earlier foundation\n')}
+const usePinned=(from:string,to:string)=>{for(const file of pinnedFiles)copyFileSync(join(from,file),join(to,file))}
+
+test('改版的固定文件须整套与签收快照或现行底座一致，不能逐个混用，发布续办不覆盖底座',async t=>{
+  const f=setup(audit),{cur,run,remove}=f
+  t.after(remove)
+  const digest=signFoundation(f,older)
+  const {work}=await run('--plain')
+  assert.equal(digestSource(work),digest)
+  writeFileSync(join(work,'README.md'),'Play the new test round.')
+  // 没有签收快照可对照时只认现行底座。
+  assert.throws(()=>audit(work),/1214 底座缺少或改动了/)
+  for(const mixed of oldFiles){
+    copyFileSync(join(base1214,mixed),join(work,mixed))
+    await assert.rejects(run('--check'),error=>String(error).includes('改动了 '+mixed+'。'))
+    copyFileSync(join(cur,mixed),join(work,mixed))
+  }
+  writeFileSync(join(work,'server/game.ts'),'invalid')
+  await assert.rejects(run('--check'),/改动了 server\/game\.ts。/)
+  // 整套换成现行底座可以，整套保持签收快照也可以。
+  usePinned(base1214,work)
+  assert.equal((await run('--check')).phase,'checked')
+  usePinned(cur,work)
+  assert.equal((await run('--check')).phase,'checked')
+  assert.equal(digestSource(cur),digest)
+  await assert.rejects(run('--publish'),/paused/)
+  assert.equal((await run('--publish')).phase,'done')
+  const restored=await run('--restore')
+  assert.equal(digestSource(restored.work),digest)
+  assert.equal((await run('--check')).phase,'checked')
+})
+
+// 已签收作品里仍在用的三个埋点旧版，按首次提交取原文。
+for(const commit of ['d4e9033','93704e0','69bf435'])
+test('新建改版时只把埋点旧版换成现行版，其余固定文件不动 '+commit,async t=>{
+  const old=spawnSync('git',['show',commit+':method/foundation/1214/src/events.ts'],{cwd:repo})
+  if(old.status!==0)return t.skip('浅克隆未包含这一版埋点')
+  const f=setup(audit),{cur,run,remove}=f
+  t.after(remove)
+  const digest=signFoundation(f,work=>{
+    older(work)
+    writeFileSync(join(work,'src/events.ts'),old.stdout)
+  })
+  const {work}=await run('--plain')
+  const events=join(work,'src/events.ts')
+  assert.deepEqual(readFileSync(events),readFileSync(join(base1214,'src/events.ts')))
+  for(const file of pinnedFiles.filter(file=>file!=='src/events.ts'))
+    assert.deepEqual(readFileSync(join(work,file)),readFileSync(join(cur,file)),file)
+  assert.equal(digestSource(cur),digest)
+  assert.equal((await run('--check')).phase,'checked')
+  copyFileSync(join(cur,'src/events.ts'),events)
+  writeFileSync(join(work,'README.md'),'Keep the signed set.')
+  assert.equal((await run('--check')).phase,'checked')
+  writeFileSync(events,'export {}')
+  await assert.rejects(run('--check'),/改动了 src\/events\.ts。/)
+})
+
+test('跨底座回退只认同项目、已签收、完全一致的归档',async t=>{
+  const f=setup(audit),{dir,cur,run,remove}=f
+  t.after(remove)
+  const digest=signFoundation(f,older)
+  const promoted=await run('--plain')
+  usePinned(base1214,promoted.work)
+  await run('--check')
+  await assert.rejects(run('--publish'),/paused/)
+  await run('--publish')
+  const id=readGame(dir).current!.runId, folder=join(dir,'revisions',id)
+  const archived=join(folder,'previous'),meta=join(folder,'completed.json')
+  const target=await run('--restore')
+  assert.equal(digestSource(target.work),digest)
+  assert.throws(()=>audit(target.work,cur),/events\.ts/)
+  assert.equal((await run('--check')).phase,'checked')
+  const stateFile=join(dir,'revision.json')
+  const state=JSON.parse(readFileSync(stateFile,'utf8'))
+  assert.equal(state.restoreFrom,id)
+  // 没写明回退来源的副本不按归档放行。
+  const {restoreFrom:_,...unmarked}=state
+  writeJSON(stateFile,{...unmarked,phase:'editing',retired:['previous_test']})
+  await assert.rejects(run('--check'),/events\.ts/)
+  writeJSON(stateFile,state)
+  const record=JSON.parse(readFileSync(meta,'utf8'))
+  for(const changed of [{phase:'cancelled'},{next:{...record.next,digest:'wrong'}},
+      {prod:{...record.prod,profile:'foreign'}},{staging:{...record.staging,projectId:randomUUID()}}]){
+    writeJSON(meta,{...record,...changed})
+    await assert.rejects(run('--check'),/events\.ts/)
+  }
+  writeJSON(meta,record)
+  const previous=readFileSync(join(archived,'README.md'))
+  writeFileSync(join(archived,'README.md'),'tampered archive')
+  await assert.rejects(run('--check'),/摘要|存档与验收/)
+  writeFileSync(join(archived,'README.md'),previous)
+  writeFileSync(join(target.work,'README.md'),'not exact')
+  await assert.rejects(run('--check'),/events\.ts/)
+  await run('--cancel')
+  const specific=await run('--restore-from',id)
+  assert.equal((await run('--check')).phase,'checked')
+  writeFileSync(join(specific.work,'server/game.ts'),'illegal')
+  await assert.rejects(run('--check'),/server\/game\.ts/)
+  await run('--cancel')
+  // 手工拼出的同内容副本没有回退来源，同样不放行。
+  const plain=await run('--plain')
+  usePinned(archived,plain.work)
+  assert.equal(digestSource(plain.work),digest)
+  await assert.rejects(run('--check'),/events\.ts/)
+})
+
+test('已发布的标准实验可同包接续或明确停止，原属不清时不覆盖',needsKit,async t=>{
   const {dir,run,remove,cur}=setup()
   t.after(remove)
   const f=join(dir,'input.json')
@@ -147,6 +278,8 @@ test('已发布的标准实验可同包接续或明确停止，原属不清时�
   await run('--cancel')
   for(const name of ['experiment.ts','trial-state.ts','trial-client.ts'])
     copyFileSync(join(a.work,'src',name),join(cur,'src',name))
+  // This fixture starts with a bare src directory. A release includes its generated runtime.
+  copySource(join(a.work,'src/trial-runtime'),join(cur,'src/trial-runtime'))
   const digest=digestSource(cur), g=readGame(dir)
   writeJSON(join(dir,'game.json'),{...g,current:{...g.current,digest,runId:proof.id}})
   for(const target of ['staging','prod'] as const)
@@ -270,6 +403,17 @@ test('旧清单给出事件线索，但不会授权采集筛选字段或忽略�
   assert.equal(legacy.eventCount,2)
   assert.equal(legacy.primaryEvent,'cycle_complete:delivered')
   assert.deepEqual(legacy.fields,[])
+  const rootRegistry={schema:1,game:readGame(dir).gameId,load:outcome,firstInput:outcome,coreLoop:outcome,
+    extra:[{event:'new',element:'hint',fields:['coins']}]}
+  writeJSON(join(cur,'telemetry.json'),rootRegistry)
+  assert.equal(info().registrySource,'telemetry.json')
+  assert.equal(info().eventCount,2)
+  assert.deepEqual(info().fields,[])
+  for(const changed of [{game:'other'}, {schema:true}, {schemaVersion:2}, {extra:[{event:'bad'}]}, {events:'wrong'}]){
+    writeJSON(join(cur,'telemetry.json'),{...rootRegistry,...changed})
+    assert.equal(info().registry,'invalid')
+  }
+  rmSync(join(cur,'telemetry.json'))
   for(const invalid of [{schema:2},[]]){
     writeJSON(join(cur,'record/telemetry.json'),invalid)
     const bad=info()
@@ -280,81 +424,32 @@ test('旧清单给出事件线索，但不会授权采集筛选字段或忽略�
   assert.deepEqual(info().fields,[['result','balance','coins']])
 })
 
-test('旧作按原编号准备实验草稿，不编造新回执或开放发布',async t=>{
-  const root=realpathSync(mkdtempSync(join(tmpdir(),'legacy-test-')))
+test('history 从本地改版目录找回各批次的原卡和材料，不依赖公开回执',t=>{
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'history-test-')))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
-  const gameId='old-ladder',dir=join(root,gameId),cur=join(dir,'current')
-  mkdirSync(join(dir,'origin'),{recursive:true})
-  mkdirSync(join(cur,'src'),{recursive:true})
-  writeFileSync(join(cur,'src/Game.tsx'),'export {}')
-  const digest=digestSource(cur)
-  const projectId=randomUUID(), stagingId=randomUUID(),taskId=randomUUID()
-  writeJSON(join(dir,'origin/record.json'),{gameId,projectId,stagingId,holds:['release_mismatch']})
-  const proof=(id:string)=>({publication:{projectId,taskId:id,visibility:'public',state:'live'}})
-  const record=join(dir,'origin/verified.json')
-  writeJSON(record,{prod:{first:proof(taskId),second:proof(taskId),stable:true}})
-  const draft=join(repo,'.agents/skills/loopit-content-iteration/assets/实验卡.json')
-  const run=(...args:string[])=>revise(dir,args,new AbortController().signal,()=>{})
-  const sampleOnly=join(repo,'.agents/skills/loopit-content-iteration/assets/多人邀请.json')
-  await assert.rejects(run('--card',sampleOnly),/endsAt/)
-  assert.ok(!existsSync(join(dir,'revisions')))
-  const r=await run('--card',draft)
-  assert.equal(r.project,projectId)
-  const first=JSON.parse(readFileSync(r.card!,'utf8'))
-  assert.equal(first.gameId,gameId)
-  assert.equal(first.baseDigest,digest)
-  assert.equal(first.sourceTask,taskId)
-  assert.ok(first.rationale.length && first.sources.length)
-  assert.equal(Date.parse(first.endsAt)-Date.parse(first.startsAt),2*86400000)
-  assert.ok('localOnly' in r && r.localOnly)
-  assert.equal(r.feedback,join(dirname(r.card!),'feedback.md'))
-  assert.ok(existsSync(join(r.work,'src/experiment-plan.ts')))
-  assert.equal((await run('--status')).work,r.work)
-  await assert.rejects(run('--publish'),/禁止发布/)
-  await assert.rejects(run('--card',draft),/已有/)
-  writeJSON(record,{prod:{first:proof(taskId),second:proof(randomUUID()),stable:true}})
-  await assert.rejects(run('--check'),/公开核验未匹配/)
-  await run('--cancel')
-  writeJSON(record,{prod:{first:proof(taskId),second:proof(taskId),stable:true}})
-  const direct=await run('--plain')
-  assert.equal(direct.card,undefined)
-  assert.ok(!existsSync(join(dirname(direct.work),'card.json')))
-  assert.ok('mode' in direct && direct.mode==='direct')
-  assert.equal(digestSource(direct.work),digest)
-  assert.ok(!existsSync(join(direct.work,'src/experiment-plan.ts')))
-  mkdirSync(join(direct.work,'public'))
-  writeJSON(join(direct.work,'public/loopit-project-metadata.json'),{projectId:'',referenceRuntimeVersion:'test'})
-  const status=await run('--status')
-  assert.ok('changedBindingFields' in status)
-  assert.deepEqual(status.changedBindingFields,['projectId','referenceRuntimeVersion'])
-  await assert.rejects(run('--publish'),/禁止发布/)
-  await run('--cancel')
-  rmSync(record)
-  writeJSON(join(dir,'game.json'),{gameId,status:'ready',adoption:{projectId,stagingId}})
-  const follow=join(root,'follow.json')
-  const endsAt=new Date((Math.floor(Date.now()/3600000)+72)*3600000).toISOString()
-  writeJSON(follow,{id:first.id,unit:'user',primary:'本人首次触碰后十秒内再次触碰',change:'联动视觉与音量',maxUnits:800,endsAt})
-  const imported=await run('--card',follow)
-  const second=JSON.parse(readFileSync(imported.card!,'utf8'))
-  assert.equal(second.endsAt,endsAt)
-  assert.notEqual(second.epoch,first.epoch)
-  assert.notEqual(second.revision,first.revision)
-  assert.equal(second.maxUnits,800)
+  const gameId='old-ladder',id='sound_garden_repeat'
+  const batch=(epoch:string,startsAt:string,endsAt:string,extra:object={})=>{
+    const folder=join(root,gameId,'revisions',randomUUID())
+    mkdirSync(join(folder,'evidence'),{recursive:true})
+    writeJSON(join(folder,'card.json'),{id,unit:'user',epoch,revision:'r_'+epoch,startsAt,endsAt,...extra})
+    return folder
+  }
+  const first=batch('e_1','2026-12-01T00:00:00Z','2026-12-03T00:00:00Z',{localOnly:true})
+  writeJSON(join(first,'cancelled.json'),{at:'2026-12-02T00:00:00Z'})
+  batch('e_2','2026-12-04T00:00:00Z','2026-12-06T00:00:00Z')
   const history=(...args:string[])=>{
     const x=spawnSync(process.platform==='win32'?'python':'python3',['-B','-X','utf8',join(repo,'system/feedback.py'),
-      'history',gameId,'--id',first.id,...args],{encoding:'utf8',env:{...process.env,CONTENT_RSI_V4_GAMES_DIR:root}})
+      'history',gameId,'--id',id,...args],{encoding:'utf8',env:{...process.env,CONTENT_RSI_V4_GAMES_DIR:root}})
     assert.equal(x.status,0,x.stdout)
     return JSON.parse(x.stdout)
   }
   assert.equal(history().count,2)
-  const one=history('--epoch',first.epoch)
+  const one=history('--epoch','e_1')
   assert.equal(one.count,1)
   assert.equal(one.records[0].state,'cancelled')
-  assert.equal(one.records[0].card,r.card)
-  assert.equal(one.records[0].evidence,join(dirname(r.card!),'evidence'))
-  assert.ok('scope' in imported && imported.scope==='legacy_project_only')
-  assert.ok(!existsSync(join(dir,'releases')))
-  assert.equal(digestSource(cur),digest)
+  assert.equal(one.records[0].localOnly,true)
+  assert.equal(one.records[0].card,join(first,'card.json'))
+  assert.equal(one.records[0].evidence,join(first,'evidence'))
 })
 
 test('同作改版不动原件，两端中断沿原项目续办，可从上一版创建回退候选',async t=>{
@@ -467,8 +562,7 @@ test('计划冻结后，任一端基线换单即停',async t=>{
   assert.deepEqual(calls,[])
 })
 
-test('原生底座按人和房间多组、不同权重及并行实绘，过期不分配',
-  {skip:!process.env.LOOPIT_TRIAL_SOURCE},async t=>{
+test('原生底座按人和房间多组、不同权重及并行实绘，过期不分配',needsKit,async t=>{
   for(const unit of ['user','room'])for(const multi of [false,true]){
     const {dir,run,cur,remove}=setup()
     t.after(remove)

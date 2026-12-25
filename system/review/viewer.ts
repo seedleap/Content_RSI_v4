@@ -36,24 +36,23 @@ export class ReviewWindow {
   private subtitles:Subtitle[] = []
   private loaded = new Map<string, Cue[]>()
   private bodies = new Set<string>()
-  strayed = 0
+  private strayed = 0
   gone = false
   private chrome:Chrome
-  private onGone:()=>void
   readonly url:string
   readonly targetId:string
   readonly session:string
-  private constructor(chrome:Chrome, url:string, targetId:string, session:string, onGone:()=>void) {
-    this.chrome = chrome; this.url = url; this.targetId = targetId; this.session = session; this.onGone = onGone
+  private constructor(chrome:Chrome, url:string, targetId:string, session:string) {
+    this.chrome = chrome; this.url = url; this.targetId = targetId; this.session = session
   }
 
   // Headless windows are never minimized, covered or on another desktop, so each plays on its own.
-  static async open(chrome:Chrome, url:string, onGone:()=>void) {
+  static async open(chrome:Chrome, url:string) {
     const {targetId} = await chrome.send('Target.createTarget', {url: 'about:blank', newWindow: true, width: 1280, height: 720})
     let view:ReviewWindow|undefined
     try {
       const {sessionId} = await chrome.send('Target.attachToTarget', {targetId, flatten: true})
-      view = new ReviewWindow(chrome, url, targetId, sessionId, onGone)
+      view = new ReviewWindow(chrome, url, targetId, sessionId)
       await view.prepare()
       return view
     } catch (e) {
@@ -65,6 +64,7 @@ export class ReviewWindow {
 
   private async prepare() {
     const {chrome, session} = this
+    void chrome.closed.then(() => this.dispose())
     this.stops.push(
       chrome.on('Target.detachedFromTarget', ({sessionId}) => { if (sessionId === session) this.dispose() }),
       chrome.on('Target.targetDestroyed', ({targetId}) => { if (targetId === this.targetId) this.dispose() }),
@@ -107,7 +107,6 @@ export class ReviewWindow {
     if (this.gone) return
     this.gone = true
     for (const stop of this.stops.splice(0)) stop()
-    this.onGone()
   }
 
   private async collect(requestId:string) {
@@ -171,17 +170,16 @@ export class ReviewWindow {
     return {time: r.time, data: shot.data, width: Math.round(r.width * scale), height: Math.round(r.height * scale)}
   }
 
-  async stills(opts:{at?:number, count:number, interval:number, width:number}) {
+  async stills(opts:{at:number, count:number, interval:number, width:number}) {
     const since = this.mark()
     let status = await this.ready()
     if (!status.paused) status = await this.page<PageStatus>('stop')
-    const from = opts.at ?? status.time
     const frames:Frame[] = []
     for (let i = 0; i < opts.count; i++) {
       // Seek from the original start so rounding in the player never accumulates.
-      const target = from + i * opts.interval
+      const target = opts.at + i * opts.interval
       if (i > 0 && target >= status.duration) break
-      if (opts.at !== undefined || i > 0) status = await this.page<PageStatus>('seek', target)
+      status = await this.page<PageStatus>('seek', target)
       this.assertOnReview(since)
       frames.push(await this.frame(opts.width, 0.8))
       this.assertOnReview(since)
@@ -210,19 +208,19 @@ export class ReviewWindow {
     return {...meta, subtitles: this.subtitles.map(s => s.name).slice(0, 10)}
   }
 
-  async watch(opts:{start?:number, seconds:number, frames:number, rate:number, width:number}) {
+  async watch(opts:{start:number, seconds:number, frames:number, width:number}) {
     const since = this.mark()
     this.assertOnReview(since)
-    let status = await this.ready()
-    if (opts.start !== undefined) status = await this.page<PageStatus>('seek', opts.start)
+    await this.ready()
+    let status = await this.page<PageStatus>('seek', opts.start)
     const from = status.time, to = Math.min(status.duration || Infinity, from + opts.seconds)
     const marks = Array.from({length: opts.frames}, (_, i) => from + (to - from) * (i + 0.5) / opts.frames)
     const frames:Frame[] = []
-    const deadline = Date.now() + (to - from) / opts.rate * 1500 + 20000
+    const deadline = Date.now() + (to - from) * 1500 + 20000
     const notes:string[] = []
     let stalled = 0
     try {
-      status = await this.page<PageStatus>('start', opts.rate)
+      status = await this.page<PageStatus>('start')
       for (;;) {
         this.assertOnReview(since)
         while (marks.length && status.time >= marks[0] - 0.05) {
@@ -232,7 +230,7 @@ export class ReviewWindow {
         // A segment that reaches the end keeps playing until the video reports it ended.
         const tail = status.duration > 0 && to >= status.duration - 0.05
         if (status.ended || (!tail && status.time >= to - 0.05) || Date.now() > deadline) break
-        await sleep(Math.max(50, Math.min(250, ((marks[0] ?? to) - status.time) / opts.rate * 1000)))
+        await sleep(Math.max(50, Math.min(250, ((marks[0] ?? to) - status.time) * 1000)))
         const next = await this.page<PageStatus>('status')
         stalled = next.time > status.time ? 0 : stalled + 1
         status = next
@@ -240,7 +238,7 @@ export class ReviewWindow {
     } finally {
       if (!this.gone) status = await this.page<PageStatus>('stop').catch(() => status)
     }
-    if (!frames.length && opts.frames) frames.push(await this.frame(opts.width))
+    if (!frames.length) frames.push(await this.frame(opts.width))
     if (status.time < to - 0.5 && !status.ended && status.time < status.duration - 0.1) notes.push('本段未播完，可能在缓冲')
     if (stalled > 8) notes.push('播放曾停滞')
     if (status.external) notes.push('页面或系统共 ' + status.external + ' 次尝试改动播放，已按本会话的操作恢复')
@@ -251,22 +249,73 @@ export class ReviewWindow {
 
   // A short look before any model is called: the review must play on and show real pictures.
   // Three seconds from a fifth of the way in, then stills at half and four fifths.
-  async probe(timeout:number) {
-    const {duration} = await this.ready(timeout)
-    const watched = await this.watch({start: duration * 0.2, seconds: 3, frames: 2, rate: 1, width: 320})
+  async probe() {
+    const {duration} = await this.ready()
+    const watched = await this.watch({start: duration * 0.2, seconds: 3, frames: 2, width: 320})
     if (watched.to - watched.from < Math.min(1, (duration - watched.from) / 2))
       throw new Error('测评视频无法连续播放' + (watched.notes.length ? '：' + watched.notes.join('；') : ''))
     const {frames} = await this.stills({at: duration * 0.5, count: 2, interval: duration * 0.3, width: 320})
     const all = [...watched.frames, ...frames]
+    await this.assertPicture(all)
+    return this.seen(duration, all.length)
+  }
+
+  // The probe command's look: the whole review at normal speed, from its first second to its end.
+  // Only real playback counts. The video may fall behind the page's clock while it buffers, but
+  // it never runs ahead of it. A short video on loop has reached its end when it starts over.
+  async playThrough() {
+    const since = this.mark()
+    const {duration} = await this.ready()
+    const frames:Frame[] = [], count = 8
+    const at = (t:number) => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0')
+    let before = await this.page<PageStatus>('seek', 0)
+    // How far the video is ahead of the clock. The lowest value so far is the baseline.
+    const initial = before.time - before.clock
+    let lowest = initial
+    try {
+      let status:PageStatus|null = await this.page<PageStatus|null>('start')
+      for (;;) {
+        this.assertOnReview(since)
+        if (!status) throw new Error('播放到 ' + at(before.time) + ' 时视频从页面消失')
+        const ahead = status.time - status.clock
+        if (ahead - lowest > 1) throw new Error('视频没有连续播放：在 ' + at(before.time) + ' 之后跳过了内容或快放')
+        if (status.time < before.time - 0.3) {
+          if (before.time + status.clock - before.clock >= duration - 0.5) break
+          throw new Error('视频没有连续播放：播放到 ' + at(before.time) + ' 时跳回 ' + at(status.time))
+        }
+        if (status.ended) {
+          if (status.time < duration - 1) throw new Error('视频没有播完：全长 ' + at(duration) + '，在 ' + at(status.time) + ' 提前结束')
+          break
+        }
+        lowest = Math.min(lowest, ahead)
+        if (initial - ahead > 30) throw new Error('视频没有连续播放：累计卡顿超过 30 秒，停在 ' + at(status.time))
+        if (frames.length < count && status.time >= duration * (frames.length + 0.5) / count) frames.push(await this.frame(320))
+        before = status
+        await sleep(200)
+        status = await this.page<PageStatus|null>('status')
+      }
+    } finally {
+      if (!this.gone) await this.page('stop').catch(() => {})
+    }
+    if (!frames.length) frames.push(await this.frame(320))
+    this.assertOnReview(since)
+    await this.assertPicture(frames)
+    return this.seen(duration, frames.length)
+  }
+
+  private async assertPicture(frames:Frame[]) {
     const {executionContextId} = await this.chrome.send('Page.createIsolatedWorld', {frameId: this.mainFrame}, this.session)
     const check = await this.chrome.send('Runtime.evaluate', {
-      contextId: executionContextId, expression: `(${hasPicture})(${JSON.stringify(all.map(f => f.data))})`,
+      contextId: executionContextId, expression: `(${hasPicture})(${JSON.stringify(frames.map(f => f.data))})`,
       awaitPromise: true, returnByValue: true,
     }, this.session)
     if (typeof check.result?.value !== 'boolean') throw new Error('无法检查测评视频画面，请重试')
     if (!check.result.value) throw new Error('测评视频画面全黑或没有内容，可能无法解码')
+  }
+
+  private async seen(duration:number, frames:number) {
     const info:{title?:unknown, subtitles?:string[]}|undefined = await this.info().catch(() => undefined)
-    return {title: typeof info?.title === 'string' ? info.title : undefined, duration, frames: all.length,
+    return {title: typeof info?.title === 'string' ? info.title : undefined, duration, frames,
       subtitles: info?.subtitles, login: await this.login()}
   }
 

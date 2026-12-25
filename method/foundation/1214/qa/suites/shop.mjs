@@ -1,0 +1,69 @@
+// 商店到权益生效。在本机模拟平台上购买，不产生真实订单，跑的是本作真实的后端入口、平台客户端和房间。
+// 只依赖购买按钮的标记：data-lp-buy 为商品编号，data-lp-state 为 useCommerce 给出的状态。
+export default async function shop(kit) {
+  const catalog = await (await fetch(new URL('commerce.json', kit.url))).json()
+  const consumes = async page => (await page.locator('[data-lp-buy][data-lp-consumable]').evaluateAll(list => list.map(el => el.dataset.lpBuy)))
+  const onSale = catalog.products.filter(p => p.enabled)
+  kit.assert.ok(onSale.length, 'public/commerce.json 没有已上架的商品')
+  const open = async page => {
+    if (kit.hooks.shop) await kit.hooks.shop(page, kit)
+    else await kit.tap(page, '[data-lp-shop]')
+    await kit.until(async () => await page.locator('[data-lp-buy]').count(), '打开商店后没有看到带 data-lp-buy 的购买按钮', 15000)
+  }
+  const button = (page, id) => page.locator('[data-lp-buy="' + id + '"]').first()
+  const state = (page, id) => button(page, id).getAttribute('data-lp-state')
+  const buy = async (page, id, answer) => {
+    await kit.until(async () => await state(page, id) === 'available' && await button(page, id).isEnabled(), id + ' 的购买按钮一直不可用', 15000)
+    await button(page, id).scrollIntoViewIfNeeded()
+    await kit.tap(page, button(page, id))
+    await kit.until(async () => await page.locator('[data-local-checkout="' + id + '"]').count(), '点购买后没有弹出收银台', 15000)
+    await kit.tap(page, '[data-local-pay="' + answer + '"]')
+  }
+  const results = async page => (await kit.events(page, 'gameplay_purchase_result')).map(e => e.data.outcome)
+  const settled = (page, count) => kit.until(async () => (await results(page)).length === count, '购买结果没有返回，或没有经 useCommerce 购买', 20000)
+
+  const a = await kit.enter(await kit.phone())
+  await open(a)
+  const consumable = await consumes(a)
+  const lasting = onSale.find(p => !consumable.includes(p.product_id))
+  let count = 0
+
+  if (lasting) {
+    const id = lasting.product_id
+    await buy(a, id, 'closed')
+    await settled(a, ++count)
+    kit.assert.equal(await state(a, id), 'available', '取消付款后商品变成了已拥有')
+    await buy(a, id, 'confirm')
+    await settled(a, ++count)
+    await kit.until(async () => await state(a, id) === 'active', '付款后房间一直没有让权益生效，检查 withCommerce 的 apply', 20000)
+    await kit.shot(a, 'shop-active')
+    // 同房的另一位玩家没有买，不应跟着拥有。
+    const b = await kit.enter(await kit.phone())
+    await open(b)
+    kit.assert.equal(await state(b, id), 'available', '没有购买的玩家也拥有了 ' + id)
+  } else kit.note('没有永久商品')
+
+  if (consumable.length) {
+    const id = consumable[0], ledger = () => kit.hooks.ledger?.(a, kit)
+    const before = await ledger()
+    await buy(a, id, 'confirm')
+    await settled(a, ++count)
+    if (kit.hooks.ledger) await kit.until(async () => await ledger() !== before, '买了 ' + id + ' 之后进度没有变化', 20000)
+    else kit.note('未提供 ledger，没有核对消耗品到账')
+  }
+  kit.assert.deepEqual((await results(a)).filter(o => !['cancelled', 'delivered'].includes(o)), [], '购买返回了意外的结果')
+
+  // 重进：永久商品仍在，消耗品不丢也不重复发。
+  const after = await kit.hooks.ledger?.(a, kit)
+  await a.waitForTimeout(1500)
+  await a.goto('about:blank')
+  await kit.enter(a)
+  if (kit.hooks.ledger && consumable.length) {
+    await kit.until(async () => await kit.hooks.ledger(a, kit) === after, '重进后消耗品的进度与离开前不一致', 15000)
+    await a.waitForTimeout(3000)
+    kit.assert.equal(await kit.hooks.ledger(a, kit), after, '重进后消耗品又发了一次')
+  }
+  await open(a)
+  if (lasting) await kit.until(async () => await state(a, lasting.product_id) === 'active', '重进后永久商品没有生效', 20000)
+  await kit.shot(a, 'shop-again')
+}

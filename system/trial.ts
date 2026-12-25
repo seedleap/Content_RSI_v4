@@ -3,24 +3,54 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { check, checkBundle } from './release/loopit.ts'
 import { copySource, readJSON, repo, sha, writeJSON } from './workshop/files.ts'
+import { upgradeEvents } from './workshop/foundation.ts'
+import { hasRuntime, withTrialMarker } from './trial-marker.ts'
 import type { Game } from './workshop/ledger.ts'
 import type { Receipt } from './release/index.ts'
 
 type ClientPins={cardHash?:string,clientHashes?:Record<string,string>}
 export type Card = {id:string,arms?:string[],weights?:number[],parallel?:Card[],retire?:string[],unit:'user'|'room',epoch:string,revision:string,startsAt:string,endsAt:string,maxDays?:number,maxUnits?:number,maxPeople?:number,budgetException?:{reason:string,evidence:string,source:string},change:string,primary:string,manipulation?:string,metric?:unknown,project?:string,publication?:string}
-const kit={
+// 已核分流客户端是私有组件，不进公开仓库。固定放在本机仓库根的 .Content_RSI_v4/trial-kit/（已被 Git 忽略），
+// 不读取 V3 目录或环境变量。按下列摘要校验，生成的接入副本逐字节不变，历史批次的 clientHashes 继续有效。
+export const kitDir=join(repo,'.Content_RSI_v4','trial-kit')
+export const kit={
   'trial-client.ts':'07f0a4155480dcd59402c5b67f696943e0628b297319f6d2f45e849fe11662e6',
   'trial-state.ts':'53127dfe81432d085a7833d7c15db34ae50e3a5c26462ce75ddfb0d0556c377a'
 }
 export const experiments=(c:Card)=>[c,...(c.parallel??[])]
+// Pin metric routes with the generated client, not the clock-dependent experiment bridge.
+// A schedule change preserves the signed client. Previous clients without routes remain valid.
+export function outcomeRegistration(card:Card) {
+  const routes=experiments(card).flatMap(c=>{
+    const metric=c.metric as {event?:string,element?:string,missElement?:string,outcomeVersion?:number}|undefined
+    if(!metric?.event || !metric.element)return []
+    check(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(metric.event) &&
+      /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(metric.element),'实验主事件格式不正确')
+    if(c.unit!=='room' && !['first_core_action','round_or_milestone','enter_game','room_joined'].includes(metric.event))return []
+    const pair=c.unit==='room' && metric.outcomeVersion===2
+    if(pair)check(typeof metric.missElement==='string' && /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(metric.missElement)
+      && metric.missElement!==metric.element,'整房终局需两个不同的真实结果元素')
+    return [{id:c.id,epoch:c.epoch,revision:c.revision,unit:c.unit,event:metric.event,element:metric.element,
+      ...(pair?{missElement:metric.missElement}:{})}]
+  })
+  if(!routes.length)return ''
+  return "import { registerTrialOutcome } from './events.ts'\n"+
+    routes.map(route=>"registerTrialOutcome("+JSON.stringify(route)+")\n").join('')
+}
 export function groups(c:Card){
   const arms=c.arms??['A','B']
   return {arms,weights:c.weights??arms.map(()=>1)}
 }
-function bridge(card:Card) {
+const support=['events.ts','trial-schema.ts','room-digest.ts']
+const supportDir='trial-runtime'
+function useSupport(text:string,pins?:ClientPins) {
+  if(!pins?.clientHashes?.[supportDir+'/events.ts'])return text
+  return text.replace(/from '\.\/(events|trial-schema|room-digest)\.ts'/g,"from './trial-runtime/$1.ts'")
+}
+function bridge(card:Card,pins?:ClientPins) {
   const config=experiments(card).map(c=>({experimentId:c.id,unit:c.unit,sharedRoom:c.unit==='room',allocationEpoch:c.epoch,
     creativeRev:c.revision,start:Date.parse(c.startsAt),end:Date.parse(c.endsAt),...groups(c)}))
-  return readFileSync(join(import.meta.dirname,'experiment-client.txt'),'utf8').replace('__CONFIG__',JSON.stringify(config))
+  return useSupport(readFileSync(join(import.meta.dirname,'experiment-client.txt'),'utf8').replace('__CONFIG__',JSON.stringify(config)),pins)
 }
 const lf=(file:string)=>readFileSync(file,'utf8').replaceAll('\r\n','\n')
 export function preflight(dir:string,file?:string,first=false){
@@ -95,7 +125,7 @@ function checkBudgets(dir:string,c:Card){
   }
 }
 
-export function reschedule(c:Card,work:string,at:string){
+export function reschedule(c:Card,work:string,at:string,pins?:ClientPins){
   const time=Date.parse(at)
   check(/(?:Z|[+-]\d\d:\d\d)$/.test(at) && time>Date.now() && time%3600000===0,'请填带时区的未来整点')
   const delta=time-Math.min(...experiments(c).map(x=>Date.parse(x.startsAt)))
@@ -104,7 +134,7 @@ export function reschedule(c:Card,work:string,at:string){
     part.endsAt=new Date(Date.parse(part.endsAt)+delta).toISOString()
   }
   delete c.publication
-  writeFileSync(join(work,'src/experiment.ts'),bridge(c))
+  writeFileSync(join(work,'src/experiment.ts'),bridge(c,pins))
 }
 
 export function bindCard(dir:string,file:string,id:string,baseDigest?:string,firstGame?:string){
@@ -123,7 +153,7 @@ export function bindCard(dir:string,file:string,id:string,baseDigest?:string,fir
     return {startsAt:new Date(start).toISOString(),endsAt:new Date(end).toISOString(),maxUnits,maxPeople}
   }
   const tag=id.replaceAll('-','')
-  const card={...raw,firstRelease:firstGame?true:undefined,gameId:firstGame??basename(dir),project:b.project,baseDigest,baseRelease:b.release,localOnly:b.localOnly||false,
+  const card={...raw,firstRelease:firstGame?true:undefined,gameId:firstGame??basename(dir),project:b.project,baseDigest,baseRelease:b.release,localOnly:false,
     sourceTask:b.task,publication:undefined,revision:'r_'+tag,epoch:'e_'+tag,
     ...schedule(raw)}
   if(raw.parallel)card.parallel=raw.parallel.map((x,i)=>({
@@ -134,28 +164,56 @@ export function bindCard(dir:string,file:string,id:string,baseDigest?:string,fir
   return {b,card}
 }
 
-export function prepareCard(r:ClientPins,card:Card,work:string){
-  const src=process.env.LOOPIT_TRIAL_SOURCE
-  check(src,'缺少分流客户端目录 LOOPIT_TRIAL_SOURCE')
+// 在写入任何副本前确认私有组件齐全且与已测接口一致。
+export function checkKit(src=kitDir){
+  return Object.entries(kit).map(([name,hash])=>{
+    const path=join(src,name)
+    check(existsSync(path),'缺少私有分流客户端 '+path+'，请按 README「私有分流客户端」放入已核文件')
+    const body=lf(path)
+    check(sha(body)===hash,'私有分流客户端与已测接口不同，请先核对 '+path)
+    return [name,body] as const
+  })
+}
+export function prepareCard(r:ClientPins,card:Card,work:string,revision=false){
+  const bodies=checkKit()
+  const registration=outcomeRegistration(card)
   const file=join(dirname(work),'card.json')
   writeJSON(file,card)
   r.cardHash=sha(readFileSync(file))
   r.clientHashes={}
-  for(const [name,hash] of Object.entries(kit)){
-    const body=lf(join(src,name))
-    check(sha(body)===hash,'分流客户端与已测接口不同，请先核对 '+name)
-    const generated=clientFile(name,body)
+  // Only revision copies have a pre-existing source tree. Never replace a game's own events.ts.
+  const root=join(work,'src')
+  if(revision && !support.every(name=>existsSync(join(root,name)))){
+    const local=join(root,supportDir)
+    if(!existsSync(local))mkdirSync(local)
+    check(lstatSync(local).isDirectory(),'实验依赖目录冲突')
+    upgradeEvents(work,'src/trial-runtime/events.ts')
+    for(const name of support){
+      const path=join(local,name),body=lf(join(repo,'method/foundation/1214/src',name))
+      if(!existsSync(path))writeFileSync(path,body,{flag:'wx'})
+      check(lstatSync(path).isFile() && lf(path)===body,'旧作实验依赖同名冲突 '+name)
+      r.clientHashes[supportDir+'/'+name]=sha(body)
+    }
+  }
+  for(const [name,body] of bodies){
+    let generated=useSupport(clientFile(name,body)+(name==='trial-client.ts' && registration ? '\n'+registration : ''),r)
+    if(name==='trial-client.ts' && r.clientHashes[supportDir+'/events.ts'] && hasRuntime(work))
+      generated=withTrialMarker(generated)
     writeFileSync(join(work,'src',name),generated,{flag:'wx'})
     r.clientHashes[name]=sha(generated)
   }
-  writeFileSync(join(work,'src/experiment.ts'),bridge(card),{flag:'wx'})
+  writeFileSync(join(work,'src/experiment.ts'),bridge(card,r),{flag:'wx'})
 }
 export function verifyClient(work:string,c:Card,r:ClientPins){
-  check(readFileSync(join(work,'src/experiment.ts'),'utf8')===bridge(c) &&
+  if(r.clientHashes?.[supportDir+'/events.ts'])for(const name of support){
+    const file=join(work,'src',supportDir,name)
+    check(lstatSync(file,{throwIfNoEntry:false})?.isFile() && sha(lf(file))===r.clientHashes[supportDir+'/'+name],'实验依赖已改变 '+name)
+  }
+  check(readFileSync(join(work,'src/experiment.ts'),'utf8')===bridge(c,r) &&
     Object.entries(kit).every(([name,hash])=>sha(lf(join(work,'src',name)))===(r.clientHashes?.[name]??hash)),'实验配置或分流客户端已改变')
 }
 
-// 首发时尚无正式 PID。只将运行所需的代码和配置带入第二轮，首次双端公开后绑定回执。
+// 首发时尚无正式 PID。只将运行所需的代码和配置带入接入轮，首次双端公开后绑定回执。
 export function launchPaths(dir:string,g:Game){
   if(!g.launchTrial || g.launchTrial.runId!==g.run.runId)return
   const root=join(dir,'revisions',g.run.runId)
@@ -192,7 +250,7 @@ export function launchInstruction(dir:string,g:Game){
   if(!c)return ''
   const plans=experiments(c).map(({id,change,primary,unit,manipulation,metric,arms,weights})=>({id,change,primary,unit,manipulation,metric,arms,weights}))
   return '\n\n本作已登记首发实验。以下内容是实验参数。沿用 src/experiment.ts 与 INTEGRATION.md 的实验接口，实现登记的所有组，默认 A/B。并行时按实验 id 分别调用 experiment(game, visitStartedAt, id)。原分配、机会、实际生效和结果要可核对。在本轮交付验收中一并检查各组与回退。\n'+
-    JSON.stringify(plans)
+    JSON.stringify(plans)+'\n若有结果指标，按登记事件和元素核对正向回执。整房与核心结果由底座绑定，验收分别核两臂实发字段及换房、撤销，不以存在事件或通过试玩代替。'
 }
 export function checkLaunch(dir:string,g:Game,work:string){
   const c=launchCard(dir,g)

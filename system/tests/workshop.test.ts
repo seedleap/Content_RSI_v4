@@ -6,26 +6,24 @@ import { tmpdir } from 'node:os'
 import { bind, create, check, instructions, integrate, savePrototype, reviewLink } from '../workshop/game.ts'
 import { preview } from '../workshop/preview.ts'
 import { openDraft } from '../workshop/workspace.ts'
-import { codexArgs, resumeCheck, runTurns, type Request } from '../workshop/codex.ts'
 import { copySource, digestSource, gamePath, newGameId, nextGameId, repo, validGame, withLock, writeJSON } from '../workshop/files.ts'
 import { assertPinned } from '../workshop/foundation.ts'
 import { checkHash, evidenceOf, heldReason, readGame, readMethod, recoverSwitch, type Evidence } from '../workshop/ledger.ts'
+import { brief, type Request } from '../workshop/opus.ts'
+import { resumeCheck, runTurns } from '../workshop/produce.ts'
 import { SetupError } from '../workshop/runtime.ts'
+import { RoomCheckError } from '../workshop/roomCheck.ts'
 import { noteViewing } from '../review/record.ts'
 
 const a='ab000000-1234-1234-1234-123456789abc'
 const b='ab000000-1234-1234-1234-123456789def'
-const actor={model:'test-model',effort:'high'}
+const actor={model:'claude-test',effort:'high'}
 const link='https://example.org/review'
 const html='<button>Tap</button><script>document.querySelector("button").onclick=e=>e.target.innerText="ok"</script>'
 const signal=new AbortController().signal
 const noop=()=>{}
 // Words that belong to the integration round. Round one must not see any of them.
 const closed=/1214|loopit|底座|接入|INTEGRATION/i
-function note(req:Request){
-  const arg=codexArgs(req.cwd,req.actor,req.thread,req.phase,req.images,req.resumed).find(s=>s.startsWith('developer_instructions='))!
-  return JSON.parse(arg.slice(arg.indexOf('=')+1)) as string
-}
 const verified:Evidence={core:'verified',action:'tap',steps:1}
 // What the viewer writes when frames of the review went back to the session.
 const watch=(req:Request)=>noteViewing(req.review!.record,{tool:'review_watch',frames:4,from:0,to:40,duration:95})
@@ -74,12 +72,13 @@ test('dated game directories use local month and day, four digits and no zero ID
   }
   assert.ok(validGame.test('first-game')&&!newGameId.test('first-game'))
   const lastDay=new Date(2026,11,31,23,59)
-  mkdirSync(join(root,'game_1231_0001'))
-  assert.equal(nextGameId(root,lastDay,['game_1231_0002']),'game_1231_0003')
+  for(const id of ['game_1231_0001','game_1231_0002'])mkdirSync(join(root,id))
+  assert.equal(nextGameId(root,lastDay),'game_1231_0003')
   assert.equal(nextGameId(root,new Date(2027,0,1,0,1)),'game_0101_0001')
-  const used=Array.from({length:9998},(_,i)=>'game_1231_'+String(i+1).padStart(4,'0'))
-  assert.equal(nextGameId(root,lastDay,used),'game_1231_9999')
-  assert.throws(()=>nextGameId(root,lastDay,[...used,'game_1231_9999']),/已用完/)
+  for(let n=3;n<=9998;n++)writeFileSync(join(root,'game_1231_'+String(n).padStart(4,'0')),'')
+  assert.equal(nextGameId(root,lastDay),'game_1231_9999')
+  mkdirSync(join(root,'game_1231_9999'))
+  assert.throws(()=>nextGameId(root,lastDay),/已用完/)
 })
 test('public references only, stable link and method across fresh productions',t=>{
   assert.equal(reviewLink('https://bilibili.com/video/BV1234567890?share=x&p=2'),'https://www.bilibili.com/video/BV1234567890/?p=2')
@@ -94,8 +93,6 @@ test('public references only, stable link and method across fresh productions',t
   assert.throws(()=>gamePath(root,'..'))
   assert.throws(()=>create(root,link,actor,{id:'../a'}))
   assert.equal(readMethod(dir,g.run.methodId).checksHash,checkHash())
-  for(const title of ['   ','  --new','甲\n乙'])assert.throws(()=>create(root,link,actor,{title}),/标题无效/)
-  assert.equal(create(root,link,actor,{title:'  云上小岛 '}).title,'云上小岛')
 })
 test('round one sees only the creative prompt and review, the sealed prototype then opens integration to the same session',async t=>{
   const {dir,g,events,root}=setup(t)
@@ -121,7 +118,7 @@ test('round one sees only the creative prompt and review, the sealed prototype t
       assert.ok(!req.cwd.includes(g.gameId))
       assert.ok(!req.cwd.includes(g.run.runId))
       assert.doesNotMatch(req.prompt,closed)
-      assert.doesNotMatch(note(req),closed)
+      assert.doesNotMatch(brief(req),closed)
       assert.ok(!existsSync(join(dir,'prototype'))&&!existsSync(join(dir,'work')))
       watch(req)
       writeFileSync(join(req.cwd,'index.html'),html)
@@ -132,7 +129,7 @@ test('round one sees only the creative prompt and review, the sealed prototype t
       assert.deepEqual(req.review,calls[0].review)
       assert.equal(req.prompt,integration)
       assert.match(req.prompt,/1214/)
-      assert.match(note(req),/封存/)
+      assert.match(brief(req),/封存/)
       assert.ok(existsSync(join(req.cwd,'loopit','INTEGRATION.md')))
       // Opened only now: the draft is gone, the seal is on record and the work
       // copy is exactly that prototype plus the untouched foundation.
@@ -160,7 +157,6 @@ test('round one sees only the creative prompt and review, the sealed prototype t
   assert.equal(next.run.inputTokens,84)
   assert.equal(events().at(-1).current.digest,digestSource(join(dir,'current')))
   assert.ok(!existsSync(join(dir,'prototype','loopit')))
-  assert.deepEqual(codexArgs(dir,actor,a).slice(-3),['resume',a,'-'])
 })
 test('the foundation and integration prompt stay closed until the prototype is sealed',async t=>{
   const {dir,g,work}=setup(t)
@@ -282,6 +278,64 @@ test('one automatic repair at most, with both failures recorded',async t=>{
   assert.ok(!existsSync(join(dir,'current')))
   await assert.rejects(runTurns(dir,readGame(dir),signal,noop,author,passed),/重复执行/)
 })
+test('a failed room check hands its redacted excerpt to the repair, other failures do not',async t=>{
+  const excerpt='TypeError: boom\n  at Game.onJoin (server/game.ts:3:35)\n    > 3 | this.players.get(id).seat = 1'
+  const {dir,g,author,ledger}=setup(t)
+  const prompts:string[]=[]
+  let n=0
+  const done=await runTurns(dir,g,signal,noop,async req=>{prompts.push(req.prompt);return author(req)},async()=>{
+    if(n++===0)throw new RoomCheckError('Loopit 官方房间检查未通过。[room_check_failed] 复查',excerpt)
+    return verified
+  })
+  assert.equal(done.run.repairs,1)
+  assert.equal(prompts.length,3)
+  assert.ok(prompts[2].endsWith('[room_check_failed] 复查\n\n官方房间检查的报错摘录（已脱敏，路径相对 loopit/）：\n'+excerpt))
+  assert.equal(readFileSync(join(dir,'runs',g.run.runId,'repair-detail.md'),'utf8'),excerpt+'\n')
+  assert.match(ledger(),/报错摘录已随返修说明交给原会话/)
+  const other=setup(t), seen:string[]=[]
+  await runTurns(other.dir,other.g,signal,noop,async req=>{seen.push(req.prompt);return other.author(req)},async()=>{
+    if(seen.length===2)throw Error('build failed')
+    return verified
+  })
+  assert.doesNotMatch(seen[2],/报错摘录/)
+  assert.ok(!existsSync(join(other.dir,'runs',other.g.run.runId,'repair-detail.md')))
+})
+// 商品随正式发布真实上架，所以两个方向都要拦：要求了却没做，没要求却自带。
+test('only a production created with --iap is asked for a shop, and only such a production may carry a catalog',async t=>{
+  const catalog='public/commerce.json'
+  const sell=(req:Request,enabled=true)=>writeFileSync(join(req.cwd,'loopit',catalog),JSON.stringify({products:[{enabled}]}))
+  const {root}=setup(t)
+  const run=async(id:string,iap:boolean|undefined,turn:(req:Request,n:number)=>void)=>{
+    const g=create(root,link,actor,{id,iap}), dir=gamePath(root,id), prompts:string[]=[]
+    t.after(()=>{if(g.draft)rmSync(dirname(g.draft),{recursive:true,force:true})})
+    const done=await runTurns(dir,g,signal,noop,async req=>{
+      req.onThread(a)
+      if(!req.thread){
+        watch(req)
+        writeFileSync(join(req.cwd,'index.html'),html)
+        assert.doesNotMatch(req.prompt,/内购/)
+      }else turn(req,prompts.length)
+      prompts.push(req.prompt)
+      return {id:a,result:'ok',tokens:undefined}
+    },passed)
+    return {done,prompts,saved:readGame(dir)}
+  }
+  const integration=readFileSync(join(repo,'method/prompts/integrate.md'),'utf8').trim()
+  const shop=await run('with-shop',true,(req,n)=>{if(n===2)sell(req)})
+  assert.equal(shop.saved.iap,true)
+  assert.ok(shop.prompts[1].startsWith(integration+'\n\n本作开启内购。') && shop.prompts[1].includes('内购（按需）'))
+  assert.match(shop.prompts[2],/本作要求内购，但没有 public\/commerce\.json/)
+  assert.equal(shop.done.run.repairs,1)
+  await assert.rejects(run('empty-shop',true,req=>sell(req,false)),/没有已上架的商品/)
+  const plain=await run('without-shop',undefined,(req,n)=>{
+    if(n===1)sell(req)
+    else rmSync(join(req.cwd,'loopit',catalog))
+  })
+  assert.equal(plain.saved.iap,undefined)
+  assert.equal(plain.prompts[1],integration)
+  assert.match(plain.prompts[2],/本作没有要求内购，请移除/)
+  assert.ok(!existsSync(join(gamePath(root,'without-shop'),'current',catalog)))
+})
 test('a repaired build is checked from scratch and archived once',async t=>{
   const {dir,g,author,events}=setup(t)
   const locations:string[]=[]
@@ -330,7 +384,7 @@ test('an altered archive never boots, even when work/ is valid',async t=>{
   integrate(dir,g)
   await check(dir,g,signal,noop,passed)
   writeFileSync(join(dir,'current','README.md'),'tampered')
-  await assert.rejects(preview(dir,'current',signal),/存档与验收记录不符/)
+  await assert.rejects(preview(dir,signal),/存档与验收记录不符/)
 })
 test('a changed original or source edits during checks block acceptance',async t=>{
   const {dir,first,work,g}=setup(t)

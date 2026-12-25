@@ -2,13 +2,14 @@ import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSy
 import { dirname, join } from 'node:path'
 import { copySource, digestSource, repo, sha } from './files.ts'
 
-const base = join(repo,'method/foundation/1214')
+export const base = join(repo,'method/foundation/1214')
 
 export function checkFoundation(dir:string) {
-  for (const name of ['INTEGRATION.md','server/rules.ts','server/capacity.test.ts','server/dev.mjs',
+  for (const name of ['INTEGRATION.md','server/rules.ts','server/dev.mjs',
     'src/continuity.ts','src/prejoinPractice.ts','src/RoomNotice.tsx','src/startupTiming.ts',
     'server/presence.ts','server/shared/pose.ts','src/presence.ts',
-    'server/cloudSave.ts','backend/src/handler.ts','backend/dock.indexes.json']) {
+    'server/cloudSave.ts','server/commerce.ts','src/commerce.ts','src/dock/index.ts',
+    'backend/src/handler.ts','backend/src/extend.ts','backend/src/commerce.ts','backend/dock.indexes.json']) {
     if (!lstatSync(join(dir,name),{throwIfNoEntry:false})?.isFile()) throw new Error('1214 底座缺少 '+name)
   }
 }
@@ -20,17 +21,47 @@ export const pinnedFiles = [
   'src/continuity.ts','src/prejoinPractice.ts','src/RoomNotice.tsx','src/presence.ts',
   'src/room/dockSandbox.ts','src/room/gameRoom.ts','src/room/gameSession.ts','src/room/managedSession.ts',
   'src/room/roomConnection.ts','src/room/useGameRoom.ts',
-  'server/game.ts','server/presence.ts','server/cloudSave.ts','server/cloudSave.test.ts','server/capacity.test.ts',
+  'server/game.ts','server/presence.ts','server/cloudSave.ts','server/cloudSave.test.ts',
   'server/dev.mjs','server/room/dock.ts','server/room/foundation.ts','server/room/persist.ts','server/shared/pose.ts',
   'backend/src/handler.ts','backend/dock.indexes.json','scripts/check-workshop.mjs',
+  // 内购。没开启的作品不引用这些文件，成品不变。
+  'src/dock/index.ts','src/dock/bootstrap.ts','src/commerce.ts','server/commerce.ts','server/shared/purchases.ts','server/localDock.mjs',
+  'backend/src/commerce.ts','scripts/commerce.mjs',
 ]
+// 固定文件会引用、但内容归作品的文件。旧底座的副本里没有，验收前补上底座默认版，已有的不动。
+const ownedFiles = ['backend/src/extend.ts']
 const fingerprint = (dir:string, name:string) => {
   const file = join(dir,name)
   return lstatSync(file,{throwIfNoEntry:false})?.isFile() ? sha(readFileSync(file)) : undefined
 }
-const changedPinned = (dir:string) => pinnedFiles.filter(name => fingerprint(dir,name) !== fingerprint(base,name))
-export function assertPinned(dir:string) {
-  const changed = changedPinned(dir)
+const changedPinned = (dir:string, reference=base) => pinnedFiles.filter(name => fingerprint(dir,name) !== fingerprint(reference,name))
+const events='src/events.ts'
+// 已签收作品里仍在用的通用埋点旧版。基于这些作品新建改版时，只有这一个文件换成现行版。
+const priorEvents=[
+  'a13a75b9834a5860ad160d05889be0dd386035ec3d487528cceda7b3179dfc4a',
+  '9325b62e71ff8e28e15b9bf13900ec5a7563903dd076ef320535cebac01db88f',
+  '77c075507ad9a0892ba2aaca535f3a012cf940cf47e8e911e5be025fa5116627',
+]
+const outdated=(dir:string,file=events)=>priorEvents.includes(fingerprint(dir,file)??'')
+export function upgradeEvents(work:string,file=events) {
+  if(!outdated(work,file))return false
+  copyFileSync(join(base,events),join(work,file))
+  return true
+}
+// 固定文件整套与现行底座一致，或整套与 signed 一致，不能逐个文件混用。signed 是调用方已核对摘要和
+// 正式回执的签收快照。快照用的是埋点旧版时，候选可以换成现行版。
+export function assertPinned(dir:string, signed?:string) {
+  let changed=changedPinned(dir)
+  if(signed && changed.length){
+    const upgraded=outdated(signed) && !changed.includes(events)
+    const rest=changedPinned(dir,signed).filter(name=>!(upgraded && name===events))
+    if(rest.length<changed.length)changed=rest
+  }
+  // 现行后端入口会引用这些文件，缺了要到部署时才报错。沿用旧版整套的作品不引用。
+  else if(!changed.length){
+    const lost=ownedFiles.filter(name=>!fingerprint(dir,name))
+    if(lost.length)throw new Error('缺少 '+lost.join('、')+'，请从底座放回默认版')
+  }
   if (changed.length) throw new Error('1214 底座缺少或改动了 '+changed.join('、')+'。这些文件须与底座原版一致，本作改动请写在 Game.tsx、view.ts、rules.ts 等玩法文件中')
 }
 // 验收前由工坊把改动过的固定文件放回原版，再照常验收，不单独占用返修。
@@ -38,7 +69,8 @@ export function assertPinned(dir:string) {
 export function restorePinned(dir:string) {
   if (!lstatSync(dir).isDirectory()) throw new Error('工作副本不是普通目录')
   const changed = changedPinned(dir)
-  for (const name of changed) {
+  const absent = ownedFiles.filter(name=>!lstatSync(join(dir,name),{throwIfNoEntry:false}))
+  for (const name of [...changed,...absent]) {
     let folder = dir
     for (const part of dirname(name).split('/')) {
       folder = join(folder,part)
@@ -50,7 +82,7 @@ export function restorePinned(dir:string) {
     copyFileSync(join(base,name),join(dir,name))
   }
   assertPinned(dir)
-  return changed
+  return [...changed,...absent]
 }
 
 export function foundationDigest() {

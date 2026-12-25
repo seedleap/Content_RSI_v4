@@ -11,8 +11,10 @@ export const watchable = {title:'测试测评', duration:60, frames:4}
 const server = `
 const fs=require('node:fs'),net=require('node:net'),path=require('node:path')
 const [socket,answer]=process.argv.slice(1)
-fs.mkdirSync(path.dirname(socket),{recursive:true,mode:0o700})
-fs.rmSync(socket,{force:true})
+if(process.platform!=='win32'){
+  fs.mkdirSync(path.dirname(socket),{recursive:true,mode:0o700})
+  fs.rmSync(socket,{force:true})
+}
 net.createServer(c=>{
   let buffer=''
   c.setEncoding('utf8')
@@ -23,6 +25,7 @@ net.createServer(c=>{
       const req=JSON.parse(buffer.slice(0,i))
       buffer=buffer.slice(i+1)
       let reply={id:req.id,ok:true,result:{ok:true}}
+      if(req.op==='frame')reply.result={status:{duration:12,time:2},frames:[{time:2,data:'dGVzdA=='}]}
       if(req.op==='probe'){
         fs.appendFileSync(answer+'.log',req.op+'\\n')
         const a=JSON.parse(fs.readFileSync(answer,'utf8'))
@@ -32,7 +35,7 @@ net.createServer(c=>{
       c.write(JSON.stringify(reply)+'\\n')
     }
   })
-}).listen(socket)
+}).listen(socket,()=>{if(process.platform==='win32') fs.writeFileSync(answer+'.ready','ready')})
 process.stdin.resume()
 process.stdin.on('end',()=>process.exit(0))
 `
@@ -40,14 +43,18 @@ process.stdin.on('end',()=>process.exit(0))
 // answer is the file holding the next probe's result, or {error} for a review that cannot be watched.
 export function fakeReview(profile:string, answer:string) {
   const socket = reviewSocket(profile)
+  // Windows named pipes are not filesystem entries. A file in the test's temp folder
+  // signals that listen() succeeded without connecting to (or removing) the pipe.
+  const ready = process.platform==='win32' ? answer+'.ready' : socket
+  if (process.platform==='win32') rmSync(ready,{force:true})
   writeFileSync(answer, JSON.stringify(watchable))
   const child = spawn(process.execPath, ['-e', server, socket, answer], {stdio: ['pipe', 'ignore', 'inherit']})
   const pause = (ms:number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
-  for (let i = 0; i < 200 && !existsSync(socket); i++) pause(25)
-  if (!existsSync(socket)) throw new Error('fake review broker did not start')
+  for (let i = 0; i < 200 && !existsSync(ready); i++) pause(25)
+  if (!existsSync(ready)) {child.kill(); throw new Error('fake review broker did not start')}
   return {
     socket,
     probes: () => existsSync(answer + '.log') ? readFileSync(answer + '.log', 'utf8').split('\n').filter(Boolean).length : 0,
-    stop() { child.kill(); rmSync(dirname(socket), {recursive: true, force: true}) },
+    stop() { child.kill(); if(process.platform!=='win32') rmSync(dirname(socket), {recursive: true, force: true}) },
   }
 }

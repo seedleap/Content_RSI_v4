@@ -5,14 +5,16 @@ import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { bind, create, instructions, integrate, savePrototype } from '../workshop/game.ts'
 import { openDraft } from '../workshop/workspace.ts'
-import { codexArgs, resumeCheck, runTurns, type Request } from '../workshop/codex.ts'
-import { resumeTurns } from '../workshop/resume.ts'
+import { brief, type Request } from '../workshop/opus.ts'
+import { resumeCheck, runTurns } from '../workshop/produce.ts'
+import { canResume, resumeTurns } from '../workshop/resume.ts'
+import { foundationDigest } from '../workshop/foundation.ts'
 import { copySource, digestSource, gamePath, repo, sha, writeJSON } from '../workshop/files.ts'
-import { checkHash, evidenceOf, logState, readGame, readMethod, type Game } from '../workshop/ledger.ts'
+import { checkHash, evidenceOf, logState, priorFoundations, readGame, readMethod, type Game } from '../workshop/ledger.ts'
 import { noteViewing } from '../review/record.ts'
 
 const a='ab000000-1234-1234-1234-123456789abc'
-const actor={model:'test-model',effort:'high'}
+const actor={model:'claude-test',effort:'high'}
 const link='https://example.org/review'
 const html='<button>Tap</button><script>document.querySelector("button").onclick=e=>e.target.innerText="ok"</script>'
 const signal=new AbortController().signal
@@ -87,10 +89,10 @@ test('an interrupted first turn continues in the original thread and draft',asyn
   assert.deepEqual(calls.map(c=>c.resumed),[true,false])
   // Frames seen before the stop count. Both turns keep the same viewer and record.
   for(const c of calls)assert.deepEqual(c.review,{url:link,record:join(dir,'runs',g.run.runId,'review.jsonl')})
-  // The real argument builder must accept both: round one may only go back to its own session.
-  const notes=calls.map(c=>codexArgs(c.cwd,c.actor,c.thread,c.phase,c.images,c.resumed))
-  assert.deepEqual(notes[0].slice(-3),['resume',a,'-'])
-  assert.doesNotMatch(notes[0].find(s=>s.startsWith('developer_instructions='))!,/1214|loopit|底座|接入|INTEGRATION/i)
+  // The dispatcher must accept both: round one may only go back to its own session.
+  const notes=calls.map(brief)
+  assert.doesNotMatch(notes[0],/1214|loopit|底座|接入|INTEGRATION/i)
+  assert.match(notes[1],/loopit\//)
   assert.equal(calls[0].cwd,draft)
   assert.ok(continued(calls[0],opening))
   assert.doesNotMatch(calls[0].prompt,/1214|loopit|底座/i)
@@ -103,48 +105,6 @@ test('an interrupted first turn continues in the original thread and draft',asyn
   assert.ok(!existsSync(draft))
 })
 
-// Before viewing records, round one opened its session and was stopped with no record on disk.
-function legacyRoundOne(t:TestContext){
-  const s=setup(t)
-  openDraft(s.dir,s.g)
-  removeDraft(t,s.g.draft)
-  bind(s.g,a)
-  s.g.status='interrupted'
-  logState(s.dir,s.g,'interrupted')
-  writeFileSync(join(instructions(s.dir,s.g).work,'index.html'),'<p>half</p>')
-  return {...s,record:join(s.dir,'runs',s.g.run.runId,'review.jsonl')}
-}
-test('a first round dispatched before viewing records resumes with the viewer and its old verdict',async t=>{
-  const finish=(seen:boolean,result:string)=>async(req:Request)=>{
-    req.onThread(a)
-    if(req.phase==='create'){
-      assert.equal(req.resumed,true)
-      if(seen)watch(req)
-      writeFileSync(join(req.cwd,'index.html'),html)
-    }
-    return {id:a,result,tokens:undefined}
-  }
-  // It did not look again: the report decides, as it did before the record.
-  {
-    const {dir,record}=legacyRoundOne(t)
-    const done=await resumeTurns(dir,readGame(dir),signal,noop,finish(false,'ok'),passed)
-    assert.equal(done.status,'ready')
-    assert.ok(!existsSync(record))
-  }
-  {
-    const {dir,record}=legacyRoundOne(t)
-    await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,finish(false,'无法观看测评'),passed),/测评无法观看/)
-    assert.equal(readGame(dir).status,'blocked')
-    assert.ok(!existsSync(join(dir,'prototype')) && !existsSync(record))
-  }
-  // It looked again: the record decides, whatever the report says.
-  {
-    const {dir,record}=legacyRoundOne(t)
-    const done=await resumeTurns(dir,readGame(dir),signal,noop,finish(true,'后半段无法观看测评'),passed)
-    assert.equal(done.status,'ready')
-    assert.match(readFileSync(record,'utf8'),/"frames":3/)
-  }
-})
 test('a first round that started with the viewer keeps the record rule after a stop',async t=>{
   const {dir,g,stop}=setup(t)
   const halt=stop()
@@ -162,28 +122,86 @@ test('a first round that started with the viewer keeps the record rule after a s
   assert.equal(readGame(dir).status,'blocked')
 })
 
-// main between e1c63e5 and f9ec566: the same foundation with the stricter acceptance.
+// 验收方法摘要只作记录，任何旧值都不拦续作。
 function superseded(dir:string,g:Game){
-  const old={...readMethod(dir,g.run.methodId),checksHash:'e4e932f1a64465097176768b2efb7b94df19fbf7c0bf10e79d55caa18824e931'}
+  const old={...readMethod(dir,g.run.methodId),checksHash:'0'.repeat(64)}
   assert.notEqual(old.checksHash,checkHash())
   writeJSON(join(dir,'method.json'),old)
   g.run.methodId=sha(JSON.stringify(old))
   logState(dir,g,'started')
   return old
 }
-test('a production recorded under the superseded acceptance continues under the current one',async t=>{
+for(const stage of ['create','integrate','check'] as const)
+test(`a production recorded under an older acceptance and stopped at ${stage} continues under the current one`,async t=>{
+  const {dir,g,author,stop}=setup(t)
+  const old=superseded(dir,g), halt=stop()
+  assert.equal(old.foundationHash,foundationDigest())
+  await assert.rejects(runTurns(dir,g,halt.signal,noop,async req=>{
+    const reply=await author(req)
+    return req.phase===stage?halt.now():reply
+  },async()=>halt.now()),/任务已停止/)
+  removeDraft(t,g.draft)
+  assert.ok(canResume(dir,readGame(dir)))
+  const calls:Request[]=[]
+  const done=await resumeTurns(dir,readGame(dir),signal,noop,async req=>{calls.push(req);return author(req)},passed)
+  assert.deepEqual(calls.map(c=>c.phase),{create:['create','integrate'],integrate:['integrate'],check:[]}[stage])
+  assert.equal(done.status,'ready')
+  assert.equal(done.run.repairs,0)
+  assert.equal(done.current!.methodId,g.run.methodId)
+  assert.equal(readMethod(dir,done.run.methodId).checksHash,old.checksHash)
+  assert.match(readFileSync(join(dir,'runs',g.run.runId,'events.jsonl'),'utf8'),/本作按旧验收方法建档，改按当前验收核对/)
+})
+function onFoundation(dir:string,g:Game,foundationHash:string){
+  const old={...readMethod(dir,g.run.methodId),foundationHash}
+  writeJSON(join(dir,'method.json'),old)
+  g.run.methodId=sha(JSON.stringify(old))
+  logState(dir,g,'started')
+}
+// 只列当前底座登记的旧摘要。底座再次变化后名单为空，这组用例随之消失。
+for(const hash of priorFoundations())for(const stopped of ['before','after'] as const)
+test(`a production recorded on foundation ${hash.slice(0,8)} and stopped ${stopped} integration started still finishes`,async t=>{
   const {dir,g,author}=setup(t)
-  const old=superseded(dir,g)
+  assert.notEqual(hash,foundationDigest())
+  onFoundation(dir,g,hash)
   await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
     if(req.thread)throw Error('integration dropped')
     return author(req)
   },passed),/integration dropped/)
   removeDraft(t,g.draft)
-  const done=await resumeTurns(dir,readGame(dir),signal,noop,author,passed)
+  if(stopped==='before'){
+    // Back to the sealed prototype, with no foundation in place yet.
+    const sealed=readGame(dir)
+    rmSync(join(dir,'work'),{recursive:true})
+    sealed.run.phase='create'
+    sealed.status='prototype'
+    delete sealed.problem
+    logState(dir,sealed,'prototype')
+  }
+  const done=await resumeTurns(dir,readGame(dir),signal,noop,async req=>{
+    assert.equal(digestSource(join(req.cwd,'loopit')),foundationDigest())
+    return author(req)
+  },passed)
   assert.equal(done.status,'ready')
-  assert.equal(done.current!.methodId,g.run.methodId)
-  assert.equal(readMethod(dir,done.run.methodId).checksHash,old.checksHash)
-  assert.match(readFileSync(join(dir,'runs',g.run.runId,'events.jsonl'),'utf8'),/本作按精简前的验收方法建档，改按当前验收核对/)
+  assert.equal(readMethod(dir,done.run.methodId).foundationHash,hash)
+})
+// 停在接入或验收的旧底座作品，验收必定拒绝。续作须在派发模型之前就停下，且不再提示可续作。
+for(const stage of ['create','integrate','check'] as const)
+test(`a production on an unlisted foundation stopped at ${stage} is refused before any dispatch`,async t=>{
+  const {dir,g,author,stop,ledger}=setup(t)
+  const halt=stop()
+  await assert.rejects(runTurns(dir,g,halt.signal,noop,async req=>{
+    const reply=await author(req)
+    return req.phase===stage?halt.now():reply
+  },async()=>halt.now()),/任务已停止/)
+  removeDraft(t,g.draft)
+  const stopped=readGame(dir)
+  assert.equal(stopped.run.phase,stage==='create'?'create':'integrate')
+  assert.ok(canResume(dir,stopped))
+  onFoundation(dir,stopped,'0'.repeat(64))
+  const before=ledger()
+  assert.ok(!canResume(dir,readGame(dir)))
+  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed),/底座已变化/)
+  assert.deepEqual(ledger(),before)
 })
 
 test('a build that failed the superseded acceptance after its repair can be rechecked under the current one',async t=>{
@@ -379,7 +397,7 @@ test('a seal or work copy left by a crash is adopted only when identical',async 
     writeFileSync(join(draft,'index.html'),html)
     mkdirSync(join(dir,'runs',g.run.runId),{recursive:true})
     writeFileSync(join(dir,'runs',g.run.runId,'create.md'),'ok')
-    // Like a round one from before the viewing record: no record, so no frame check.
+    noteViewing(join(dir,'runs',g.run.runId,'review.jsonl'),{tool:'review_watch',frames:3,from:0,to:30,duration:80})
     // The rename landed, the ledger did not.
     copySource(draft,join(dir,'prototype'))
     if(changed)writeFileSync(join(dir,'prototype','index.html'),'<p>other</p>')
@@ -422,16 +440,4 @@ test('a seal or work copy left by a crash is adopted only when identical',async 
     assert.equal(calls[0].prompt,integration)
     assert.equal(done.status,'ready')
   }
-})
-
-test('a changed acceptance method stops resume before any dispatch',async t=>{
-  const {dir,g,ledger}=setup(t)
-  const stale={...readMethod(dir,g.run.methodId),checksHash:'stale'}
-  writeJSON(join(dir,'method.json'),stale)
-  g.run.methodId=sha(JSON.stringify(stale))
-  logState(dir,g,'started')
-  const before=ledger()
-  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed),/验收方法已变化/)
-  assert.deepEqual(ledger(),before)
-  assert.equal(readGame(dir).draft,undefined)
 })

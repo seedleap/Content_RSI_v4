@@ -1,6 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ChildProcess } from 'node:child_process'
 import { assertPinned } from './foundation.ts'
 import { installedRoomCheck, verifyRoom } from './roomCheck.ts'
 import { SetupError,cleanEnv,run,safeLine,type Report } from './runtime.ts'
@@ -12,32 +11,15 @@ function ensure(ok:unknown,msg:string):asserts ok {
 }
 // 只拦会让构建、部署或发布失效的问题。玩法、文案、操作方式和测试写法都不在这里检查。
 // 发布素材在封存前检查，缺失时还能返修。
-export function audit(cwd:string){
-  assertPinned(cwd)
+export function audit(cwd:string,signed?:string){
+  assertPinned(cwd,signed)
   inspectSource(cwd)
   readListing(cwd)
   const build=JSON.parse(readFileSync(join(cwd,'package.json'),'utf8')).scripts
   ensure(build?.build?.includes('check-workshop.mjs')&&build?.prebuild?.includes('pnpm test'),'请保留底座构建与测试入口')
 }
 
-export function openGame(cwd:string,signal:AbortSignal,log:Report,probe=false) {
-  let controller:ChildProcess|undefined
-  const link = (action:'drop'|'online') => new Promise<void>((resolve,reject)=>{
-    const child=controller
-    if(!child?.connected) return reject(new Error('本地网络验收通道未就绪'))
-    const done=(error?:Error)=>{
-      clearTimeout(timer)
-      child.off('message',ack)
-      if(error)reject(error)
-      else resolve()
-    }
-    const ack=(message:unknown)=>{
-      if((message as {link?:string})?.link===action)done()
-    }
-    const timer=setTimeout(()=>done(new Error('本地网络切换超时，请保留 1214 的 server/dev.mjs')),4000)
-    child.on('message',ack)
-    child.send(action,error=>{if(error)done(error)})
-  })
+export function openGame(cwd:string,signal:AbortSignal,log:Report) {
   const local=new AbortController()
   const both=AbortSignal.any([signal,local.signal])
   let ok!:(url:string)=>void,fail!:(err:Error)=>void
@@ -49,17 +31,15 @@ export function openGame(cwd:string,signal:AbortSignal,log:Report,probe=false) {
     try{url=String(JSON.parse(line).url)}catch{return}
     if(/^http:\/\/(127\.0\.0\.1|localhost):\d+\/$/.test(url)){clearTimeout(timeout);ok(url)}
   },{
-    // The shared 1214 dev server uses this key for its local IPC control channel.
-    ...(probe?{env:{...cleanEnv(),CONTENT_RSI_V3_PROBE:'1'},onIpc:(child:ChildProcess)=>{controller=child}}:{}),
     error:s=>{if(/error/i.test(s))log(safeLine(s))},timeout:60*60*1000}).then(()=>{
     fail(new Error('预览服务已退出'))
   },e=>{fail(e)}).finally(()=>clearTimeout(timeout))
-  return {ready,link,close:async()=>{local.abort();await exit},exit}
+  return {ready,close:async()=>{local.abort();await exit},exit}
 }
 // 包管理器拉取失败属于本机网络，锁文件或代码问题仍交给作品返修。
 const offline=/\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|ERR_SOCKET_TIMEOUT|ERR_PNPM_META_FETCH_FAIL|ERR_PNPM_FETCH_\d+|ERR_PNPM_NO_OFFLINE_TARBALL)\b/
-export async function verify(cwd:string,signal:AbortSignal,log:Report){
-  audit(cwd)
+export async function verify(cwd:string,signal:AbortSignal,log:Report,signed?:string){
+  audit(cwd,signed)
   installedRoomCheck()
   const build=async(args:string[])=>{
     const last:string[]=[]

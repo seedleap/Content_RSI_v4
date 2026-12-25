@@ -1,6 +1,6 @@
 interface:
   display_name: "Loopit 新游戏制作"
-  short_description: "把公开测评链接交给 V4 制作新游戏，默认验收后双号公开，可仅本地试玩或按原编号续办"
-  default_prompt: "请用 $loopit-make-game 把这条公开测评链接制作成新游戏：<公开测评链接>"
+  short_description: "把公开测评链接或本地视频交给 V4 制作新游戏，默认验收后双号公开，可仅本地试玩或按原编号续办"
+  default_prompt: "请用 $loopit-make-game 把参考材料制作成新游戏 <公开测评链接或本地视频路径>"
 policy:
   allow_implicit_invocation: true

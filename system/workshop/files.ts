@@ -10,12 +10,12 @@ const monthDay = /(?:(?:0[13578]|1[02])31|(?:0[13-9]|1[0-2])30|(?:0[1-9]|1[0-2])
 const numbered = 'game_' + monthDay.source + '_(?!0000)[0-9]{4}'
 export const newGameId = new RegExp('^' + numbered + '$')
 export const validGame = new RegExp('^(?:' + numbered + '|[a-z0-9][a-z0-9-]{0,63})$')
-export function nextGameId(root:string, date=new Date(), reserved:Iterable<string>=[]) {
+export function nextGameId(root:string, date:Date) {
   if (!Number.isFinite(date.getTime())) throw new Error('游戏编号的日期无效')
   const mm=String(date.getMonth()+1).padStart(2,'0')
   const dd=String(date.getDate()).padStart(2,'0')
   const prefix='game_'+mm+dd+'_'
-  const used=new Set([...readdirSync(root),...reserved])
+  const used=new Set(readdirSync(root))
   for(let n=1;n<=9999;n++){
     const id=prefix+String(n).padStart(4,'0')
     if(!used.has(id))return id
@@ -47,17 +47,18 @@ function walk(root: string, visit: (path: string, name: string) => void, prefix 
   }
 }
 
-export function copySource(from: string, to: string) {
+export function copySource(from: string, to: string, include?: (name:string) => boolean) {
   mkdirSync(to,{ recursive:true })
   walk(from,(file,name)=>{
+    if (include && !include(name)) return
     const dest = join(to,name)
     mkdirSync(dirname(dest),{recursive:true})
     copyFileSync(file,dest)
   })
 }
-export function digestSource(dir: string) {
+export function digestSource(dir:string) {
   const rows:[string,string][] = []
-  walk(dir,(file,name)=>rows.push([name,sha(readFileSync(file))]))
+  walk(dir,(file,name)=>{ rows.push([name,sha(readFileSync(file))]) })
   rows.sort(([a],[b])=>a<b?-1:a>b?1:0)
   return sha(JSON.stringify(rows))
 }

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { CommandFailure, diagnosticOf, uncertainUpload, validationDiagnostic, type Diagnostic } from '../release/diagnostics.ts'
+import { CommandFailure, diagnosticOf, shortReason, uncertainUpload, validationDiagnostic, type Diagnostic } from '../release/diagnostics.ts'
 import { commands } from '../release/loopit.ts'
 
 function fake(t:TestContext) {
@@ -34,7 +34,7 @@ else if(mode==='deploy-colyseus'){
 }
 `
   // Windows 不执行带 shebang 的无扩展名文件。用 Node 直接读取同一段测试脚本。
-  for(const name of win?['publish','test-private-command','deploy-colyseus','release-status','release']:['tool'])
+  for(const name of win?['publish','link','deploy-colyseus','release-status','release']:['tool'])
     writeFileSync(join(root,name),script,{mode:0o700})
   return (name:string,signal?:AbortSignal,flag='test-private-argument')=>commands(root,root,signal).call(root,name,flag)
 }
@@ -42,38 +42,66 @@ else if(mode==='deploy-colyseus'){
 function safe(error:unknown){
   assert.ok(error instanceof CommandFailure)
   assert.equal(error.cause,undefined)
-  assert.doesNotMatch(String(error)+JSON.stringify(error),/test-private|example\.invalid|--workspace/)
+  assert.doesNotMatch(String(error)+JSON.stringify(error),/test-private|example\.invalid/)
   const d=diagnosticOf(error)
   assert.ok(d && d.elapsedMs!==undefined && Number.isInteger(d.elapsedMs) && d.elapsedMs>=0)
   return d
 }
 
-test('仅记录白名单错误码、退出状态和用时，命令与未知报错不回显',async t=>{
+test('回执只留脱敏后的一行原因、退出状态和用时，不回显命令参数与原输出',async t=>{
   const call=fake(t)
   await assert.rejects(call('publish'),e=>{
     const d=safe(e)
-    assert.equal(d.httpStatus,409)
-    assert.equal(d.code,'project_busy')
-    assert.equal(d.exitCode,7)
-    assert.match(String(e),/loopit publish.*project_busy.*HTTP 409.*退出码 7/)
+    assert.deepEqual(d,{tool:'loopit',command:'publish',reason:'command',elapsedMs:d.elapsedMs,exitCode:7,
+      detail:'loopit: HTTP 409 (PROJECT_BUSY)',httpStatus:409,rejected:true})
+    assert.match(String(e),/loopit publish 执行失败（loopit: HTTP 409 \(PROJECT_BUSY\)，HTTP 409，退出码 7，\d+ ms）/)
     return true
   })
-  await assert.rejects(call('test-private-command'),e=>{
+  await assert.rejects(call('link'),e=>{
     const d=safe(e)
-    assert.deepEqual(d,{tool:'loopit',command:'unknown',reason:'command',elapsedMs:d.elapsedMs,exitCode:7})
+    assert.equal(d.exitCode,7)
+    assert.equal(d.rejected,undefined)
     return true
   })
   await assert.rejects(call('deploy-colyseus'),e=>{
     const d=safe(e)
-    return d.code==='artifact_changed' && d.exitCode===0
+    return d.detail==='ARTIFACT_CHANGED …' && d.rejected===true && d.exitCode===0
   })
   await assert.rejects(call('publish',undefined,'malformed'),e=>safe(e).reason==='invalidResponse')
   assert.equal(diagnosticOf(new Error('test-private-output')),undefined)
 })
 
+test('原因按形状脱敏，保留能看懂的报错',()=>{
+  const id='1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed'
+  for(const [text,reason] of [
+    ['account alice@example.com cannot publish project '+id,'account … cannot publish project …'],
+    ['Logged in as alice, token: lpk_live_abcdef','Logged in as …, token [已隐藏]'],
+    ['user bob: quota exceeded','user … quota exceeded'],
+    ["Cannot find module '/Users/alice/game/foo'",'Cannot find module …'],
+    ['open /Users/alice/My Games/save.json failed','open … failed'],
+    ['at C:\\Users\\bob\\x.ts','at …'],
+    ['GET https://example.com/v1?key=1 answered 9f86d081884c7d659a2f','GET … answered …'],
+    ['task 123456789 failed\n  retry later','task … failed retry later'],
+    ['Dock backend type-check failed: TS2307','Dock backend type-check failed: TS2307'],
+    ['部署后交付记录或基线不符','部署后交付记录或基线不符'],
+  ])assert.equal(shortReason(text),reason)
+  for(const text of ['','{}',id,'/private/internal'])assert.equal(shortReason(text),undefined)
+  assert.equal(shortReason('fail '.repeat(100))!.length,160)
+})
+
+test('构建失败取第一行报错，JSON 回执取其中的错误',()=>{
+  const build=safe(new CommandFailure('pnpm','run',9,{code:2,stderr:' ELIFECYCLE  Command failed with exit code 2.',
+    stdout:'> build\n\nsrc/Game.tsx(12,3): error TS2304: Cannot find name "foo".\nmore'}))
+  assert.equal(build.detail,'src/Game.tsx(12,3): error TS2304: Cannot find name ….')
+  const json=(body:object)=>safe(new CommandFailure('loopit','publish',9,{code:0,stdout:JSON.stringify(body)})).detail
+  assert.equal(json({isError:true,error:{code:'QUOTA',message:'Daily limit reached',fix:'test-private-fix'}}),'QUOTA Daily limit reached')
+  assert.equal(json({error:'Upload refused'}),'Upload refused')
+  assert.equal(json({status:'failed',workspace:'test-private'}),undefined)
+})
+
 test('区分网络异常、升级、进程信号、外部中断和工坊超时',async t=>{
   const call=fake(t)
-  await assert.rejects(call('release-status'),e=>safe(e).reason==='network' && safe(e).code==='ECONNRESET')
+  await assert.rejects(call('release-status'),e=>safe(e).reason==='network' && safe(e).detail==='ECONNRESET …')
   await assert.rejects(call('release'),e=>safe(e).reason==='upgrade' && /需要升级本机 Loopit CLI/.test(String(e)))
   const killed=process.platform==='win32'
     ?Promise.reject(new CommandFailure('loopit','pull',1,{signal:'SIGTERM'})):call('pull')
@@ -84,35 +112,23 @@ test('区分网络异常、升级、进程信号、外部中断和工坊超时',
   await assert.rejects(call('publish'),e=>safe(e).reason==='timeout')
 })
 
-test('识别工具错误时保留标准代码，不把工具内部的超时当成工坊超时',()=>{
-  for(const code of ['source_changed','artifact_changed','delivery_failed','OPERATION_UNKNOWN','build_failed','TOOL_CALL_DEADLINE']){
-    const d=safe(new CommandFailure('loopit','publish',100,{stderr:'test-private-failure ('+code+')'}))
-    assert.equal(d.reason,'command')
-    assert.equal(d.code,code)
-  }
-  const anonymous=safe(new CommandFailure('pnpm','install',32,{stderr:'test-private-output',signal:'test-private-invalid'}))
-  assert.equal(anonymous.signal,undefined)
+test('工具内部的超时不当成工坊超时，无效信号名不记录',()=>{
+  const d=safe(new CommandFailure('loopit','publish',100,{code:1,stderr:'test-private-failure (TOOL_CALL_DEADLINE)'}))
+  assert.equal(d.reason,'command')
+  assert.equal(uncertainUpload(d),true)
+  assert.equal(safe(new CommandFailure('pnpm','install',32,{stderr:'test-private-output',signal:'test-private-invalid'})).signal,undefined)
 })
 
-test('上传后的本地校验故障只保留已知分类，一律拒绝续送审',()=>{
-  for(const [message,code] of [
-    ['缺少 Loopit Runtime','runtime_missing'],
-    ['本地项目绑定 缺失、为空、超限或不是普通文件','invalid_binding'],
-    ['上传尚未提交','upload_uncommitted'],
-    ['上传任务不符','upload_task_mismatch'],
-    ['交付任务与提交不符','delivery_task_mismatch'],
-    ['部署后交付记录或基线不符','deployment_delivery_mismatch'],
-    ['回执未对应本次提交','receipt_task_mismatch'],
-    ['发布构建号不符','receipt_build_mismatch'],
-    ['存档与验收记录不符，停止操作：/test-private-game','source_digest_mismatch'],
-    ['test-private-message ECONNRESET HTTP 500','validation_failed'],
+test('上传后的本地校验故障记下原因，一律拒绝续送审',()=>{
+  for(const [message,detail] of [
+    ['缺少 Loopit Runtime','缺少 Loopit Runtime'],
+    ['存档与验收记录不符，停止操作：/test-private-game','存档与验收记录不符，停止操作：…'],
+    ['test-private-message ECONNRESET HTTP 500','… ECONNRESET HTTP 500'],
   ]){
     const diagnostic=validationDiagnostic('publish',new Error(message))
-    assert.deepEqual(diagnostic,{tool:'loopit',command:'publish',reason:'validation',code})
+    assert.deepEqual(diagnostic,{tool:'loopit',command:'publish',reason:'validation',detail})
     assert.equal(uncertainUpload(diagnostic),false)
   }
-  assert.deepEqual(validationDiagnostic('test-private-step','test-private-arg'),
-    {tool:'loopit',command:'unknown',reason:'validation',code:'validation_failed'})
 })
 
 test('只对结果未明的上传进入提交核对，明确拒绝优先于含混错误',()=>{
@@ -135,5 +151,6 @@ test('只对结果未明的上传进入提交核对，明确拒绝优先于含�
   assert.equal(may({tool:'pnpm',reason:'timeout'}),false)
   assert.equal(may({reason:'network',httpStatus:401}),false)
   assert.equal(may({reason:'validation',exitCode:1}),false)
+  assert.equal(may({reason:'network',exitCode:1,rejected:true}),false)
   assert.equal(may({}),false)
 })

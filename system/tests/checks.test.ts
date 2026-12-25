@@ -5,8 +5,8 @@ import { basename, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { audit, verify } from '../workshop/check.ts'
 import { installBase, pinnedFiles, restorePinned } from '../workshop/foundation.ts'
-import { repo } from '../workshop/files.ts'
-import { installedRoomCheck, roomIssues, verifyRoom } from '../workshop/roomCheck.ts'
+import { repo, sha } from '../workshop/files.ts'
+import { RoomCheckError, installedRoomCheck, roomIssues, verifyRoom } from '../workshop/roomCheck.ts'
 import { SetupError, environmentFailure, run, safeLine } from '../workshop/runtime.ts'
 import { writeProbe } from './probe.ts'
 
@@ -53,7 +53,7 @@ test('audit checks only the pinned foundation, the release materials and the sta
   writeFileSync(manifest, original.replace('&& pnpm test ', '&& '))
   assert.throws(() => audit(cwd), /构建与测试入口/)
   writeFileSync(manifest, original)
-  for (const part of ['src/continuity.ts','src/presence.ts','server/presence.ts','server/shared/pose.ts','server/capacity.test.ts',
+  for (const part of ['src/continuity.ts','src/presence.ts','server/presence.ts','server/shared/pose.ts',
     'backend/src/handler.ts','backend/dock.indexes.json','server/cloudSave.ts']) {
     const file = join(cwd, part), body = readFileSync(file)
     rmSync(file)
@@ -110,6 +110,19 @@ test('changed foundation files are compared byte for byte and restored in place,
   assert.deepEqual(readdirSync(join(cwd, '..', 'elsewhere')), [])
 })
 
+test('each game sets its own room size: nothing in the foundation or its guide fixes or checks a number', t => {
+  const cwd = fresh(t), rules = join(cwd, 'server/rules.ts'), body = readFileSync(rules, 'utf8')
+  writeProbe(cwd)
+  for (const size of ['1', '3', '40']) {
+    writeFileSync(rules, body.replace('maxPlayers: 255,', 'maxPlayers: ' + size + ','))
+    assert.ok(readFileSync(rules, 'utf8').includes('maxPlayers: ' + size + ','))
+    audit(cwd)
+  }
+  assert.ok(!existsSync(join(cwd, 'server/capacity.test.ts')))
+  for (const file of [join(cwd, 'INTEGRATION.md'), ...['create', 'integrate'].map(name => join(repo, 'method/prompts', name + '.md'))])
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /\d+ 人|\d+ 个(座位|独立客户端)|MAX_PLAYERS_PER_ROOM/, file)
+})
+
 test('the pinned list matches the foundation and INTEGRATION.md and covers both RoomKits', () => {
   const base = join(repo, 'method/foundation/1214')
   const doc = readFileSync(join(base, 'INTEGRATION.md'), 'utf8')
@@ -121,6 +134,25 @@ test('the pinned list matches the foundation and INTEGRATION.md and covers both 
     for (const file of readdirSync(join(base, dir))) assert.ok(pinnedFiles.includes(dir + '/' + file), dir + '/' + file)
   for (const file of ['src/Game.tsx', 'src/view.ts', 'src/App.tsx', 'server/rules.ts', 'server/shared/protocol.ts'])
     assert.ok(!pinnedFiles.includes(file), file)
+})
+
+// 昵称、连接和房间都用平台原版。升级时整套替换，同时改这里的摘要和 README 里的版本。
+test('both RoomKits are the platform originals shipped with Creator 0.2.19', () => {
+  const base = join(repo, 'method/foundation/1214')
+  const rows = ['server/room', 'src/room'].flatMap(dir => readdirSync(join(base, dir)).sort()
+    .map(file => dir + '/' + file + ' ' + sha(readFileSync(join(base, dir, file)))))
+  assert.equal(sha(rows.join('\n')), '54ea193111370b04132f2dada38de422b12993298c1f63267ce261cd6f8511e4')
+})
+
+test('INTEGRATION.md points to the shop and experiment guides instead of repeating them', () => {
+  const base = join(repo, 'method/foundation/1214')
+  const doc = readFileSync(join(base, 'INTEGRATION.md'), 'utf8')
+  for (const [file, detail] of [['guides/commerce.md', 'withCommerce'], ['guides/experiment.md', 'nativeTrialData']]) {
+    assert.ok(doc.includes('](' + file + ')'), file)
+    assert.ok(readFileSync(join(base, file), 'utf8').includes(detail), detail)
+    assert.ok(!doc.includes(detail), detail)
+  }
+  assert.doesNotMatch(doc, /data-lp-(stick|action|single)/)
 })
 
 function roomTool(t:TestContext) {
@@ -177,6 +209,47 @@ process.exit(1)`)
   writeFileSync(join(work, 'check-room.mjs'), "console.log('TWO-PLAYER CHECK PASSED')")
   process.env.CONTENT_RSI_V4_ROOM_CHECK = join(work, 'check-room.mjs')
   await assert.rejects(verifyRoom(work, signal, () => {}), SetupError)
+})
+
+test('a failed room check hands the repair redacted errors, game stack frames and source lines', async t => {
+  const { dir, work, use } = roomTool(t)
+  const signal = new AbortController().signal
+  mkdirSync(join(work, 'server'))
+  writeFileSync(join(work, 'server/game.ts'), 'export class Game {\n  onJoin(client) {\n    this.players.get(client.id).seat = 1\n  }\n}\n')
+  writeFileSync(join(work, 'vite.config.ts'), 'export default {}\n')
+  const root = realpathSync(work)
+  use('stack', `const root = ${JSON.stringify(root)}
+console.error("TypeError: Cannot set properties of undefined (setting 'seat') token=private-value")
+console.error('    at Game.onJoin (' + root + '/server/game.ts:3:35)')
+console.error('    at Room._onJoin (' + root + '/node_modules/@colyseus/core/build/Room.js:500:12)')
+console.error('    at file://' + ${JSON.stringify(dir)} + '/toolkit/vite.config.ts:9:1')
+console.error('    at process.processTicksAndRejections (node:internal/process/task_queues:95:5)')
+console.error('    at Game.onJoin (' + root + '/server/game.ts:3:35)')
+console.error('Error: client B could not read /Users/someone/.loopit/profile.json')
+console.log('seat ready')
+console.log('TWO-PLAYER CHECK FAILED')
+process.exit(1)`)
+  const failed = await verifyRoom(work, signal, () => {}).catch(e => e)
+  assert.ok(failed instanceof RoomCheckError)
+  assert.match(failed.message, /^Loopit 官方房间检查未通过。\[room_check_failed\]/)
+  assert.equal(failed.detail, [
+    "TypeError: Cannot set properties of undefined (setting 'seat') token [已隐藏]",
+    '  at Game.onJoin (server/game.ts:3:35)',
+    '    > 3 | this.players.get(client.id).seat = 1',
+    'Error: client B could not read …/profile.json',
+    'TWO-PLAYER CHECK FAILED',
+    '  （省略 3 条依赖或运行时内部的调用）',
+  ].join('\n'))
+  for (const hidden of [root, dir, '/Users/someone', 'private-value', 'node_modules', 'seat ready'])
+    assert.ok(!failed.detail.includes(hidden), hidden)
+
+  // Rule findings keep their summary and also hand over the located source line.
+  use('rule', `console.error('[room_set_interval] server/game.ts:2 setInterval in room')
+console.log('TWO-PLAYER CHECK FAILED')
+process.exit(1)`)
+  const rule = await verifyRoom(work, signal, () => {}).catch(e => e)
+  assert.match(rule.message, /\[room_set_interval\] server\/game\.ts:2 /)
+  assert.match(rule.detail, /^\[room_set_interval\] server\/game\.ts:2 setInterval in room\n    > 2 \| onJoin\(client\) \{/)
 })
 
 test('the room check comes from the toolkit or an absolute override, and missing tools are setup errors', t => {

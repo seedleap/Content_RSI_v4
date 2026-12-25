@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
-import { checkSharedScene } from './presence.ts'
+import { checkNicknames, checkSharedScene } from './presence.ts'
 import { checkQa } from './qa.ts'
 import { repo, digestSource } from '../workshop/files.ts'
 import { cleanEnv } from '../workshop/runtime.ts'
@@ -38,8 +38,14 @@ function installMocks(){
 export npm_config_store_dir="$(dirname "$0")/store"
 exec "$(dirname "$0")/real-pnpm" "$@"
 `,{mode:0o700})
+  const scripts=join(env.HOME,'.codex/skills/claude-control-hub/scripts')
+  mkdirSync(scripts,{recursive:true})
+  writeFileSync(join(scripts,'hub.mjs'),`
+import {mockOpus} from ${JSON.stringify(new URL('./probe.ts',import.meta.url).href)}
+await mockOpus(${JSON.stringify(review)},${JSON.stringify(root)})
+`)
   writeFileSync(join(root,'codex'),`#!${process.execPath} --experimental-strip-types
-import(${JSON.stringify(new URL('./probe.ts',import.meta.url).href)}).then(({mockCodex})=>mockCodex(${JSON.stringify(review)}))
+import(${JSON.stringify(new URL('./probe.ts',import.meta.url).href)}).then(({mockCodex})=>mockCodex())
 `,{mode:0o700})
   // Stands in for the Creator toolkit script. It only runs on the installed acceptance copy.
   writeFileSync(env.CONTENT_RSI_V4_ROOM_CHECK,`const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict')
@@ -129,11 +135,12 @@ let viewer:{stop:()=>void}|undefined
 try{
   installMocks()
   viewer=fakeReview(env.CONTENT_RSI_V4_REVIEW_PROFILE,join(root,'probe.json'))
-  // The machine dies in round one, the connection drops in round two and Ctrl+C
+  // The machine dies in round one, the connection drops during integration and Ctrl+C
   // stops the repair. Each time `resume` continues the same game in the same
   // session and workspace, until the single repair passes the real checks.
   writeFileSync(join(root,'interrupts'),'create kill\nintegrate drop\nrepair sigint\n')
-  const crashed=start('make',review,'--local-only')
+  // The recorded --blind carries through every resume below.
+  const crashed=start('make',review,'--local-only','--blind')
   assert.equal(crashed.signal,'SIGKILL')
   const [gameId,...others]=readdirSync(games)
   assert.deepEqual(others,[])
@@ -160,6 +167,7 @@ try{
   assert.equal(game.repairs,1)
   assert.equal(game.threadId,session)
   assert.equal(game.publication,'local-only')
+  assert.equal(game.localOnly,true)
   assert.equal(game.current.digest,digestSource(join(home,'current')))
   assert.deepEqual(readdirSync(games),[gameId])
   const history=readFileSync(turns,'utf8')
@@ -181,7 +189,7 @@ try{
   assert.ok(game.acceptance.tool.includes('双端独立进入同一房间'))
   const events=readFileSync(join(home,'runs',ledger(gameId).run.runId,'events.jsonl'),'utf8')
   // Frames seen before the crash count toward round one's viewing record.
-  assert.match(events,/首轮看到测评画面 24 张，连续播放 1:00 \/ 全长 1:15/)
+  assert.match(events,/首轮看到测评画面 2 张，连续播放 0:00 \/ 全长 0:12/)
   assert.match(events,/盲玩报告已保存，交给原会话处理/)
   assert.match(events,/原会话按盲玩反馈改动了作品，接着验收/)
   assert.equal(game.blind.status,'played')
@@ -198,7 +206,7 @@ try{
   for(const cwd of [project,join(project,'server')]){
     execFileSync('pnpm',['install','--offline','--frozen-lockfile','--ignore-scripts'],{cwd,env:{...env,CI:'true'}})
   }
-  await checkSharedScene(project,env.HOME)
+  await Promise.all([checkSharedScene(project,env.HOME), checkNicknames(project,env.HOME)])
 
   const interrupted=cli(1,'publish',game.gameId)
   assert.equal(interrupted.publication,'incomplete')
@@ -207,6 +215,7 @@ try{
   assert.equal(interrupted.releases.prod,null)
   const pending=cli(0,'status',game.gameId)
   assert.equal(pending.current.digest,game.current.digest)
+  assert.equal(pending.localOnly,true)
   assert.equal(pending.cover.source,'ai')
   assert.equal(readFileSync(turns,'utf8'),history+'cover\n')
   assert.deepEqual(readFileSync(calls,'utf8').trim().split('\n'),[
@@ -214,6 +223,8 @@ try{
   ])
   const completed=cli(0,'publish',game.gameId)
   assert.equal(completed.publication,'live')
+  assert.equal(completed.localOnly,false)
+  assert.equal(cli(0,'status',gameId).localOnly,false)
   const {staging,prod}=completed.releases
   assert.equal(staging.coverDigest,prod.coverDigest)
   assert.equal(staging.coverDigest,pending.cover.digest)

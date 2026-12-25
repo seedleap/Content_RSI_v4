@@ -1,8 +1,10 @@
 import { execFile } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
-import { CommandFailure } from './diagnostics.ts'
+import { CommandFailure, releaseResult } from './diagnostics.ts'
+import type { ReleaseTags } from './revs.ts'
 
 export type Target = 'staging' | 'prod'
 export type Json = Record<string, any>
@@ -37,6 +39,29 @@ export function project(source:string) {
     taskId:data.base_task_id == null ? undefined : id(data.base_task_id,'提交任务编号')
   }
 }
+export function verifyReleaseLink(source:string,state:{projectId?:string,taskId?:string,deliveryTaskId?:string,baseTaskId?:string|null}){
+  const link=project(source)
+  check(link.projectId===state.projectId && !!state.taskId && state.taskId===state.deliveryTaskId &&
+    state.taskId===link.taskId && state.taskId!==state.baseTaskId,'交付任务与提交不符')
+}
+
+// A fresh delivery may already be visible. Never infer that from the workspace link.
+export function publicBeforeRelease(raw:string,base:{projectId?:string,taskId?:string},next:{projectId?:string,taskId?:string}){
+  const doc=parse(raw)
+  const results=Array.isArray(doc)?doc:doc?.results??doc?.games
+  check(Array.isArray(results) && results.length===1,'需要且仅接受一份发布回执')
+  const row=results[0], pub=row?.publication
+  const task=pub?.task_id??pub?.taskId??row?.task_id??row?.taskId
+  check(base.projectId && base.projectId===next.projectId && task && next.taskId!==base.taskId,'发布项目不符')
+  if(task===base.taskId){
+    check(verifyReceipt(raw,base).status==='live','原项目已有待审版本，停止改版')
+    return 'baseline'
+  }
+  const current=verifyReceipt(raw,next)
+  check(pub.visibility==='public' && (pub.allow_remix??pub.allowRemix)===false &&
+    pub.allow_remix!==true && pub.allowRemix!==true,'平台回执不是公开发布')
+  return current.status
+}
 // Creator writes the public binding before uploading. Never archive the private Dock receipt.
 export function dockBound(source:string, projectId:string, functionUrl:string) {
   try {
@@ -47,9 +72,12 @@ export function dockBound(source:string, projectId:string, functionUrl:string) {
       binding.formal?.functionUrl===functionUrl
   } catch { return false }
 }
-export function inspectSource(source:string) {
+export function inspectSource(source:string, options?:{singleProd?:boolean}) {
   check(!existsSync(join(source,'.loopit/local')), '隔离工作区不应带有原项目绑定')
-  for (const path of ['package.json','pnpm-lock.yaml','server/package.json','server/pnpm-lock.yaml','public/colyseus.json']) {
+  const required = options?.singleProd
+    ? ['package.json','pnpm-lock.yaml']
+    : ['package.json','pnpm-lock.yaml','server/package.json','server/pnpm-lock.yaml','public/colyseus.json']
+  for (const path of required) {
     regular(join(source,path),path)
   }
   const file = join(source,'README.md')
@@ -60,11 +88,30 @@ export function inspectSource(source:string) {
 
 // 仅传入必要环境。Loopit 自行读取显式账号，构建过程不传递 Loopit 授权。
 const exec=promisify(execFile)
+// A fresh release HOME has no pnpm store. Share only an existing user-owned cache,
+// never the profile, credentials, npm configuration, or writable hard links to packages.
+export function installEnv(home=homedir(),platform:string=process.platform):Record<string,string> {
+  const options:Record<string,string>={npm_config_fetch_retries:'1',npm_config_fetch_timeout:'45000',
+    npm_config_fetch_retry_mintimeout:'2000'}
+  if(platform!=='darwin'||!isAbsolute(home)||!process.getuid)return options
+  const store=join(home,'Library/pnpm/store')
+  try{
+    for(const dir of [store,join(store,'v10')]){
+      const st=lstatSync(dir)
+      if(!st.isDirectory()||realpathSync(dir)!==dir||st.uid!==process.getuid()||(st.mode&0o022))return options
+    }
+    return {...options,npm_config_store_dir:store,npm_config_package_import_method:'copy',npm_config_verify_store_integrity:'true'}
+  }catch{return options}
+}
 export function commands(home:string, temp:string, signal?:AbortSignal, binary=process.env.CONTENT_RSI_V4_LOOPIT_BIN,
-  tags?:{VITE_RSI_CREATIVE_REV:string,VITE_RSI_PUBLICATION_REV:string}) {
+  tags?:ReleaseTags, options?:{optionalServer?:boolean}) {
   if(binary!==undefined) check(isAbsolute(binary),'CONTENT_RSI_V4_LOOPIT_BIN 必须是可执行文件的绝对路径')
   const env={...tags,PATH:process.env.PATH, LANG:process.env.LANG, HOME:temp, CI:'true', TMPDIR:process.env.TMPDIR}
   async function run(cwd:string, tool:'pnpm'|'loopit', args:string[]) {
+    let releaseProject:string|undefined
+    if(tool==='loopit'&&args[0]==='release'){
+      try{releaseProject=project(cwd).projectId}catch{} // Optional, never confer authority.
+    }
     const start=performance.now()
     const deadline=AbortSignal.timeout(args[0].startsWith('deploy-')?1_500_000:1_200_000)
     const stop=signal?AbortSignal.any([signal,deadline]):deadline
@@ -72,14 +119,17 @@ export function commands(home:string, temp:string, signal?:AbortSignal, binary=p
     try {
       stop.throwIfAborted()
       result=await exec(tool==='loopit' && binary ? binary : tool,args,{
-        cwd, signal:stop, env:tool==='loopit' ? {...env,LOOPIT_HOME:home,LOOPIT_NO_BROWSER:'1'} : env,
+        cwd, signal:stop, env:tool==='loopit' ? {...env,LOOPIT_HOME:home,LOOPIT_NO_BROWSER:'1'}
+          : args[0]==='install' ? {...env,...installEnv()} : env,
         encoding:'utf8', maxBuffer:8*1024*1024, killSignal:'SIGKILL'
       })
     } catch (e) {
       const stopped=!stop.aborted ? undefined : deadline.aborted&&stop.reason===deadline.reason ? 'timeout' : 'interrupted'
-      throw new CommandFailure(tool,args[0],performance.now()-start,e,stopped)
+      throw new CommandFailure(tool,args[0],performance.now()-start,e,stopped,releaseProject)
     }
     // 部分版本的工具将错误放在 JSON 中，进程仍正常退出。
+    if(tool==='loopit' && args[0]==='release' && releaseResult(result.stdout,releaseProject))
+      throw new CommandFailure(tool,'release',performance.now()-start,{code:0,stdout:result.stdout},'command',releaseProject)
     if(tool==='loopit' && (args[0]==='publish'||args[0].startsWith('deploy-'))){
       let response
       try { response=parse(result.stdout) } catch { response=null }
@@ -92,7 +142,9 @@ export function commands(home:string, temp:string, signal?:AbortSignal, binary=p
   }
   return {
     async build(cwd:string) {
-      for(const folder of [cwd,join(cwd,'server')]) {
+      const folders=options?.optionalServer && !existsSync(join(cwd,'server/package.json'))
+        ? [cwd] : [cwd,join(cwd,'server')]
+      for(const folder of folders) {
         await run(folder,'pnpm',['install','--prefer-offline','--frozen-lockfile','--prod=false'])
       }
       await run(cwd,'pnpm',['run','build'])

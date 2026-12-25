@@ -47,41 +47,16 @@ def pid(value):
         raise Problem('项目 ID 无效') from None
 
 
-def legacy_binding(d,name):
-    # 旧档只建立项目归属，不能用作正式发布权限或当前版本证明。
-    require(not (d/'origin').is_symlink() and (d/'current').is_dir()
-            and not (d/'current').is_symlink(),'旧作缺少独立源码目录')
-    src=read(d/'origin/record.json','旧作原始记录')
-    project=pid(src.get('projectId'))
-    require(src.get('gameId')==name and project!=src.get('stagingId'),'旧作项目不一致')
-    result=dict(game=name,project=project,scope='legacy_project_only',localOnly=True,
-                holds=src.get('holds') or [],originRelease=src.get('releaseId'))
-    if (d/'origin/verified.json').exists():
-        proof=read(d/'origin/verified.json','旧作回拉记录').get('prod',{})
-        require(isinstance(proof,dict) and proof.get('stable') is True,'旧作回拉未稳定')
-        first,last=[proof.get(k,{}).get('publication',{}) for k in ('first','second')]
-        require(all(x.get('state')=='live' and x.get('visibility')=='public' and x.get('projectId')==project
-                    and x.get('taskId') for x in (first,last)) and first['taskId']==last['taskId'],'旧作两次公开核验未匹配')
-        result.update(task=last['taskId'],checked=proof.get('checked'),scope='legacy_snapshot')
-    else:
-        g=read(d/'game.json','旧作登记')
-        a=g.get('adoption') or {}
-        require(g.get('gameId')==name and g.get('status')=='ready' and a.get('projectId')==project and
-                a.get('stagingId')==src.get('stagingId'),'旧作登记与原始记录不一致')
-    return result
-
-
-def binding(name,allow_legacy=False,*,publishing=False):
+def binding(name,*,publishing=False):
     require(re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}',name),'作品编号无效')
     d = GAMES/name
     require(not d.is_symlink() and not (d/'releases').is_symlink(), '作品路径异常')
-    if allow_legacy and (d/'origin/record.json').exists() and not (d/'releases').exists() and not (d/'releases.jsonl').exists():
-        return legacy_binding(d,name)
     g = read(d/'game.json','作品记录')
     require(g.get('gameId')==name and g.get('status')=='ready' and isinstance(g.get('current'),dict),'作品尚未签收')
     prod=read(d/'releases/prod.json','prod 回执')
     receipts=[('prod',prod)]
-    if publishing:
+    stage=None
+    if publishing and (d/'releases/staging.json').exists():
         stage=read(d/'releases/staging.json','staging 回执')
         receipts.append(('staging',stage))
     for target,r in receipts:
@@ -91,7 +66,7 @@ def binding(name,allow_legacy=False,*,publishing=False):
         require(all(r.get(k) and g['current'].get(k)==r[k] for k in ('runId','methodId','digest')),
                 target+' 与当前成品不一致')
     pid(prod['projectId'])
-    if publishing:
+    if publishing and stage is not None:
         require(prod['profile']!=stage['profile'] and prod['projectId']!=pid(stage['projectId'])
                 and prod.get('coverDigest') and prod.get('coverDigest')==stage.get('coverDigest')
                 and prod.get('listingDigest')==stage.get('listingDigest'),'两端回执冲突')
@@ -113,6 +88,24 @@ def approved(project):
         and not re.search('uid|identity|name|token|phone|email|address|(^|_)id($|_)|chat|message',k)
         and v in ('bool','int','number') for k,v in fields.items()),'字段授权格式或类型无效')
     return fields
+
+
+def legacy_candidate_events(data,game):
+    """A legacy file copied to the root can describe events, never authorize new fields."""
+    require(isinstance(data,dict) and type(data.get('schema')) is int and data['schema']==1
+            and 'events' not in data and 'schemaVersion' not in data and data.get('game')==game,
+            '旧根清单的作品或版本不符')
+    rows=[data.get(k) for k in ('load','firstInput','coreLoop')]
+    for k in ('milestones','extra'):
+        require(isinstance(data.get(k,[]),list),'旧根清单分区无效')
+        rows.extend(data.get(k,[]))
+    names=[]
+    for row in rows:
+        require(isinstance(row,dict) and all(isinstance(row.get(k),str) and
+                re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]{0,127}',row[k]) for k in ('event','element')),
+                '旧根清单事件或元素无效')
+        names.append(row['event']+':'+row['element'])
+    return list(dict.fromkeys(names))
 
 
 def registration_info(d,project):
@@ -138,6 +131,11 @@ def registration_info(d,project):
         return dict(registry='legacy',registrySource='record/telemetry.json',fields=[],
                     primaryEvent=primary,eventCount=len(events),eventExamples=events[:8])
     data=read(f,'埋点清单')
+    if 'events' not in data and data.get('schema')==1:
+        events=legacy_candidate_events(data,d.name)
+        c=data['coreLoop']
+        return dict(registry='legacy',registrySource='telemetry.json',fields=[],
+                    primaryEvent=c['event']+':'+c['element'],eventCount=len(events),eventExamples=events[:8])
     require(isinstance(data.get('events'),list),'清单格式有误')
     extra=approved(project)
     out=[]
@@ -234,6 +232,11 @@ def validate_experiment(x,for_plan):
                 re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_-]{0,63}',metric[k]) for k in ('event','element'))
                 and type(metric.get('seconds')) is int and 0<metric['seconds']<=86400,
                 '可选自动计算需要 event、element 及分配后同访观察秒数 seconds')
+        if metric.get('outcomeVersion')==2:
+            miss=metric.get('missElement')
+            require(type(metric['outcomeVersion']) is int and x['unit']=='room' and isinstance(miss,str)
+                    and re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}',miss) and miss!=metric['element'],
+                    '双终局用于按房实验，请声明同名事件下互斥的成功与失败元素')
     if not for_plan:return x
     for k in ('change','primary'):
         require(isinstance(x.get(k),str) and x[k].strip(),'检查实验卡字段 '+k)
@@ -369,7 +372,7 @@ def main():
     ap.add_argument('--until',help='UTC+8 截止整点 YYYYMMDDHH，右端不含')
     ap.add_argument('--source',choices=['feed','all'],default='feed',help='data 默认推荐流，all 用于全入口核对')
     ap.add_argument('--event',help='只展开一个游戏事件，支持 事件:元素')
-    ap.add_argument('--assess',action='store_true',help='已复核线上版本与入组完整性的按人等分二项实验，计算序贯提示')
+    ap.add_argument('--assess',action='store_true',help='按预登记的 sequential_binary 计算按人二项序贯提示')
     ap.add_argument('--path',help='按同访次追踪 2 至 6 个事件，逗号分隔，每项为事件或事件:元素')
     ap.add_argument('--field',help='仅汇总已登记的白名单数值，配合 data --event')
     ap.add_argument('--page',type=int,default=1,help='data 事件排行页，每页 8 项')
@@ -393,7 +396,7 @@ def main():
     if a.action=='scope':return scope()
     if a.action=='doctor':return provider({'action':'doctor'})
     require(bool(a.game)!=bool(a.project),'请只指定一个作品编号或 --project')
-    b=binding(a.game,allow_legacy=True,publishing=a.action=="plan") if a.game else dict(project=pid(a.project),scope='project_only')
+    b=binding(a.game,publishing=a.action=="plan") if a.game else dict(project=pid(a.project),scope='project_only')
     if a.action=='identify':
         require(a.game and not (a.card or a.event or a.path or a.field),'identify 只使用本地作品编号')
         try:reg=registration_info(GAMES/a.game,b['project'])
@@ -431,7 +434,7 @@ def main():
         require(c.get('project',b['project'] if a.action=='plan' else None)==b['project'],'实验卡与正式项目不一致')
         if a.action=='plan':
             require(c.get('gameId',a.game)==a.game,'实验卡的作品编号不一致，跨作品请另建草稿并引用原卡')
-            require(a.game and (b.get('release') or b.get('localOnly')) and
+            require(a.game and b.get('release') and
                     b.get('release')==c.get('baseRelease',b.get('release')),'须按作品编号核对当前基础版')
             return dict(status='local_check_only',binding=b,trial=dict(id=c['id'],unit=c['unit'],**allocation(c)),
                     experiments=[dict(id=x['id'],unit=x['unit'],maxUnits=x.get('maxUnits'),maxPeople=x.get('maxPeople'),extendedBudget='budgetException' in x,**allocation(x)) for x in components(c)],
@@ -440,7 +443,6 @@ def main():
                         planHash=hashlib.sha256(json.dumps(c,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest(),
                         next='请在创建实验副本前指定 endsAt 或 maxDays，达到样本上限不会自动停流。'
                              if not ('endsAt' in c or 'maxDays' in c) else
-                             '旧作只支持本地改版，保留原项目和版本差异。' if b.get('localOnly') else
                              '核对在服实验和实际公开成品，再决定是否改版。')
         parts=list(components(c))
         require(len(parts)==1 or a.id,'并行实验用 --id 指定要回读的一项')
@@ -481,8 +483,8 @@ def main():
         require(not a.card,'data 不接受实验卡')
     q=provider(req)
     if a.assess:
-        require(a.game and not b.get('localOnly') and c.get('unit')=='user' and
-                c.get('metric') and c.get('baseline') and c.get('mdePp'),'仅支持已登记基线和 MDE 的独立按人二项指标')
+        require(a.game and c.get('unit')=='user' and c.get('metric') and c.get('baseline') and c.get('mdePp'),
+                '请核对按人预登记协议')
         archive=GAMES/a.game/'revisions'
         path=Path(a.card).resolve()
         require(path.parent.parent==archive.resolve() and path.name=='card.json','请使用验收后生成的冻结卡')

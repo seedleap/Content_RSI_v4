@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse,datetime as dt,hashlib,json,os,subprocess,sys
 from uuid import UUID
 from feedback import Problem,read,require,card,components
+from iteration_policy import open_blocks
 
 UTC=dt.timezone.utc
 def timestamp(s):
@@ -40,7 +41,9 @@ def due(c,policy,report,now):
     if policy.get('sample') and q.get('sampleProgress',{}).get('reportedLimitReached') is True:
         reasons.append('sample')
     if q.get('status')!='ok' or q.get('blocks'):
-        if policy.get('anomaly') and (q.get('pendingKind')!='not_closed'):
+        # 与 evaluate 同口径：未封口、只差组别成熟都是正常等待，不算质量异常。
+        waiting=q.get('pendingKind')=='not_closed' or q.get('status')=='partial' and q.get('blocks') and not open_blocks(q)
+        if policy.get('anomaly') and not waiting:
             reasons.append('quality-'+str(q.get('pendingKind') or q.get('status')))
         return reasons
     if policy.get('boundary') and c.get('analysisPlan',{}).get('method')=='sequential_binary' and q.get('attribution')=='verified_visit_marker' and q.get('blocks')==[]:

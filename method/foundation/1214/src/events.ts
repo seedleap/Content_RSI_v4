@@ -41,6 +41,16 @@ function label(v: unknown): v is string {
 type Split = {arms:readonly string[], weights:readonly number[]}
 const defaultSplit:Split={arms:['A','B'],weights:[1,1]}
 const plans=new Map<string,Split>()
+// Only generated trial clients register outcome routes. Gameplay never supplies room or bucket keys.
+type OutcomeRoute = {id:string,epoch:string,revision:string,unit:'room'|'user',event:string,element:string,missElement?:string}
+const routes = new Map<string,OutcomeRoute>()
+export function registerTrialOutcome(route:OutcomeRoute) {
+  const key=JSON.stringify([route.id,route.revision,route.epoch,route.unit])
+  const old=routes.get(key)
+  if(old && (old.event!==route.event || old.element!==route.element || old.missElement!==route.missElement))
+    throw Error('实验结果事件定义冲突')
+  routes.set(key,{...route})
+}
 const split=(id:string)=>plans.get(id)??defaultSplit
 export function registerSplit(id:string,arms:readonly string[],weights:readonly number[]){
   const plan={arms:[...arms],weights:[...weights]}
@@ -244,10 +254,31 @@ export function createGameEvents(report: (event: Event) => unknown,
   let connection: Connection | undefined, mode = '', lastRoom: string | undefined, playedRoom: string | undefined
   const rooms = new Set<string>(), milestones = new Set<string>()
   const recent: number[] = [], trialRecent = new Map<string,number[]>()
+  // The first business call immediately following a confirmed action can use
+  // the existing result reserve. Never buffer events or replay a stale context.
+  let detail: object | undefined
+  function reserveDetail() {
+    const turn = detail = {}
+    queueMicrotask(() => { if (detail === turn) detail = undefined })
+  }
   let trackError: string | undefined
   let user: string | undefined, trialError: string | undefined, opening = false, ready = false
   const owners = new Map<string, TrialOwner>()
-  const pages = new Map<string,{scope:string, user:string, room?:string, seq:number, at:number, locked:boolean, preSeat:boolean, blocked?:string|null}>()
+  type Binding = {scope:string, user:string, room?:string, seq:number, at:number, locked:boolean, preSeat:boolean, blocked?:string|null,
+    result?:{event:string,element:string,missElement?:string,fields:Raw}}
+  const pages = new Map<string,Binding>()
+  function outcome(event:string,element:string) {
+    if (!coreTag || !user || !routes.size || (!live && !ended)) return
+    let match:Raw|undefined
+    for (const page of pages.values()) {
+      const result=page.result
+      if (!result || page.locked || page.user!==user || (page.room && page.room!==lastRoom) ||
+          result.event!==event || (result.element!==element && result.missElement!==element)) continue
+      if (match) return // Ambiguous parallel trials must not duplicate a business receipt.
+      match=result.fields
+    }
+    return match
+  }
   function allowed(beforeSeat=false) {
     try { return canReport(ended,beforeSeat) === true } catch { return false }
   }
@@ -257,7 +288,9 @@ export function createGameEvents(report: (event: Event) => unknown,
 
   function emit(eventType: string, elementId: string, raw: Raw = {}, versioned = false) {
     try {
-      const data = versioned ? raw : coreTag && coreEvents.has(eventType) ? { ...raw, creative_rev: coreTag } : eventRaw(raw)
+      const link = versioned ? undefined : outcome(eventType,elementId)
+      const data = link ? { ...raw, ...link } :
+        versioned ? raw : coreTag && coreEvents.has(eventType) ? { ...raw, creative_rev: coreTag } : eventRaw(raw)
       const result = report({ eventType, elementId, elementType: 'game', raw: data })
       if (result && typeof result === 'object') void Promise.resolve(result).catch(() => {})
       // The runtime acknowledges local acceptance synchronously. This never proves ingestion.
@@ -269,6 +302,7 @@ export function createGameEvents(report: (event: Event) => unknown,
     if (Number.isFinite(at)) emit(type, 'game', { ...raw, at_ms: Math.round(at), clock_origin: 'navigation' })
   }
   function observe(s: State) {
+    detail = undefined
     live = ended = false
     user = typeof s.trialUser==='string' && s.trialUser.trim()===s.trialUser &&
       !/^(?:anon|guest|null$|undefined$|unknown$|0$)|[\p{Cc}\p{Cs}]/iu.test(s.trialUser) ? s.trialUser : undefined
@@ -328,7 +362,7 @@ export function createGameEvents(report: (event: Event) => unknown,
       return events.track(eventType,elementId,packet)
     },
     // 组件卸载或控制条件切换后，即使旧回调仍存活也不可沿用上一个快照的权限。
-    suspend() { live = ended = opening = false; user = undefined },
+    suspend() { live = ended = opening = false; user = undefined; detail = undefined },
     // One client per registered trial across preview, seating and UI remounts.
     keepTrial<T extends TrialOwner>(id:string,create:()=>T):T {
       if (!owners.has(id)) owners.set(id,create())
@@ -340,6 +374,7 @@ export function createGameEvents(report: (event: Event) => unknown,
       if (!live || acted || !label(id) || !allowed()) return false
       acted = true
       emit('first_core_action', id)
+      reserveDetail()
       return true
     },
     milestone(id: string, occurrenceId = '') {
@@ -348,9 +383,12 @@ export function createGameEvents(report: (event: Event) => unknown,
       if (milestones.has(key)) return false
       milestones.add(key)
       emit('round_or_milestone', id)
+      reserveDetail()
       return true
     },
     track(eventType: string, elementId: string, raw: Raw = {}) {
+      const paired = eventType !== trial && detail !== undefined
+      if (paired) detail = undefined
       trackError = eventType === trial ? undefined : 'not_live'
       if (eventType === trial) trialError = 'trial_not_live'
       const packet = eventType === trial ? trialInput(raw,elementId) : undefined
@@ -404,8 +442,9 @@ export function createGameEvents(report: (event: Event) => unknown,
       if(key && !trialRecent.has(key))trialRecent.set(key,[])
       const window = key ? trialRecent.get(key)! : recent
       while (window.length && now - window[0] >= 60000) window.shift()
-      // 为关键结果和循环保留突发余量。分配链沿用各实验自己的限频。
-      const important=packet || resultKinds.has(eventType) || /^cycle_|^loop_/.test(eventType)
+      // 紧随首操或里程碑的详情及已绑定的结果共用原有余量，分配链按实验独立计数。
+      const important=packet || paired || resultKinds.has(eventType) || /^cycle_|^loop_/.test(eventType) ||
+        outcome(eventType,elementId) !== undefined
       const perSecond=important?10:8, perMinute=important?120:110
       if (!Number.isFinite(now) || window.length >= perMinute || (window.length >= perSecond && now - window[window.length - perSecond] < 1000)) {
         if (packet) trialError = 'trial_rate'
@@ -422,8 +461,9 @@ export function createGameEvents(report: (event: Event) => unknown,
         return true
       }
       // Reserve the sequence before calling the host. On uncertain delivery keep the original page revocable.
-      const current = {
+      const current:Binding = {
         scope:JSON.stringify([packet[names.experiment_id],packet.creative_rev,packet[names.allocation_epoch],packet.unit]),
+        result:binding?.result,
         user:user!,room:packet.unit==='room' ? lastRoom : undefined,seq:Number(packet.exp_seq),at:Number(packet.event_at),locked:false,
         preSeat:binding?.preSeat ?? beforeSeat,
         blocked:elementId===elements.assignment ? null : String(packet.opportunity_id),
@@ -435,7 +475,17 @@ export function createGameEvents(report: (event: Event) => unknown,
       }
       // A reentrant identity change may already have revoked this page.
       const pending=pages.get(page)
-      if (pending===current && !diagnostic(packet,phaseOf(elementId))) delete pending.blocked
+      if (pending===current && !pending.locked && !diagnostic(packet,phaseOf(elementId))) {
+        delete pending.blocked
+        const route=routes.get(pending.scope)
+        if (elementId===elements.assignment && route && coreTag) {
+          const fields:Raw={experiment_id:route.id,allocation_epoch:route.epoch,
+            assigned_arm:packet.assigned_arm,play_inst:page,publication_rev:coreTag,
+            creative_rev:coreEvents.has(route.event) ? coreTag : route.revision}
+          if (route.unit==='room') fields.rid=packet.rid
+          pending.result={event:route.event,element:route.element,missElement:route.missElement,fields}
+        }
+      }
       return true
     },
   }

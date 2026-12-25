@@ -19,15 +19,19 @@ type MotionOptions<Pose, Held, Frame> = {
   spawn: () => Pose
   /** 复用游戏的移动与碰撞。dt 为秒，held 仅代表当前仍在持续的输入。 */
   advance: (pose: Pose, held: Held | null, dt: number) => void
-  /** 只用真实房间帧，绝不把临时位置传给服务器。 */
-  // Optional presentation handoff. No coordinates are submitted by the scaffold.
+  /**
+   * 正式局的每一帧。首次转正式时 fromPractice 是试玩末位置，人物从这里接着走。
+   * 断线练习后恢复时也会传一次，此时位置仍以房间为准。底座不代传坐标，见 INTEGRATION.md 的“试玩转正式”。
+   */
   live: (nowMs: number, held: Held | null, fromPractice?: Pose) => Frame
 }
+
+type Attempt = {readonly practice: boolean; readonly pending: boolean}
 
 export function createPrejoinPractice<Input>(
   send: (input: Input) => void,
   onInputReset: (clear: () => void) => () => void,
-  play?: {readonly practice: boolean; readonly pending: boolean},
+  play?: Attempt,
 ) {
   let mode: ControlMode = 'blocked'
   let seated = false
@@ -143,6 +147,8 @@ export function createPrejoinPractice<Input>(
       if (seated && current() !== 'blocked') send(input)
     },
     reset() { resets++ },
+    // 转正式只换结算状态。控件绑定和按住的手指都留在同一个场景里。
+    attach(next?: Attempt) { play = next },
     canAct,
     submit,
     createMotion,
