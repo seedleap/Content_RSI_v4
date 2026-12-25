@@ -48,8 +48,8 @@ export function upgradeEvents(work:string,file=events) {
   copyFileSync(join(base,events),join(work,file))
   return true
 }
-// 固定文件整套与现行底座一致，或整套与 signed 一致，不能逐个文件混用。signed 是调用方已核对摘要和
-// 正式回执的签收快照。快照用的是埋点旧版时，候选可以换成现行版。
+// 固定文件整套与现行底座一致，或整套与 signed 一致，不能逐个文件混用。signed 是调用方已核对过的来源：
+// 新作是本作自存的底座，改版是已核对摘要和正式回执的签收快照。快照用的是埋点旧版时，候选可以换成现行版。
 export function assertPinned(dir:string, signed?:string) {
   let changed=changedPinned(dir)
   if(signed && changed.length){
@@ -65,11 +65,13 @@ export function assertPinned(dir:string, signed?:string) {
   if (changed.length) throw new Error('1214 底座缺少或改动了 '+changed.join('、')+'。这些文件须与底座原版一致，本作改动请写在 Game.tsx、view.ts、rules.ts 等玩法文件中')
 }
 // 验收前由工坊把改动过的固定文件放回原版，再照常验收，不单独占用返修。
-// 只沿真实目录逐级进入，原位置的软链接或目录只删除该项，不会写到副本以外。
-export function restorePinned(dir:string) {
+// 只沿真实目录逐级进入，原位置的软链接或目录只删除该项，不会写到副本以外。reference 是本作自存的底座，
+// 它可能早于某个固定文件，没有的不复原。
+export function restorePinned(dir:string, reference=base) {
   if (!lstatSync(dir).isDirectory()) throw new Error('工作副本不是普通目录')
-  const changed = changedPinned(dir)
-  const absent = ownedFiles.filter(name=>!lstatSync(join(dir,name),{throwIfNoEntry:false}))
+  const available = (name:string) => fingerprint(reference,name)!==undefined
+  const changed = changedPinned(dir,reference).filter(available)
+  const absent = ownedFiles.filter(name=>available(name) && !lstatSync(join(dir,name),{throwIfNoEntry:false}))
   for (const name of [...changed,...absent]) {
     let folder = dir
     for (const part of dirname(name).split('/')) {
@@ -79,9 +81,9 @@ export function restorePinned(dir:string) {
       else if (!entry.isDirectory()) throw new Error('底座目录 '+dirname(name)+' 被替换为文件或软链接')
     }
     rmSync(join(dir,name),{recursive:true,force:true})
-    copyFileSync(join(base,name),join(dir,name))
+    copyFileSync(join(reference,name),join(dir,name))
   }
-  assertPinned(dir)
+  assertPinned(dir,reference)
   return [...changed,...absent]
 }
 
@@ -92,12 +94,12 @@ export function foundationDigest() {
   return digestSource(base)
 }
 
-export function installBase(work:string) {
+export function installBase(work:string, from=base) {
   const dest=join(work,'loopit')
   if (lstatSync(dest,{throwIfNoEntry:false})) throw new Error('已有 loopit 目录，请在新的原型副本里接入')
   const temp=mkdtempSync(join(work,'.base-'))
   try {
-    copySource(base,temp)
+    copySource(from,temp)
     renameSync(temp,dest)
   } finally {
     rmSync(temp,{recursive:true,force:true})

@@ -12,7 +12,7 @@ import { canResume, resumePoint, resumeTurns } from '../workshop/resume.ts'
 import { RoomCheckError } from '../workshop/roomCheck.ts'
 import { SetupError } from '../workshop/runtime.ts'
 import { restoreSnapshot, snapshots } from '../workshop/snapshot.ts'
-import { foundationDigest } from '../workshop/foundation.ts'
+import { assertPinned, base, foundationDigest } from '../workshop/foundation.ts'
 import { copySource, digestSource, gamePath, repo, sha, writeJSON } from '../workshop/files.ts'
 import { checkHash, evidenceOf, logState, priorFoundations, readGame, readMethod, type Game } from '../workshop/ledger.ts'
 import { noteViewing } from '../review/record.ts'
@@ -161,6 +161,23 @@ function onFoundation(dir:string,g:Game,foundationHash:string){
   g.run.methodId=sha(JSON.stringify(old))
   logState(dir,g,'started')
 }
+// 自存底座之前就装好底座的旧作：只有建档时的摘要，没有自存的那份。
+function legacy(dir:string,hash:string){
+  const g=readGame(dir)
+  delete g.foundation
+  rmSync(join(dir,'foundation'),{recursive:true,force:true})
+  onFoundation(dir,g,hash)
+  return readGame(dir)
+}
+// 主目录更新底座后的样子：本作自存的一份和现行底座不同，work/ 里装的是自存的那份。
+function mainMoved(dir:string,name='src/commerce.ts'){
+  const g=readGame(dir), older='// 本作装的较早版本\n'
+  for(const root of ['foundation','work/loopit'])writeFileSync(join(dir,root,name),older)
+  g.foundation=digestSource(join(dir,'foundation'))
+  logState(dir,g,'started')
+  assert.notEqual(g.foundation,foundationDigest())
+  return older
+}
 // 只列当前底座登记的旧摘要。底座再次变化后名单为空，这组用例随之消失。
 for(const hash of priorFoundations())for(const stopped of ['before','after'] as const)
 test(`a production recorded on foundation ${hash.slice(0,8)} and stopped ${stopped} integration started still finishes`,async t=>{
@@ -172,6 +189,7 @@ test(`a production recorded on foundation ${hash.slice(0,8)} and stopped ${stopp
     return author(req)
   },passed),/integration dropped/)
   removeDraft(t,g.draft)
+  legacy(dir,hash)
   if(stopped==='before'){
     // Back to the sealed prototype, with no foundation in place yet.
     const sealed=readGame(dir)
@@ -188,24 +206,130 @@ test(`a production recorded on foundation ${hash.slice(0,8)} and stopped ${stopp
   assert.equal(done.status,'ready')
   assert.equal(readMethod(dir,done.run.methodId).foundationHash,hash)
 })
-// 停在接入或验收的旧底座作品，验收必定拒绝。续作须在派发模型之前就停下，且不再提示可续作。
-for(const stage of ['create','integrate','check'] as const)
-test(`a production on an unlisted foundation stopped at ${stage} is refused before any dispatch`,async t=>{
-  const {dir,g,author,stop,ledger}=setup(t)
+// 自存之前就装好底座的旧作，底座不同又没登记时验收必定拒绝。续作须在派发模型之前就停下，且不再提示可续作。
+for(const [stage,merged] of [['integrate',false],['check',false],['create',true],['check',true]] as const)
+test(`a ${merged?'merged ':''}production that installed an unlisted foundation before copies were kept is refused at ${stage}`,async t=>{
+  const {dir,g,author,stop,ledger}=setup(t,{merged})
   const halt=stop()
   await assert.rejects(runTurns(dir,g,halt.signal,noop,async req=>{
     const reply=await author(req)
     return req.phase===stage?halt.now():reply
   },async()=>halt.now()),/任务已停止/)
   removeDraft(t,g.draft)
-  const stopped=readGame(dir)
-  assert.equal(stopped.run.phase,stage==='create'?'create':'integrate')
-  assert.ok(canResume(dir,stopped))
-  onFoundation(dir,stopped,'0'.repeat(64))
-  const before=ledger()
-  assert.ok(!canResume(dir,readGame(dir)))
+  assert.equal(readGame(dir).run.phase,stage==='create'?'create':'integrate')
+  assert.ok(canResume(dir,readGame(dir)))
+  const old=legacy(dir,'0'.repeat(64)), before=ledger()
+  assert.ok(!canResume(dir,old))
   await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed),/底座已变化/)
   assert.deepEqual(ledger(),before)
+  assert.ok(!existsSync(join(dir,'foundation')))
+})
+
+for(const sealed of [false,true])
+test(`a two-round production ${sealed?'sealed':'stopped in round one'} before a foundation update integrates on the current one and keeps it`,async t=>{
+  const {dir,g,author,stop}=setup(t)
+  const halt=stop()
+  await assert.rejects(runTurns(dir,g,halt.signal,noop,async req=>{
+    const reply=await author(req)
+    return req.phase===(sealed?'integrate':'create')?halt.now():reply
+  },passed),/任务已停止/)
+  removeDraft(t,g.draft)
+  if(sealed){
+    // 旧流程在接入前比对摘要时停下：原型已封存，还没有工作副本。
+    rmSync(join(dir,'work'),{recursive:true})
+    const old=readGame(dir)
+    old.run.phase='create'
+    old.status='blocked'
+    logState(dir,old,'blocked')
+  }
+  const old=legacy(dir,'0'.repeat(64))
+  assert.ok(canResume(dir,old))
+  assert.ok(!existsSync(join(dir,'foundation')),'查状态只读，不自存')
+  const calls:Request[]=[]
+  const done=await resumeTurns(dir,readGame(dir),signal,noop,async req=>{
+    calls.push(req)
+    if(req.phase==='integrate')assert.equal(digestSource(join(req.cwd,'loopit')),foundationDigest())
+    return author(req)
+  },passed)
+  assert.deepEqual(calls.map(c=>c.phase),sealed?['integrate']:['create','integrate'])
+  assert.equal(done.status,'ready')
+  assert.equal(done.foundation,foundationDigest())
+  assert.equal(digestSource(join(dir,'foundation')),done.foundation)
+})
+
+for(const merged of [false,true])
+test(`a foundation update while a ${merged?'merged':'two-round'} production runs changes nothing for it`,async t=>{
+  const {dir,g,author,stop}=setup(t,{merged})
+  const halt=stop()
+  await assert.rejects(runTurns(dir,g,halt.signal,noop,author,async()=>halt.now()),/任务已停止/)
+  removeDraft(t,g.draft)
+  const older=mainMoved(dir), kept=readGame(dir).foundation
+  // 会话改过的固定文件放回本作自存的版本，不换成主目录的新版。
+  writeFileSync(join(dir,'work/loopit/src/commerce.ts'),'edited')
+  writeFileSync(join(dir,'work/loopit/src/events.ts'),'edited')
+  assert.ok(canResume(dir,readGame(dir)))
+  let checks=0
+  const done=await resumeTurns(dir,readGame(dir),signal,noop,async req=>{
+    assert.equal(readFileSync(join(req.cwd,'loopit/src/commerce.ts'),'utf8'),older)
+    return author(req)
+  },async cwd=>{
+    assert.equal(readFileSync(join(cwd,'src/commerce.ts'),'utf8'),older)
+    assert.deepEqual(readFileSync(join(cwd,'src/events.ts')),readFileSync(join(base,'src/events.ts')))
+    assertPinned(cwd,join(dir,'foundation'))
+    assert.throws(()=>assertPinned(cwd),/底座缺少或改动了 src\/commerce\.ts/)
+    if(++checks===1)throw Error('needs a repair')
+    return passed()
+  })
+  assert.deepEqual([done.status,done.run.repairs,checks,done.foundation],['ready',1,2,kept])
+  assert.equal(readFileSync(join(dir,'current/src/commerce.ts'),'utf8'),older)
+})
+
+test('a merged draft no session has touched is compared with the kept foundation, not with an updated one',async t=>{
+  const {dir,g,author}=setup(t,{merged:true})
+  await assert.rejects(runTurns(dir,g,signal,noop,async()=>{throw Error('launcher down')},passed),/launcher down/)
+  removeDraft(t,g.draft)
+  const stopped=readGame(dir), older='// 本作装的较早版本\n'
+  assert.equal(stopped.foundation,foundationDigest())
+  for(const root of [join(dir,'foundation'),join(stopped.draft!,'loopit')])writeFileSync(join(root,'src/commerce.ts'),older)
+  stopped.foundation=digestSource(join(dir,'foundation'))
+  logState(dir,stopped,'started')
+  assert.ok(canResume(dir,readGame(dir)))
+  const done=await resumeTurns(dir,readGame(dir),signal,noop,async req=>{
+    assert.equal(readFileSync(join(req.cwd,'loopit/src/commerce.ts'),'utf8'),older)
+    return author(req)
+  },passed)
+  assert.equal(done.status,'ready')
+})
+
+for(const damage of ['edited','missing'] as const)
+test(`a kept foundation that is ${damage} stops the production before any dispatch and costs no repair`,async t=>{
+  const {dir,g,author,stop,ledger}=setup(t)
+  const halt=stop()
+  await assert.rejects(runTurns(dir,g,halt.signal,noop,author,async()=>halt.now()),/任务已停止/)
+  removeDraft(t,g.draft)
+  if(damage==='edited')writeFileSync(join(dir,'foundation/src/commerce.ts'),'edited')
+  else rmSync(join(dir,'foundation'),{recursive:true})
+  const before=ledger()
+  assert.ok(!canResume(dir,readGame(dir)))
+  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed),/自存的底座缺失或有改动/)
+  assert.deepEqual(ledger(),before)
+  await assert.rejects(resumeCheck(dir,readGame(dir),signal,noop,never,passed),/自存的底座缺失或有改动/)
+  assert.equal(readGame(dir).run.repairs,0)
+})
+
+test('a production that installed the current foundation before copies were kept gets one at its next check',async t=>{
+  const {dir,g,author,stop}=setup(t)
+  const halt=stop()
+  await assert.rejects(runTurns(dir,g,halt.signal,noop,author,async()=>halt.now()),/任务已停止/)
+  removeDraft(t,g.draft)
+  legacy(dir,foundationDigest())
+  // 上次存到一半留下的目录没有记录，不能当真。
+  mkdirSync(join(dir,'foundation'))
+  writeFileSync(join(dir,'foundation','half.ts'),'half')
+  const done=await resumeTurns(dir,readGame(dir),signal,noop,never,passed)
+  assert.equal(done.status,'ready')
+  assert.equal(done.foundation,foundationDigest())
+  assert.equal(digestSource(join(dir,'foundation')),done.foundation)
 })
 
 test('a build that failed the superseded acceptance after its repair can be rechecked under the current one',async t=>{
