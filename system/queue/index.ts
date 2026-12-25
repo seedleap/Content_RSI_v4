@@ -27,7 +27,8 @@ function number(name:string, value:string|undefined, min:number, max:number) {
 // 先核对全部输入再入队。有一条不对就一条也不加，改好后可以整份重来。
 function add(store:Store, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{file:{type:'string'},
-    'local-only':{type:'boolean'},blind:{type:'boolean'},iap:{type:'boolean'}}})
+    'local-only':{type:'boolean'},blind:{type:'boolean'},iap:{type:'boolean'},'no-iap':{type:'boolean'}}})
+  if (values.iap && values['no-iap']) throw new Error('--iap 与 --no-iap 只能选一个')
   const from = process.env.INIT_CWD || process.cwd()
   const listed = values.file===undefined ? [] : readFileSync(resolve(from,values.file),'utf8').split(/\r?\n/)
     .map(line => line.trim()).filter(line => line && !line.startsWith('#'))
@@ -41,7 +42,7 @@ function add(store:Store, args:string[]) {
     } catch (e) { wrong.push(raw.slice(0,120)+'：'+(e as Error).message); return [] }
   })
   if (wrong.length) throw new Error('有 '+wrong.length+' 条输入不可用，全部未加入。'+wrong.slice(0,5).join('；'))
-  const options:Options = {...(values['local-only'] ? {localOnly:true} : {}),...(values.blind ? {blind:true} : {}),...(values.iap ? {iap:true} : {})}
+  const options:Options = {...(values['local-only'] ? {localOnly:true} : {}),...(values.blind ? {blind:true} : {}),...(values['no-iap'] ? {} : {iap:true})}
   // 重复执行同一条 add 不会重做，还没做完的相同输入跳过。
   const pending = new Set(store.list().filter(unfinished).map(item => item.input))
   const added:string[] = [], skipped:string[] = [], at = new Date().toISOString()

@@ -26,9 +26,9 @@ import { login, loginPage } from './review/login.ts'
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
-  make <公开测评链接或本地视频路径> [--local-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap] [--merged] [--detach]
+  make <公开测评链接或本地视频路径> [--local-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap | --no-iap] [--merged] [--detach]
        有首发实验时传 --card，接入轮（--merged 时为首轮）才注入对应实验配置。
-       --iap 开启内购，同一轮要求做商店。商品随正式发布真实上架。不传时不接内购。
+       默认开启内购，同一轮要求做商店，商品随正式发布真实上架。--no-iap 不接内购，--iap 与默认相同。
        默认分两轮：先做原型，封存后接入底座。--merged 一步到位，首轮直接在底座上做完，不再单独接入。
        两种方式的验收、返修和发布相同。选择在建档时固定，resume 沿用。
        每次新建一款游戏，验收后默认公开发布到测试号和正式号。
@@ -59,7 +59,7 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   probe <公开 HTTPS 视频链接>
        只测这一条能否观看：从头连续播放到结尾，抽查画面有效才通过，耗时约等于视频全长。
        不建档，不制作。make 自带的快速试看不变
-  queue add <链接或视频>... [--file 清单] [--local-only] [--blind] [--iap]
+  queue add <链接或视频>... [--file 清单] [--local-only] [--blind] [--iap | --no-iap]
        放入批量队列。清单每行一条，# 开头的行忽略。还没做完的相同输入不重复加入
   queue run [--detach] [--max 款数] [--daily 款数] [--memory GB] [--load 负载]
        运行队列，也用来解除暂停和在重启后接着跑。从 3 款起步，按本机余量自动升降，最多 30 款。
@@ -241,13 +241,14 @@ async function probe(value:string, args:string[]) {
 
 async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
-    'local-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},iap:{type:'boolean'},detach:{type:'boolean'},
+    'local-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},iap:{type:'boolean'},'no-iap':{type:'boolean'},detach:{type:'boolean'},
     blind:{type:'boolean'},'no-blind':{type:'boolean'},merged:{type:'boolean'},
     // 只由批量队列传入，记下这款属于哪个条目。
     queue:{type:'string'},
   }})
   if (positionals.length) throw new Error('make 只接受一条公开测评链接或一个本地视频文件')
   if (values.blind && values['no-blind']) throw new Error('--blind 与 --no-blind 只能选一个')
+  if (values.iap && values['no-iap']) throw new Error('--iap 与 --no-iap 只能选一个')
   const id = values.id
   if (id!==undefined && !newGameId.test(id))
     throw new Error('--id 格式为 game_MMDD_0001 至 game_MMDD_9999')
@@ -257,7 +258,7 @@ async function make(value:string, args:string[]) {
   installedRoomCheck()
   if(values.card!==undefined && !values.card.trim())throw new Error('缺少实验草稿路径')
   if(url)await watchable(url)
-  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,card:values.card,iap:values.iap,blind:values.blind===true,merged:values.merged,queue:values.queue})
+  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,card:values.card,iap:!values['no-iap'],blind:values.blind===true,merged:values.merged,queue:values.queue})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
   if (values.detach) return detach(dir,'make')

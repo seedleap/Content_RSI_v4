@@ -111,10 +111,11 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       item.gameId = nextGameId(library,new Date(deps.now()),[...items.values()].flatMap(i => i.gameId ?? []))
     save(item,{state:'starting',startedAt:deps.now(),nextAt:undefined,problem:undefined})
     note(item,resuming ? '续办' : '开始制作')
+    // 内购的选择在加入队列时已定，两种都写明，不随 make 的默认值改变。
     const {localOnly,blind,iap} = item.options
     const reply = await deps.call(resuming ? ['resume',item.gameId!,'--detach'] :
       ['make',item.input,'--id',item.gameId!,'--queue',item.id,'--detach',
-        ...(localOnly ? ['--local-only'] : []),...(blind ? ['--blind'] : []),...(iap ? ['--iap'] : [])],item.id+'-start')
+        ...(localOnly ? ['--local-only'] : []),...(blind ? ['--blind'] : []),iap ? '--iap' : '--no-iap'],item.id+'-start')
     if (reply.stopped) return
     if (ours(item)) return save(item,{state:'making'})
     if (existsSync(dirOf(item))) {
