@@ -1,0 +1,344 @@
+--- a/desk.mjs
++++ b/desk.mjs
+@@ -1,2 +1,3 @@
++import { clipName } from './public/preview-kit/formats.js'
+ import { DatabaseSync } from 'node:sqlite'
+ import { writeFileSync, mkdirSync, lstatSync, readdirSync, copyFileSync, constants, rmSync } from 'node:fs'
+@@ -151,5 +152,5 @@
+   }
+   clipPath(clip) {
+-    requireThat(typeof clip === 'string' && movieName.test(clip), '视频编号不正确。')
++    requireThat(typeof clip === 'string' && clipName.test(clip), '素材编号不正确。')
+     const path = join(this.data, 'clips', clip)
+     requireThat(lstatSync(path, { throwIfNoEntry: false })?.isFile(), '视频找不到了，请重新添加。')
+@@ -194,5 +195,5 @@
+         status: spec.text ? 'queued' : 'answered',
+         pending: spec.text ? { text: spec.text } : null,
+-        problem: spec.text ? '' : '视频已保存。在对话框输入想法后开始制作。',
++        problem: spec.text ? '' : '素材已保存。在对话框输入想法后开始制作。',
+       }
+       if (p.clip) {
+@@ -307,5 +308,5 @@
+     if (p.forkedFrom && !p.version) requireThat(opts.provider === p.provider, '请先在原服务完成分叉。')
+     const attachments = row.videos || []
+-    requireThat(Array.isArray(attachments) && (text || attachments.length), '请输入消息或粘贴视频。')
++    requireThat(Array.isArray(attachments) && (text || attachments.length), '请输入消息或添加素材。')
+     requireThat(lstatSync(this.cwd(p)).isDirectory(), '游戏目录已变更。')
+     const videos = attachments.map(({ clip, filename }, i) => ({
+@@ -376,5 +377,5 @@
+         p.pending = null
+         p.status = 'answered'
+-        p.problem = '视频已保存。在对话框输入想法后开始制作。'
++        p.problem = '素材已保存。在对话框输入想法后开始制作。'
+         return
+       }
+--- a/server.mjs
++++ b/server.mjs
+@@ -1,2 +1,3 @@
++import { handleMaterials } from './public/preview-kit/server.mjs'
+ import http from 'node:http'
+ import { join, extname, dirname } from 'node:path'
+@@ -9,5 +10,6 @@
+ import { randomUUID } from 'node:crypto'
+ import { pathToFileURL } from 'node:url'
+-import { Desk, InputError, entry, movieName } from './desk.mjs'
++import { clipName } from './public/preview-kit/formats.js'
++import { Desk, InputError, entry } from './desk.mjs'
+ import { claudeClient, claudeModels } from './claude.mjs'
+ import { runCodex, codexCatalog } from './codex.mjs'
+@@ -98,5 +100,5 @@
+       res.setHeader(
+         'Content-Security-Policy',
+-        `default-src 'self'; frame-src http://${new URL(origin).hostname}:*; img-src 'self' blob:; style-src 'self' 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'`,
++        `default-src 'self'; frame-src http://${new URL(origin).hostname}:*; img-src 'self' blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'`,
+       )
+       const isPost = req.method === 'POST'
+@@ -111,4 +113,9 @@
+       )
+         return json(res, { error: '请从工作台页面访问。' }, 403)
++      if (req.url.startsWith('/api/materials/')) {
++        return await handleMaterials(req, res, {
++          root, data, projects: [...desk.records.values()], origin, lan: remote?.network,
++        })
++      }
+       const path = new URL(req.url, origin).pathname
+       if (req.method === 'GET') {
+@@ -152,5 +159,5 @@
+           const ext = String(req.headers['x-extension'] || '').toLowerCase()
+           const key = randomUUID() + '.' + ext
+-          if (!movieName.test(key)) throw new InputError('请选择 MP4、MOV、WebM、M4V、MKV 或 AVI 视频。')
++          if (!clipName.test(key)) throw new InputError('请选择支持的图片、视频或音频文件。')
+           const target = join(data, 'clips', key)
+           const partial = target + '.upload'
+@@ -158,5 +165,5 @@
+             const out = createWriteStream(partial, { flags: 'wx', mode: 0o600 })
+             await pipeline(req, out)
+-            if (!out.bytesWritten) throw new InputError('未能读取视频，请重新选择文件。')
++            if (!out.bytesWritten) throw new InputError('未能读取素材，请重新选择文件。')
+             await rename(partial, target)
+           } catch (e) {
+--- a/public/index.html
++++ b/public/index.html
+@@ -7,5 +7,6 @@
+     <title>Playdesk · 游戏工作台</title>
+     <link rel="stylesheet" href="/style.css" />
+-    <script defer src="/app.js"></script>
++    <link rel="stylesheet" href="/materials/style.css" />
++    <script type="module" src="/app.js"></script>
+   </head>
+   <body>
+@@ -37,5 +38,5 @@
+       <div class="section-head">
+         <h1>新建游戏</h1>
+-        <span class="spacer"></span><span class="hint">每行一款，可粘贴多行文字或视频</span>
++        <span class="spacer"></span><span class="hint">每行一款，可粘贴多行文字或素材</span>
+       </div>
+       <section class="composer" id="composer">
+@@ -46,5 +47,5 @@
+         <div class="row-tools">
+           <button class="bare" id="add"><i data-icon="plus"></i>添加一行</button>
+-          <button class="bare" id="files"><i data-icon="upload"></i>批量导入视频</button>
++          <button class="bare" id="files"><i data-icon="upload"></i>批量导入素材</button>
+           <span class="spacer"></span>
+           <kbd>⌘ ↵</kbd>
+@@ -85,6 +86,6 @@
+       </section>
+     </main>
+-    <input hidden type="file" id="file" multiple accept="video/*,.mkv,.m4v,.avi" />
+-    <div id="drop" hidden><i data-icon="film"></i>松开添加参考视频</div>
++    <input hidden type="file" id="file" multiple />
++    <div id="drop" hidden><i data-icon="film"></i>松开添加参考素材</div>
+     <div id="toast" role="status" hidden></div>
+     <dialog id="forkDialog" aria-labelledby="forkTitle">
+@@ -175,9 +176,11 @@
+               id="question"
+               aria-label="追加消息"
+-              placeholder="追加想法，也可直接粘贴视频…"
++              placeholder="追加想法，也可直接粘贴素材…"
+               rows="3"
+             ></textarea>
+             <div class="sendbar">
+               <div id="chatmodel"></div>
++              <input hidden type="file" id="chatfile" multiple />
++              <button type="button" class="bare" id="addmedia" aria-label="添加素材" data-icon="upload"></button>
+               <span class="spacer"></span
+               ><button class="primary" id="send" title="发送  ⌘ ↵" aria-label="发送" data-icon="up"></button>
+--- a/public/app.js
++++ b/public/app.js
+@@ -1,3 +1,9 @@
+-'use strict'
++import { acceptMedia, mediaFiles, mountFiles, mountMaterials, mountMessages } from '/materials/index.js'
++
++const rowMedia = [], chatMedia = []
++let releaseFeed
++function clearMedia(list) {
++  list.splice(0).forEach(dispose => dispose())
++}
+ const $ = (selector) => document.querySelector(selector)
+ const esc = (value) =>
+@@ -178,4 +184,5 @@
+ }
+ function renderRows(focus) {
++  clearMedia(rowMedia)
+   const rows = $('#rows')
+   rows.replaceChildren()
+@@ -190,5 +197,5 @@
+       '<div class="row-input"><textarea rows="1" aria-label="游戏想法 ' +
+       (i + 1) +
+-      '" placeholder="写下游戏想法，或粘贴链接、视频…"></textarea>' +
++      '" placeholder="写下游戏想法，或粘贴链接、素材…"></textarea>' +
+       '<input type="url" placeholder="粘贴参考链接" aria-label="参考链接" ' +
+       (d.link ? '' : 'hidden') +
+@@ -200,5 +207,5 @@
+           (d.missingVideo ? '需重新添加 · ' : '') +
+           esc(file) +
+-          '</span><button aria-label="移除视频" data-act="unclip">' +
++          '</span><button aria-label="移除素材" data-act="unclip">' +
+           icon('close') +
+           '</button></div>'
+@@ -206,9 +213,13 @@
+       '</div><div class="controls">' +
+       btn('link', '添加参考链接', 'link', d.link ? 'selected' : '') +
+-      btn('film', '选择参考视频', 'film', file ? 'selected' : '') +
++      btn('film', '选择参考素材', 'film', file ? 'selected' : '') +
+       '<span class="divider"></span><div class="taskpick"></div>' +
+       btn('close', '移除这一行', 'close', 'close') +
+       '</div>'
+     rows.append(node)
++    const host = node.querySelector('.row-input')
++    const source = d.source && state.projects.find(p => p.id === d.source)
++    if (d.file) rowMedia.push(mountFiles(host, [d.file]))
++    else if (source) rowMedia.push(mountMaterials(host, source, { mainOnly: true }))
+     picker(node.querySelector('.taskpick'), d, modify)
+     const input = node.querySelector('textarea'),
+@@ -292,33 +303,19 @@
+   if (!files.length) {
+     const text = data.getData('text/plain').trim()
+-    if (!/^(?:file:\/\/|\/Users\/|[A-Za-z]:\\).+\.(?:mp4|mov|webm|m4v|mkv|avi)$/i.test(text)) return false
++    if (!/^(?:file:\/\/|\/Users\/|[A-Za-z]:\\).+\.(?:mp4|mov|webm|m4v|mkv|avi|png|jpe?g|webp|gif|avif|mp3|wav|m4a|aac|flac|ogg)$/i.test(text)) return false
+     event.preventDefault()
+-    toast('剪贴板中只有文件路径，请复制视频文件或直接拖进页面')
++    toast('剪贴板中只有文件路径，请复制素材文件或直接拖进页面')
+     return true
+   }
+   event.preventDefault()
+-  const ext = {
+-    'video/mp4': 'mp4',
+-    'video/quicktime': 'mov',
+-    'video/webm': 'webm',
+-    'video/x-m4v': 'm4v',
+-    'video/x-matroska': 'mkv',
+-    'video/x-msvideo': 'avi',
+-  }
+-  const videos = files.flatMap((f, i) => {
+-    if (!f.size) return []
+-    if (/\.(mp4|mov|webm|m4v|mkv|avi)$/i.test(f.name)) return [f]
+-    const suffix = ext[f.type.split(';')[0]]
+-    if (!suffix) return []
+-    return [new File([f], (f.name || '视频-' + (i + 1)) + '.' + suffix, { type: f.type })]
+-  })
++  const videos = mediaFiles(files)
+   if (videos.length) receive(videos)
+-  else toast('未读到视频文件，请复制原始视频，或使用文件选择按钮')
++  else toast('未读到素材文件，请复制原始素材，或使用文件选择按钮')
+   return true
+ }
+ function attach(files, at, pasted = false) {
+-  const list = [...files]
++  const list = mediaFiles(files)
++  if (list.length !== files.length) return toast('请选择支持的图片、视频或音频文件')
+   if (!list.length) return
+-  if (list.some((f) => !/\.(mp4|mov|webm|m4v|mkv|avi)$/i.test(f.name))) return toast('请选择本地视频文件')
+   let n = at ?? 0
+   for (const f of list) {
+@@ -333,6 +330,7 @@
+   }
+   renderRows(pasted ? at : undefined)
+-  if (pasted) toast('已添加 ' + list.length + ' 个视频，提交时上传')
+-}
++  if (pasted) toast('已添加 ' + list.length + ' 个素材，提交时上传')
++}
++$('#file').accept = $('#chatfile').accept = acceptMedia
+ $('#file').onchange = (e) => attach(e.target.files, fileAt)
+ $('#files').onclick = () => choose(null)
+@@ -354,5 +352,5 @@
+   e.preventDefault()
+   if ($('#player').open && e.target.closest('.chatbox'))
+-    attachChat([...e.dataTransfer.files].filter((f) => /\.(mp4|mov|webm|m4v|mkv|avi)$/i.test(f.name)))
++    attachChat(mediaFiles(e.dataTransfer.files))
+   else if (!$('#drop').hidden) attach(e.dataTransfer.files)
+   $('#drop').hidden = true
+@@ -363,8 +361,8 @@
+   if (!chosen.length) {
+     $('#rows textarea').focus()
+-    return toast('写下一句想法，或添加链接、视频')
++    return toast('写下一句想法，或添加链接、素材')
+   }
+   for (const d of chosen) {
+-    if (d.missingVideo) return toast('请重新添加视频，或点文件名旁的叉号移除')
++    if (d.missingVideo) return toast('请重新添加素材，或点文件名旁的叉号移除')
+     if (d.link.trim() && !/^https?:\/\/\S+$/i.test(d.link.trim()))
+       return toast('请检查参考链接，使用 http 或 https 地址')
+@@ -377,5 +375,5 @@
+     for (const d of chosen) {
+       if (d.file && !d.clip) {
+-        $('#submit').textContent = '导入视频 ' + (rows.length + 1) + ' / ' + chosen.length
++        $('#submit').textContent = '导入素材 ' + (rows.length + 1) + ' / ' + chosen.length
+         d.clip = (await api('clip', {}, d.file)).clip
+       }
+@@ -397,5 +395,5 @@
+     renderRows()
+     const waiting = rows.filter((r) => !r.text).length
+-    toast(waiting ? '已保存 ' + waiting + ' 份纯视频素材，补充文字后开始制作' : '已提交 ' + ids.length + ' 款游戏')
++    toast(waiting ? '已保存 ' + waiting + ' 份素材，补充文字后开始制作' : '已提交 ' + ids.length + ' 款游戏')
+     await refresh()
+   } catch (e) {
+@@ -764,5 +762,5 @@
+   if (!games.length) {
+     const tips = {
+-      all: ['还没有游戏', '写下第一个想法，或拖入参考视频'],
++      all: ['还没有游戏', '写下第一个想法，或拖入参考素材'],
+       new: ['没有待试玩的游戏', '新游戏做好后会出现在这里'],
+       working: ['没有正在制作的游戏', '在上方添加新任务'],
+@@ -921,4 +919,5 @@
+   $('#screen').replaceChildren()
+   $('#messages').replaceChildren()
++  releaseFeed?.()
+   $('#question').value = chatDrafts.get(id)?.text || ''
+   showChatFiles()
+@@ -940,17 +939,6 @@
+   if (p.live && active(p)) msgs.push({ role: 'assistant', model: p.model, effort: p.effort, text: p.live })
+   if (p.problem) msgs.push({ role: 'system', text: p.problem })
+-  feed.innerHTML = msgs
+-    .map(
+-      (m) =>
+-        '<div class="message ' +
+-        m.role +
+-        '"><div class="meta">' +
+-        (m.role === 'user' ? '你' : m.role === 'system' ? '工作台' : label(m.model) + ' · ' + cap(m.effort)) +
+-        '</div><p>' +
+-        esc(m.text) +
+-        (m.file ? '<br>' + esc(m.file) : '') +
+-        '</p></div>',
+-    )
+-    .join('')
++  releaseFeed = mountMessages(feed, p, msgs, m =>
++    m.role === 'user' ? '你' : m.role === 'system' ? '工作台' : (model(m.model)?.name || m.model) + ' · ' + cap(m.effort))
+   if (scroll) feed.scrollTop = feed.scrollHeight
+   const busy = active(p)
+@@ -987,5 +975,11 @@
+   $('#screen').replaceChildren(frame)
+ }
++$('#addmedia').onclick = () => {
++  $('#chatfile').value = ''
++  $('#chatfile').click()
++}
++$('#chatfile').onchange = e => attachChat(mediaFiles(e.target.files))
+ function showChatFiles() {
++  clearMedia(chatMedia)
+   const box = $('#chatclips')
+   box.replaceChildren()
+@@ -994,16 +988,14 @@
+     const el = document.createElement('div')
+     el.className = 'attachment'
+-    el.innerHTML =
+-      icon('film') +
+-      '<span>' +
+-      esc(file.name) +
+-      '</span><button aria-label="移除视频">' +
+-      icon('close') +
+-      '</button>'
++    const host = document.createElement('div')
++    host.className = 'pk-compact'
++    el.innerHTML = '<button type="button" aria-label="移除素材">' + icon('close') + '</button>'
+     el.querySelector('button').onclick = () => {
+       files.splice(i, 1)
+       showChatFiles()
+     }
++    el.prepend(host)
+     box.append(el)
++    chatMedia.push(mountFiles(host, [file]))
+   })
+ }
+@@ -1035,5 +1027,5 @@
+     }
+     await api(id + '/chat', { text, ...selected, videos })
+-    if (!text) toast('视频已保存，未向模型发送消息')
++    if (!text) toast('素材已保存，未向模型发送消息')
+     chatFiles.delete(id)
+     if (current === id) {
+@@ -1067,4 +1059,8 @@
+   refresh()
+ }
++$('#player').addEventListener('close', () => {
++  releaseFeed?.()
++  clearMedia(chatMedia)
++})
+ $('#togglechat').onclick = () => $('#player').classList.toggle('collapsed')
+ $('#full').onclick = () =>
+@@ -1077,4 +1073,5 @@
+ }
+ function shortcut(code) {
++  if (document.querySelector('.pk-view[open]')) return
+   if (!current) return
+   if (code === 'ArrowLeft') move(-1)

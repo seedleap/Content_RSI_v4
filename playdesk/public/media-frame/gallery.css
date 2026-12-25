@@ -1,0 +1,7 @@
+body{margin:0;font-family:system-ui,sans-serif}
+main{display:flow-root}
+main .pk-tile{height:94px}
+main.pk-compact .pk-tile{height:48px}
+main .pk-name{font-size:12px}
+main .pk-card{width:100%}
+dialog.pk-view{background:#141322}

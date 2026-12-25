@@ -1,0 +1,257 @@
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+:root{font:15px/1.55 -apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;color:#23263b;background:#f6f7fc;--purple:#5742de;--line:#e2e3ef;--muted:#656a81}
+body,h1,h2,p{margin:0}
+main{width:min(1120px,95%);margin:22px auto 50px}
+header,.tools,nav,.line,.foot,label{display:flex;align-items:center;gap:10px}
+header,.tools,.foot{flex-wrap:wrap}
+h1{font-size:23px;letter-spacing:-.7px;margin-right:auto}h1 span{color:var(--purple);font-size:17px;margin-left:6px}
+h2{font-size:18px}
+small,.hint,#details,#progress{font-size:13px;color:var(--muted)}
+.hint{margin:8px 0 14px}
+button,input,select,textarea{font:inherit;color:inherit;border:1px solid var(--line);background:white;border-radius:10px;padding:8px 12px;min-width:0}
+button,select,label{cursor:pointer}button{font-weight:550;white-space:nowrap}
+button:hover{color:var(--purple);border-color:#b1a9ef}button:disabled{opacity:.48;cursor:default}
+input[type=checkbox]{width:18px;height:18px;margin:0;accent-color:var(--purple)}
+label{gap:6px}input:focus,textarea:focus,button:focus-visible,select:focus-visible{outline:2px solid #ae9ff4}
+.primary,.primary:hover{color:white;background:var(--purple);border-color:transparent}
+#nick{width:155px}#tag,#batch{max-width:235px}
+#compare{margin-left:auto;color:var(--purple)}
+#board{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(320px,1fr);gap:20px;align-items:start;margin-top:18px}
+.play,aside,dialog,#empty{border:1px solid var(--line);border-radius:18px;background:white;padding:18px;min-width:0;box-shadow:0 6px 22px #26234506}
+nav,.line{justify-content:space-between}
+nav button,.foot button:not(.primary){font-size:14px;color:#5140bf;background:#f3f1ff;border:none}
+#stage{display:grid;place-items:center;background:#131420;color:white;height:min(68dvh,790px);border-radius:12px;overflow:hidden;margin-top:12px}
+iframe{width:100%;height:100%;border:0;background:white}
+.foot{justify-content:end;margin-top:12px}
+#details{overflow-wrap:anywhere;margin:8px 0}
+#edit{margin-top:16px;border-block:1px solid var(--line);padding:16px 0}
+textarea{width:100%;resize:vertical;font-size:16px;margin:6px 0 10px}
+#comment{min-height:90px}#edit>label{margin-top:12px}
+#saved{color:#187249;font-size:13px}
+#feedback h3{font-size:15px;margin:18px 0 6px}
+#feedback p,.compareRow{padding:10px;background:#f7f8fc;border-radius:10px;margin:6px 0;font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+#notice:not(:empty),#empty{padding:16px;margin-top:16px;color:#923915;background:#fff5e6}
+dialog{width:min(740px,96vw);color:inherit;max-height:90dvh}
+dialog::backdrop{background:#18193166}
+.compareRow{display:flex;align-items:center;gap:10px}
+.compareRow button{color:var(--purple)}.compareRow span{flex:1}
+.play.large{position:fixed;inset:0;z-index:5;background:#191b29;display:flex;flex-direction:column;border:none;border-radius:0;padding:10px 8px max(env(safe-area-inset-bottom),8px);color:white}
+.large #stage{flex:1;min-height:0;margin:6px 0}.large .foot{margin:0}
+body:has(.large){overflow:hidden}
+@media(max-width:760px){
+ main{margin:10px auto 30px}header,.tools{gap:7px}
+ h1{font-size:19px}h1 span{font-size:14px}
+ header label{font-size:0}button,select,input{padding:8px;font-size:14px}
+ #who{max-width:120px}#nick{width:100%;font-size:16px}
+ .hint{font-size:12px;margin:6px 0 10px}
+ #tag,#batch{flex:1 1 44%;max-width:49%}
+ .tools label{font-size:14px}#board{display:block;margin-top:10px}
+ .play,aside,dialog{padding:10px}aside{margin-top:10px}
+ #stage{height:65dvh;margin-top:8px}.foot{margin-top:7px}
+ #edit{padding:10px 0;margin-top:8px}
+ .compareRow{gap:6px;font-size:13px;padding:7px}
+}
+#notice.success{background:#e3f6ed;color:#176548;padding:10px 14px;border-radius:10px}
+#discard,#jump{font-size:13px;color:var(--purple);padding:6px 8px}
+#discard{margin-top:10px}
+#rate,#jump{display:none}
+@media(max-width:760px){
+ #jump,#rate{display:block}
+ #rate{font-size:14px;padding:8px 12px}
+ .large #rate{display:none}
+}
+
+/* The stage is the visible box. Preserve the phone's CSS viewport inside it. */
+#viewMode {
+  margin-right:auto;
+  color:#4334bb;
+  font-size:14px;
+  font-weight:550;
+  padding:6px 8px;
+  height:calc(1.55em + 16px);
+}
+.portrait #stage {
+  position:relative;
+  min-width:0;
+  overflow:clip;
+  background:radial-gradient(ellipse at center,#282b45,#131420 85%);
+}
+.portrait iframe {
+  position:absolute;
+  top:50%;
+  left:50%;
+  width:390px;
+  height:844px;
+  transform:translate(-50%,-50%) scale(var(--fit,1));
+}
+
+/* Put controls beside the phone so they don't reduce its playable height. */
+@media(min-width:761px) {
+  .play.portrait {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) 112px;
+    grid-template-rows:auto 1fr;
+    padding:10px;
+    gap:12px;
+    height:clamp(350px,calc(100dvh - var(--board-top,165px) - 12px),1020px);
+  }
+  .play.portrait.large {height:100dvh}
+  .portrait #stage {
+    grid-area:1 / 1 / 3 / 2;
+    margin:0;
+    height:100%;
+    min-height:0;
+  }
+  .portrait nav,.portrait .foot {
+    flex-flow:column nowrap;
+    align-items:stretch;
+    gap:8px;
+    margin:0;
+  }
+  .portrait #position {order:-1;text-align:center;font-size:14px;padding:6px 0}
+  .portrait #viewMode {margin:0 0 auto}
+}
+@media(min-width:1000px) {
+  .portrait.large #stage {margin-left:124px}
+}
+
+@media(max-width:760px) {
+  .play .foot {gap:6px;flex-wrap:nowrap}
+  .play .foot button,.play #viewMode {padding:8px}
+  .play #reload {font-size:0;min-width:38px}
+  .play #reload::before {content:'↻';font-size:20px;line-height:1}
+  .play.portrait {padding:6px}
+  .portrait #stage {
+    height:clamp(200px,calc(100dvh - var(--board-top,0px) - 114px - env(safe-area-inset-bottom)),calc((95vw - 14px) * 844 / 390));
+  }
+  .play.portrait.large {
+    display:grid;
+    height:100dvh;
+    grid-template-columns:auto minmax(0,1fr);
+    grid-template-rows:minmax(0,1fr) auto;
+    gap:6px;
+    padding:max(4px,env(safe-area-inset-top)) max(4px,env(safe-area-inset-right))
+      max(6px,env(safe-area-inset-bottom)) max(4px,env(safe-area-inset-left));
+  }
+  .portrait.large #stage {grid-area:1 / 1 / 2 / 3;height:100%;margin:0}
+  .portrait.large nav {gap:6px}
+  .portrait.large #position,.portrait.large #reload {display:none}
+  .portrait.large nav button {font-size:0;width:40px;height:40px}
+  .portrait.large #prev::before,.portrait.large #next::before {font-size:24px;line-height:1;content:'‹'}
+  .portrait.large #next::before {content:'›'}
+  .portrait.large #viewMode {margin:0 auto}
+}
+
+#prompt{font-size:14px;max-height:22dvh;overflow:auto;overflow-wrap:anywhere}
+#publicInfo details,#timing{margin-top:12px;font-size:14px}
+summary{cursor:pointer;color:#5140bf;font-weight:550}
+#timing{padding:10px 12px;border-radius:10px;background:#f3f1ff;color:#4635a7}
+#timing p{margin-top:6px;overflow-wrap:anywhere}
+#timing details{max-height:24dvh;overflow:auto}
+#feedback small{display:block;margin-bottom:4px}
+#feedback p{white-space:pre-wrap}
+@media(min-width:761px){.play:not(.large){position:sticky;top:8px}}
+#timing.active::before{content:"● 计时中";float:right;color:#087753;font-weight:600}
+.lookup,#findGame,#inventory {display:flex;gap:7px;align-items:center}
+.lookup{margin-top:9px;flex-wrap:wrap;font-size:13px}
+.lookup button,#number,#inventory button,#adopt {font-size:13px;padding:6px 10px}
+#number{width:98px}
+#fresh{margin-left:auto}
+#inventory {overflow-x:auto;min-height:43px;padding:5px 1px;scrollbar-width:thin}
+#inventory button {color:#8b5017;background:#fff6e8}
+#inventory button.ready {color:#126047;background:#e6f6ef}
+#inventory button.error {color:#a4313c;background:#fff0ee}
+#inventory button[aria-current=true] {background:var(--purple);color:white}
+#stage .waiting{padding:22px;text-align:center;overflow-wrap:anywhere;color:#d4d6ee}
+#stage .waiting strong{display:block;color:white;font-size:22px;margin-bottom:12px}
+#update,#connection{background:#fff5df;color:#743a12;font-size:14px;padding:10px;border-radius:10px;overflow-wrap:anywhere}
+#connection{position:absolute;top:64px;left:12px;right:12px;z-index:2}
+.play:not(.large){position:relative}
+@media(min-width:761px){.play:not(.large){position:sticky}}
+@media(max-width:760px){.lookup{gap:5px}#fresh{margin-left:0}#scope{flex:auto}#inventory button{padding:6px 8px}}
+#browse>summary{display:none}
+#previousDraft p{overflow-wrap:anywhere;white-space:pre-wrap}
+@media(max-width:760px){
+  #browse>summary{display:list-item;font-size:13px;margin-top:6px}
+  .play.portrait:not(.large) #stage{height:clamp(155px,calc(100dvh - var(--board-top,0px) - 114px - env(safe-area-inset-bottom)),calc((95vw - 14px) * 844 / 390))}
+}
+
+/* Wide reviews: keep the player in view while the catalogue and comments scroll. */
+@media (min-width:761px) {
+  main:has(> #board:not([hidden])) {
+    width:calc(100% - 32px);
+    margin:12px auto;
+    display:grid;
+    grid-template-columns:minmax(0,1fr) var(--review-width,clamp(424px,32%,520px));
+    grid-template-rows:repeat(6,max-content) 1fr;
+    column-gap:18px;
+    align-items:start;
+  }
+  #board {display:contents}
+  main > :is(header,.hint,.tools,#browse,#notice,#sync), #board > aside {
+    grid-column:2;
+    min-width:0;
+  }
+  .play:not(.large) {
+    grid-area:1 / 1 / -1 / 2;
+    top:12px;
+    height:calc(100dvh - 24px);
+    padding:10px;
+  }
+  /* Use one control strip below the frame. Portrait keeps its side controls. */
+  .play:not(.portrait) {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    grid-template-rows:minmax(0,1fr) auto;
+    gap:10px 24px;
+  }
+  .play:not(.portrait) #stage {
+    grid-area:1 / 1 / 2 / -1;
+    grid-template:minmax(0,1fr) / minmax(0,1fr);
+    height:auto;
+    margin:0;
+  }
+  .play:not(.portrait) nav {justify-content:start}
+  .play:not(.portrait) .foot {margin:0;flex-wrap:nowrap}
+  #stage .waiting {max-height:100%;overflow:auto}
+
+  main:has(> #board:not([hidden])) header {
+    display:grid;
+    grid-template-columns:auto minmax(0,1fr) auto;
+    gap:8px;
+  }
+  header h1 {grid-column:1 / 3}
+  #refresh {grid-area:1 / 3}
+  #who {max-width:160px}
+  main:has(> #board:not([hidden])) #nick {grid-column:2 / 4;width:100%}
+  main > .hint {margin:8px 0 12px}
+  main:has(> #board:not([hidden])) :is(#batch,#tag) {flex:1 1 45%;max-width:100%}
+  header :is(button,input,select), .tools :is(button,select) {padding:6px 10px;font-size:14px}
+  .tools {gap:8px}
+  .lookup {margin-top:12px}
+  main:has(> #board:not([hidden])) #scope {flex:1 0 55%}
+  /* Preserve reading order for small sets and horizontal lookup for large catalogues. */
+  #inventory button {flex:none;padding:5px 7px}
+  #inventory:has(> :nth-child(4)):not(:has(> :nth-child(9))) {
+    display:grid;
+    gap:6px;
+    grid-template-columns:repeat(auto-fit,minmax(96px,1fr));
+  }
+  #inventory:has(> :nth-child(4)):not(:has(> :nth-child(9))) button {
+    padding-inline:3px;
+    white-space:normal;
+    overflow-wrap:anywhere;
+  }
+  #notice:not(:empty), #sync:not(:empty) {margin:6px 0;overflow-wrap:anywhere}
+  #board > aside {margin-top:8px}
+}
+@media (min-width:761px) and (max-width:1119px) {
+  main {--review-width:clamp(330px,39vw,424px)}
+  .play:not(.portrait,.large) {
+    grid-template-columns:minmax(0,1fr);
+    grid-template-rows:minmax(0,1fr) auto auto;
+    gap:6px;
+  }
+  .play:not(.portrait,.large) nav {justify-content:space-between}
+}

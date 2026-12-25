@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="icon" href="/mark.svg" />
+    <title>Playdesk · 游戏工作台</title>
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/materials/style.css" id="mediaStyle" disabled />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <nav class="wrap">
+        <a class="brand" href="/"><img src="/mark.svg" alt="" />Playdesk</a>
+        <button class="subbrand" id="share" title="复制局域网地址">本地工作台</button>
+        <span class="spacer"></span>
+        <span class="connection" id="claude"><i></i>Claude</span
+        ><span class="connection" id="codex"><i></i>Codex</span>
+        <span class="divider"></span>
+        <button
+          class="iconbtn"
+          title="打开游戏文件夹"
+          aria-label="打开游戏文件夹"
+          data-icon="folder"
+          id="root"
+        ></button>
+        <button
+          class="iconbtn"
+          title="工作台设置"
+          aria-label="工作台设置"
+          data-icon="settings"
+          id="settings"
+        ></button>
+      </nav>
+    </header>
+    <main class="wrap">
+      <div class="section-head composer-head">
+        <h1>新建游戏</h1>
+        <span class="hint">每行一款，可粘贴多行文字或素材</span>
+        <span class="spacer"></span>
+        <span id="composerDraftBadge" class="draft-badge" hidden></span>
+        <button type="button" class="bare" id="toggleComposer" aria-expanded="true">收起 ▴</button>
+      </div>
+      <section class="composer" id="composer">
+        <div id="rows"></div>
+        <label id="batchLabels" hidden>本批标签
+          <input id="batchTags" placeholder="可选，多个标签用逗号分隔" autocomplete="off" />
+        </label>
+        <div class="row-tools">
+          <button class="bare" id="add"><i data-icon="plus"></i>添加一行</button>
+          <button class="bare" id="files"><i data-icon="upload"></i>批量导入素材</button>
+          <span class="spacer"></span>
+          <kbd>⌘ ↵</kbd>
+          <button class="primary" id="submit">开始制作 <i data-icon="arrow"></i></button>
+        </div>
+      </section>
+      <section class="library">
+        <div class="section-head">
+          <h2>游戏库 <span id="count">0</span></h2>
+          <div id="tabs"></div>
+          <span class="spacer"></span>
+          <button class="outline" id="forkMany" hidden><i data-icon="fork"></i>批量 Fork</button>
+          <button class="outline" id="playall" disabled><i data-icon="play"></i>连续试玩</button>
+        </div>
+        <div id="tagTools" hidden>
+          <div class="toolRow primaryTools">
+            <div class="searchWrap">
+              <i data-icon="search"></i>
+              <input
+                type="search"
+                id="gameSearch"
+                placeholder="搜索标题、编号、提示词、评论、标签…"
+                aria-label="搜索游戏"
+                autocomplete="off"
+              />
+              <button type="button" id="clearSearch" class="iconbtn" aria-label="清空搜索" data-icon="close" hidden></button>
+            </div>
+            <div class="quickPills" id="quickPills" role="group" aria-label="快速筛选">
+              <button type="button" class="quickPill" data-quick="multiplayer">联机</button>
+              <button type="button" class="quickPill" data-quick="singleplayer">单人</button>
+              <button type="button" class="quickPill" data-quick="video">有视频</button>
+              <button type="button" class="quickPill" data-quick="comments">有评论</button>
+              <button type="button" class="quickPill" data-quick="myStar">我收藏</button>
+            </div>
+            <label class="whoPicker" id="homeWhoWrap" title="输入你的名字（浏览器自动记住，用于收藏、试玩时长与评论署名）">
+              <i data-icon="user"></i>
+              <input
+                type="text"
+                id="homeWhoInput"
+                class="whoInput"
+                list="whoPresets"
+                placeholder="填你的名字…"
+                maxlength="24"
+                autocomplete="off"
+                aria-label="试玩与评论身份"
+              />
+            </label>
+            <datalist id="whoPresets"></datalist>
+          </div>
+          <div class="toolRow secondaryTools">
+            <select id="sortBy" aria-label="作品排序">
+              <option value="newest">最新创建</option>
+              <option value="stars">按收藏</option>
+              <option value="comments">按评论</option>
+              <option value="playtime">按试玩时长</option>
+              <option value="players">按试玩人数</option>
+            </select>
+            <select id="videoFilter" aria-label="按参考视频筛选" hidden></select>
+            <select id="tagFilter" aria-label="按标签筛选"></select>
+            <select id="groupBy" aria-label="游戏分组">
+              <option value="">不分组</option>
+              <option value="video">按参考视频</option>
+              <option value="prompt">按提示词</option>
+              <option value="mode">按联机/单人</option>
+              <option value="batch" id="byBatch">按提交批次</option>
+              <option value="custom" id="byCustom">按自定义标签</option>
+              <option value="模型">按模型</option>
+              <option value="推理">按推理档</option>
+              <option value="日期">按日期</option>
+              <option value="来源">按设备</option>
+            </select>
+            <div class="viewToggle" id="viewToggle" role="group" aria-label="视图模式">
+              <button type="button" data-view="grid" class="active" title="卡片网格视图">网格</button>
+              <button type="button" data-view="list" title="紧凑横向对照列表">对照列表</button>
+            </div>
+            <span id="activeTags"></span>
+            <button id="clearTags" class="bare" hidden>清空筛选</button>
+            <form id="findReview" action="/reviews" method="get" target="_blank" rel="noopener noreferrer" hidden>
+              <input name="id" placeholder="作品编号" aria-label="作品编号" inputmode="numeric" pattern="[0-9]{1,12}" required>
+              <button class="outline">定位试玩 ↗</button>
+            </form>
+            <a id="reviewLink" class="outline" target="_blank" rel="noopener noreferrer" hidden>试玩评价与对比 ↗</a>
+          </div>
+        </div>
+        <div id="forkBar" hidden>
+          <button class="bare" id="pickVisible">全选当前</button>
+          <span id="pickedTotal" aria-live="polite"></span>
+          <span class="spacer"></span>
+          <button class="bare" id="cancelPick">取消</button>
+          <button class="primary" id="forkPicked">下一步 <i data-icon="arrow"></i></button>
+        </div>
+        <div id="games"></div>
+      </section>
+    </main>
+    <input hidden type="file" id="file" accept="video/*" multiple />
+    <div id="drop" hidden><i data-icon="film"></i>松开添加参考素材</div>
+    <div id="toast" role="status" hidden></div>
+    <div id="filmMenu" class="film-menu" role="menu" hidden>
+      <button type="button" role="menuitem" data-film-opt="local"><i data-icon="upload"></i><span>本地上传</span></button>
+      <button type="button" role="menuitem" data-film-opt="library"><i data-icon="film"></i><span>从素材库选择</span><small id="filmLibCount"></small></button>
+    </div>
+    <dialog id="libraryDialog" aria-labelledby="libraryTitle">
+      <div class="dialog-head lib-head">
+        <div class="lib-head-left">
+          <h2 id="libraryTitle">参考视频素材库</h2>
+          <span id="libTotalPill" class="pill">加载中…</span>
+          <span id="libTargetHint" class="lib-target-hint"></span>
+        </div>
+        <div class="lib-head-right">
+          <button type="button" id="libToggleUpload" class="outline"><i data-icon="plus"></i>上传到库</button>
+          <button type="button" id="libClose" class="iconbtn" aria-label="关闭素材库" data-icon="close"></button>
+        </div>
+      </div>
+      <div id="libUploadPanel" class="lib-upload" hidden>
+        <div class="lib-upload-grid">
+          <label class="lib-field">
+            <span>选择视频文件（MP4 / MOV / WebM）</span>
+            <input type="file" id="libUploadFile" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.m4v,.mkv,.avi" />
+          </label>
+          <label class="lib-field">
+            <span>标题（可选，默认取文件名）</span>
+            <input type="text" id="libUploadTitle" placeholder="例如：Mob Control 倍增炮台" maxlength="80" />
+          </label>
+          <label class="lib-field">
+            <span>分类</span>
+            <input type="text" id="libUploadCategory" list="libCategoryOptions" placeholder="例如：倍增门/兵潮 或 用户上传" maxlength="40" />
+            <datalist id="libCategoryOptions"></datalist>
+          </label>
+          <label class="lib-field">
+            <span>画幅</span>
+            <select id="libUploadOrient">
+              <option value="auto">自动识别</option>
+              <option value="portrait">竖屏</option>
+              <option value="landscape">横屏</option>
+            </select>
+          </label>
+          <label class="lib-field lib-field-wide">
+            <span>核心玩法简介（可选）</span>
+            <input type="text" id="libUploadSummary" placeholder="一句话说明核心玩法/爽点，方便搜索" maxlength="240" />
+          </label>
+        </div>
+        <div class="lib-upload-foot">
+          <span id="libUploadStatus" class="lib-upload-status"></span>
+          <span class="spacer"></span>
+          <button type="button" id="libUploadCancel" class="bare">取消</button>
+          <button type="button" id="libUploadSubmit" class="primary">确认上传入库</button>
+        </div>
+      </div>
+      <div id="libPreview" class="lib-preview" hidden>
+        <div class="lib-preview-stage">
+          <video id="libPreviewVideo" controls playsinline preload="metadata"></video>
+        </div>
+        <div class="lib-preview-info">
+          <div class="lib-preview-top">
+            <strong id="libPreviewTitle"></strong>
+            <span id="libPreviewMeta" class="lib-preview-meta"></span>
+          </div>
+          <p id="libPreviewSummary" class="lib-preview-summary"></p>
+          <div id="libPreviewUsed" class="lib-preview-used"></div>
+          <div class="lib-preview-actions">
+            <button type="button" id="libPreviewPick" class="primary">选用此视频</button>
+            <button type="button" id="libPreviewClose" class="outline">收起试看</button>
+          </div>
+        </div>
+      </div>
+      <div class="lib-toolbar">
+        <input type="search" id="libSearch" class="lib-search" placeholder="搜索游戏名 / 玩法关键词 / 文件名…" aria-label="搜索素材库" />
+        <select id="libCategory" class="lib-select" aria-label="按分类筛选"><option value="">全部分类</option></select>
+        <select id="libOrient" class="lib-select" aria-label="按画幅筛选">
+          <option value="">全部画幅</option>
+          <option value="portrait">仅竖屏</option>
+          <option value="landscape">仅横屏</option>
+        </select>
+        <label class="lib-unused-toggle">
+          <input type="checkbox" id="libUnusedOnly" />
+          <span>仅看未用过</span>
+        </label>
+      </div>
+      <div id="libBatches" class="lib-batches"></div>
+      <div class="lib-scroll"><div id="libGrid" class="lib-grid"></div></div>
+    </dialog>
+    <dialog id="forkDialog" aria-labelledby="forkTitle">
+      <div class="dialog-head">
+        <h2 id="forkTitle">Fork</h2>
+        <button id="forkClose" class="iconbtn" aria-label="关闭 Fork" data-icon="close"></button>
+      </div>
+      <div id="forkSources"></div>
+      <p class="info">继承各原版最新文件与对话。每行一条新消息，可粘贴多行。只发送你填写的文字。</p>
+      <div id="forkRows"></div>
+      <div class="row-tools">
+        <button class="bare" id="forkAdd"><i data-icon="plus"></i>添加一行</button>
+        <span class="spacer"></span>
+        <span id="forkMath"></span>
+        <button class="primary" id="forkSubmit">生成分支</button>
+      </div>
+    </dialog>
+    <dialog id="prefs">
+      <div class="dialog-head">
+        <h2>工作台设置</h2>
+        <button data-close class="iconbtn" aria-label="关闭" data-icon="close"></button>
+      </div>
+      <label class="field">新任务默认模型与推理强度</label>
+      <div id="defaults"></div>
+      <p class="info">修改默认值会应用到当前列表和新添加的行。每行都可以单独调整。</p>
+      <div class="setting"><span>默认技能与自动记忆</span><span class="pill">已关闭</span></div>
+      <div class="setting"><span>同时制作</span><span>跟随模型服务可用容量</span></div>
+      <div class="setting" id="lanSetting" hidden>
+        <span>局域网 · 免登录</span
+        ><button class="bare" id="lanCopy"><span id="addr"></span><i data-icon="copy"></i></button>
+      </div>
+      <div class="setting" id="localFolder">
+        <span>作品目录</span
+        ><button id="location" class="bare">~/Downloads/newgame <i data-icon="folder"></i></button>
+      </div>
+      <p class="info">
+        同一局域网内可直接使用工作台、查看对话和提交任务。模型在主机上运行，可访问文件和网络。请只在可信网络使用。
+      </p>
+      <div class="dialog-foot"><button class="primary" id="apply">保存设置</button></div>
+    </dialog>
+    <dialog id="tagEditor" aria-labelledby="tagTitle">
+      <div class="dialog-head">
+        <h2 id="tagTitle"></h2>
+        <button id="closeTags" class="iconbtn" aria-label="关闭标签" data-icon="close"></button>
+      </div>
+      <div class="field">自动标签</div>
+      <div id="autoLabels"></div>
+      <label for="tagText" class="field">自定义标签</label>
+      <textarea id="tagText" rows="5" placeholder="每行一个标签，例如 批次:同题实验"></textarea>
+      <p class="info" id="tagHint">每行一个，最多 32 个。清空后保存即可删除全部自定义标签。</p>
+      <div class="dialog-foot"><button class="primary" id="saveTags">保存标签</button></div>
+    </dialog>
+    <dialog id="player">
+      <div class="player-head">
+        <button id="back" class="bare"><i data-icon="left"></i>游戏库</button>
+        <span class="divider"></span>
+        <strong id="number"></strong><span id="ptitle" class="nowrap"></span><span id="pstatus"></span>
+        <button type="button" class="bare lineagePillBtn" id="plineage" title="查看 Fork 血缘树与连续对话版本线" hidden></button>
+        <span class="spacer"></span>
+        <button class="iconbtn" id="reload" data-icon="reload" aria-label="重玩" title="重玩  ⌥ R"></button>
+        <button class="iconbtn" id="full" data-icon="expand" aria-label="全屏" title="全屏"></button>
+        <button class="iconbtn" id="pstar" data-icon="star" aria-label="收藏" title="收藏  ⌥ S"></button>
+        <button
+          class="iconbtn"
+          id="pfolder"
+          data-icon="folder"
+          aria-label="打开文件夹"
+          title="打开文件夹"
+        ></button>
+        <button class="outline" id="togglechat"><i data-icon="chat"></i>对话</button>
+      </div>
+      <div class="player-body">
+        <section id="playroom">
+          <button class="pagebtn" id="prev" data-icon="left" title="上一款  ⌥ ←" aria-label="上一款"></button>
+          <div id="screen"></div>
+          <button class="pagebtn" id="next" data-icon="right" title="下一款  ⌥ →" aria-label="下一款"></button>
+          <div class="position" id="position"></div>
+        </section>
+        <aside id="playerAside">
+          <div class="asideTabs" id="asideTabs" role="tablist">
+            <button type="button" role="tab" class="asideTab active" data-aside-tab="chat" aria-selected="true">
+              制作对话<small class="roleTag author">作者</small>
+            </button>
+            <button type="button" role="tab" class="asideTab" data-aside-tab="reviews" aria-selected="false">
+              试玩评论 <span id="asideRevCount"></span><small class="roleTag player">玩家</small>
+            </button>
+            <span class="spacer"></span>
+            <button class="bare" id="copy" title="复制原始提示词与素材新建独立版本"><i data-icon="copy"></i>再做一版</button>
+          </div>
+          <div id="chatPane" class="asidePane">
+            <div class="roleHint author">作者制作区 · 追加消息会由 AI 继续修改本作</div>
+            <div id="messages"></div>
+            <div class="chatbox">
+              <div id="jobline"></div>
+              <div id="chatclips"></div>
+              <textarea
+                id="question"
+                aria-label="追加消息"
+                placeholder="追加想法，也可直接粘贴素材…"
+                rows="3"
+              ></textarea>
+              <div class="sendbar">
+                <div id="chatmodel"></div>
+                <input hidden type="file" id="chatfile" multiple />
+                <button type="button" class="bare" hidden id="addmedia" aria-label="添加素材" data-icon="upload"></button>
+                <span class="spacer"></span
+                ><button class="primary" id="send" title="发送  ⌘ ↵" aria-label="发送" data-icon="up"></button>
+              </div>
+            </div>
+          </div>
+          <div id="reviewsPane" class="asidePane" hidden>
+            <div class="roleHint player">
+              <span>玩家评论区 · 仅记录试玩感受，不改动游戏</span>
+              <a id="asideFullReview" target="_blank" rel="noopener noreferrer">对比页 ↗</a>
+            </div>
+            <div id="playerReviewStats" class="pr-stats"></div>
+            <div id="playerReviewList" class="pr-list"></div>
+            <form id="playerReviewForm" class="pr-form">
+              <div class="pr-whoRow">
+                <span>你的名字</span>
+                <input type="text" id="prWhoInput" class="whoInput" list="whoPresets" placeholder="填写你的名字（自动记住）" maxlength="24" autocomplete="off" aria-label="试玩评论身份" />
+              </div>
+              <textarea id="prInput" rows="3" placeholder="玩完觉得怎么样？写下亮点、卡点或建议…" maxlength="4000"></textarea>
+              <div class="pr-formFoot">
+                <span id="prNotice" class="info"></span>
+                <span class="spacer"></span>
+                <button type="submit" id="prSubmit" class="primary">发布评论</button>
+              </div>
+            </form>
+          </div>
+        </aside>
+      </div>
+    </dialog>
+    <dialog id="videoPreviewDialog" class="videoSheet" aria-labelledby="vpTitle">
+      <div class="vp-head">
+        <div class="vp-title-wrap">
+          <strong id="vpTitle">参考视频预览</strong>
+          <small id="vpSub"></small>
+        </div>
+        <div class="vp-head-actions">
+          <button type="button" id="vpRename" class="vp-rename-btn" hidden>重命名视频</button>
+          <button type="button" id="vpClose" class="iconbtn" aria-label="关闭视频预览" data-icon="close"></button>
+        </div>
+      </div>
+      <div id="vpStage" class="vp-stage"></div>
+      <div id="vpFoot" class="vp-foot" hidden>
+        <div id="vpPeers" class="vp-peers"></div>
+        <button type="button" id="vpFilterSame" class="primary">筛选同视频作品</button>
+      </div>
+    </dialog>
+    <dialog id="commentsDialog" class="commentsSheet" aria-labelledby="cmTitle">
+      <div class="dialog-head cm-head">
+        <div class="cm-title-wrap">
+          <h2 id="cmTitle">评论</h2>
+          <small id="cmMeta"></small>
+        </div>
+        <div class="cm-head-actions">
+          <a id="cmFullLink" class="bare" target="_blank" rel="noopener noreferrer">完整评价页 ↗</a>
+          <button type="button" id="cmClose" class="iconbtn" aria-label="关闭评论" data-icon="close"></button>
+        </div>
+      </div>
+      <div id="cmList" class="cm-list"></div>
+      <form id="cmForm" class="cm-form">
+        <div class="cm-form-top">
+          <label class="cm-who">
+            <span>你的名字</span>
+            <input type="text" id="cmWhoInput" class="whoInput" list="whoPresets" placeholder="填写你的名字（自动记住）" maxlength="24" autocomplete="off" aria-label="评论身份" />
+          </label>
+        </div>
+        <textarea id="cmInput" rows="3" placeholder="写下试玩感受、亮点或建议…" maxlength="4000"></textarea>
+        <div class="cm-form-foot">
+          <span id="cmNotice" class="info"></span>
+          <span class="spacer"></span>
+          <button type="submit" id="cmSubmit" class="primary">发布评论</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="renameDialog" class="renameSheet" aria-labelledby="rnTitle">
+      <div class="dialog-head">
+        <h2 id="rnTitle">修改作品名称</h2>
+        <button type="button" id="rnClose" class="iconbtn" aria-label="关闭改名" data-icon="close"></button>
+      </div>
+      <form id="rnForm">
+        <label for="rnInput" class="field">作品名称</label>
+        <input type="text" id="rnInput" maxlength="60" placeholder="留空则恢复自动提取的标题" autocomplete="off" />
+        <p class="info">修改后主页卡片与搜索结果会立即同步显示，不影响游戏文件和原编号。</p>
+        <div class="dialog-foot">
+          <button type="button" id="rnReset" class="bare">恢复自动标题</button>
+          <span class="spacer"></span>
+          <button type="submit" id="rnSave" class="primary">保存名称</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="lineageDialog" class="lineageSheet" aria-labelledby="lnTitle">
+      <div class="dialog-head ln-head">
+        <div class="ln-title-wrap">
+          <h2 id="lnTitle">血缘与版本追溯</h2>
+          <small id="lnSub"></small>
+        </div>
+        <div class="ln-head-actions">
+          <button type="button" id="lnFilterFamily" class="outline" hidden>在主页并排对比全家族</button>
+          <button type="button" id="lnClose" class="iconbtn" aria-label="关闭追溯" data-icon="close"></button>
+        </div>
+      </div>
+      <div class="ln-body">
+        <section class="ln-tree-col">
+          <div class="ln-col-head">
+            <h3>Fork 血缘树</h3>
+            <span id="lnTreeCount" class="pill"></span>
+          </div>
+          <div id="lnTree" class="ln-tree"></div>
+        </section>
+        <section class="ln-ver-col">
+          <div class="ln-col-head">
+            <h3 id="lnVerHeading">连续对话与版本线</h3>
+            <div class="ln-ver-actions">
+              <button type="button" id="lnPlaySelected" class="primary" hidden>试玩</button>
+              <button type="button" id="lnForkSelected" class="outline" hidden>Fork</button>
+            </div>
+          </div>
+          <div id="lnVerNote" class="ln-ver-note"></div>
+          <div id="lnVersions" class="ln-versions"></div>
+        </section>
+      </div>
+    </dialog>
+  </body>
+</html>
