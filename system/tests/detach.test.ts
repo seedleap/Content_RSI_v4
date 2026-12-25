@@ -234,7 +234,7 @@ test('a detached production stops on SIGTERM as an interruption, and a quick ref
   assert.match(json(0,'wait',id,'--after',String(after.seq)).background.problem,/后台进程异常退出/)
 })
 
-test('milestones are numbered by ledger line, skip routine rows and fold a first failed check into its repair',t=>{
+test('milestones are numbered by ledger line, skip routine rows and fold a failed check into its repair',t=>{
   const dir=realpathSync(mkdtempSync(join(tmpdir(),'v4-progress-')))
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
   assert.deepEqual(progress(dir),{seq:0,milestones:[]})
@@ -249,9 +249,13 @@ test('milestones are numbered by ledger line, skip routine rows and fold a first
   assert.equal(all.seq,rows.length)
   assert.deepEqual(all.milestones.map(m=>[m.seq,m.action]),[[5,'prototype'],[8,'multiplayer'],[11,'integrate'],[13,'blind'],[14,'blind-reply'],
     [17,'repair-started'],[18,'repair'],[21,'accepted']])
-  assert.deepEqual(all.milestones[5],{seq:17,action:'repair-started',text:'首次验收未通过，交原会话返修',at:'2026-12-19T00:00:00.000Z',minutes:2,
+  assert.deepEqual(all.milestones[5],{seq:17,action:'repair-started',text:'验收未通过，交原会话返修',at:'2026-12-19T00:00:00.000Z',minutes:2,
     problem:'首个核心操作回放未通过'})
   assert.deepEqual(progress(dir,14).milestones.map(m=>m.action),['repair-started','repair','accepted'])
+  // Later repairs say which one they are.
+  writeFileSync(join(dir,'runs.jsonl'),[...rows.slice(0,16),row('repair-started',{repairs:2,problem:'x'}),row('repair',{repairs:2})].join('\n')+'\n')
+  assert.deepEqual(progress(dir,14).milestones.map(m=>m.text),['验收未通过，交原会话返修（第 2 次返修）','返修完成，开始复验（第 2 次返修）'])
+  writeFileSync(join(dir,'runs.jsonl'),rows.join('\n')+'\n')
   // Seen alone, the failed check is reported as it stands.
   assert.deepEqual(progress(dir,15).milestones.map(m=>m.action),['repair-started','repair','accepted'])
   writeFileSync(join(dir,'runs.jsonl'),rows.slice(0,16).join('\n')+'\n')

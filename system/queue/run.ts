@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { bootedAt, nextGameId } from '../workshop/files.ts'
 import { readGame } from '../workshop/ledger.ts'
 import { background, writer } from '../workshop/progress.ts'
+import { needsDecision } from '../workshop/resume.ts'
 import { safeLine, type Report } from '../workshop/runtime.ts'
 import { latest } from '../release/index.ts'
 import { gauge, usage, type Gauge } from './gauge.ts'
@@ -134,8 +135,8 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     if (!s || writer(dir)!==undefined) return
     const {turns,late,pace} = timings(dir)
     save(item,{turns,late})
-    // 重启打断的不算作品的失败，不占续办次数。
-    if (!s.current) return s.resume ? again(item,left?.problem ?? s.problem,!!left && !left.endedAt && Date.parse(left.startedAt)<bootedAt())
+    // 重启打断的不算作品的失败，不占续办次数。返修后仍未通过的不自动再返修，等人决定。
+    if (!s.current) return s.resume && !needsDecision(dir,readGame(dir)) ? again(item,left?.problem ?? s.problem,!!left && !left.endedAt && Date.parse(left.startedAt)<bootedAt())
       : fail(item,safeLine(s.problem ?? left?.problem ?? '制作没有完成'))
     memory.fails.make = 0
     if (!item.signedAt) sample(item,pace)
@@ -210,7 +211,9 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       if (op==='retry' && ['failed','held','dropped'].includes(item.state)) {
         note(item,'人工要求重试')
         item.state = 'waiting'
-        save(item,{state:ours(item) ? 'making' : 'waiting',retries:0,nextAt:undefined,problem:undefined,
+        // 返修后仍未通过的直接续办，先复验再返修一次。其余已建档的先按作品记录判断。
+        const state = !ours(item) ? 'waiting' : needsDecision(dirOf(item),readGame(dirOf(item))) ? 'retry' : 'making'
+        save(item,{state,retries:0,nextAt:undefined,problem:undefined,
           publish:item.publish && {...item.publish,since:deps.now(),tries:0}})
       }
     }

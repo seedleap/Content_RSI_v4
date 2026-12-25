@@ -25,7 +25,8 @@ export type Game = {
   status:'creating'|'prototype'|'integrating'|'checking'|'ready'|'failed'|'blocked'|'interrupted',
   run:{
     runId:string, methodId:string, phase:'create'|'integrate'|'done',
-    repairs:number, inputTokens:number|null, outputTokens:number|null
+    // restored 是工作副本换回的快照，下一次返修完成后清除。
+    repairs:number, restored?:string, inputTokens:number|null, outputTokens:number|null
   },
   prototype?:Snapshot, current?:Snapshot, problem?:string, evidence?:Evidence & Legacy & {digest:string},
   launchTrial?:{runId:string,hash:string,clientHashes:Record<string,string>},
