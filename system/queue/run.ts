@@ -19,6 +19,8 @@ const retries = 2, strikes = 3, publishers = 2
 // 刚派发的作品还没用到内存，十分钟内按每款 3 GB 预留，避免一口气派太多。
 const settling = 10*minute, reserveGB = 3
 const reviewLimit = 24*60*minute
+// 首发上传中断后，原交付最多占用项目 2 小时。再久就不是正常释放，交给人。
+const releaseLimit = 3*60*minute
 
 type Reply = {code:number|null, out?:any, problem?:string, stopped?:true}
 export type Deps = {
@@ -151,12 +153,14 @@ export function createRunner(library:string, store:Store, deps:Deps) {
   }
 
   async function publish(item:Item) {
-    const {day:first,since,tries} = item.publish ?? {since:deps.now(),tries:0}
-    save(item,{state:'publishing',problem:undefined,nextAt:undefined,publish:{day:first ?? day(deps.now()),since,tries}})
+    const {day:first,since,tries,stuck} = item.publish ?? {since:deps.now(),tries:0}
+    save(item,{state:'publishing',problem:undefined,nextAt:undefined,publish:{day:first ?? day(deps.now()),since,tries,stuck}})
     note(item,first ? '核对发布' : '开始发布')
     // 审核慢时不占着发布名额干等，两分钟没结果就先放下，稍后只查询原任务。
     const reply = await deps.call(['publish',item.gameId!],item.id+'-publish',
-      {CONTENT_RSI_V4_REVIEW_WAIT_MS:process.env.CONTENT_RSI_V4_REVIEW_WAIT_MS ?? String(2*minute)})
+      {CONTENT_RSI_V4_REVIEW_WAIT_MS:process.env.CONTENT_RSI_V4_REVIEW_WAIT_MS ?? String(2*minute),
+        // 原交付没释放时同样先放下，十分钟后再核对，核实安全才由 publish 重传一次。
+        CONTENT_RSI_V4_RETRY_WAIT_MS:process.env.CONTENT_RSI_V4_RETRY_WAIT_MS ?? '0'})
     if (!reply.stopped) await settlePublish(item,reply.problem)
   }
   async function settlePublish(item:Item, reason?:string) {
@@ -169,7 +173,8 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     }
     const problem = safeLine(reason || s.problem || '发布未完成')
     const p = item.publish ?? {since:deps.now(),tries:0}
-    const states = [s.releases?.staging,s.releases?.prod].flatMap(r => r ? [r.status as string] : [])
+    const receipts = [s.releases?.staging,s.releases?.prod].flatMap(r => r ? [r as {status:string,next?:string}] : [])
+    const states = receipts.map(r => r.status)
     const hold = (why:string) => {
       note(item,'发布要人工处理：'+why)
       save(item,{state:'held',problem:why})
@@ -177,7 +182,15 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     }
     // 没有写过平台的不占当天名额。
     if (s.releases && !states.length) p.day = undefined
-    if (states.some(x => x!=='live' && x!=='in_review')) return hold('提交结果未确认，队列不会重发，请先核对回执。'+problem)
+    const open = receipts.filter(r => r.status!=='live' && r.status!=='in_review')
+    if (open.length && open.every(r => r.next)) {
+      const stuck = p.stuck ?? deps.now()
+      if (deps.now()-stuck>releaseLimit) return hold('首发中断超过 3 小时仍不能确认安全，请先核对回执。'+problem)
+      note(item,'首发未完成，稍后先核对再续办：'+problem)
+      return save(item,{state:'signed',publish:{...p,stuck},problem,nextAt:deps.now()+10*minute})
+    }
+    if (open.length) return hold('提交结果未确认，队列不会重发，请先核对回执。'+problem)
+    p.stuck = undefined
     if (states.includes('in_review')) {
       if (deps.now()-p.since>reviewLimit) return hold('平台审核超过 24 小时')
       return save(item,{state:'signed',publish:p,problem:'平台审核中',nextAt:deps.now()+10*minute})
@@ -214,7 +227,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
         // 返修后仍未通过的直接续办，先复验再返修一次。其余已建档的先按作品记录判断。
         const state = !ours(item) ? 'waiting' : needsDecision(dirOf(item),readGame(dirOf(item))) ? 'retry' : 'making'
         save(item,{state,retries:0,nextAt:undefined,problem:undefined,
-          publish:item.publish && {...item.publish,since:deps.now(),tries:0}})
+          publish:item.publish && {...item.publish,since:deps.now(),tries:0,stuck:undefined}})
       }
     }
   }
