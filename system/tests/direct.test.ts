@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test, { type TestContext } from 'node:test'
 import { canCreate, local, make, sync } from '../../method/loopit-create/base.ts'
-import { creator, type Call } from '../../method/loopit-create/mcp.ts'
+import { creator, withRoomDependencies, type Call } from '../../method/loopit-create/mcp.ts'
 import { publish } from '../../method/loopit-create/publish.ts'
 import { readJSON, repo, sha, writeJSON } from '../workshop/files.ts'
 import { project, type Json } from '../release/loopit.ts'
@@ -222,6 +222,28 @@ test('recover a committed upload only from the original matching task and local 
   assert.equal((await publish(dir,'publish',call)).status,'in_review')
   assert.equal(project(dir).taskId,task)
   assert.deepEqual(calls,['link_project','deploy_dock','deploy_colyseus','publish_game','release_games'])
+})
+
+test('install locked server dependencies in each isolated delivery before the room check',async t=>{
+  const {dir,call,calls}=setup(t)
+  const copies:string[]=[]
+  const publishCall=withRoomDependencies(call,async (cmd,args,cwd,_signal,_log,options)=>{
+    assert.equal(cmd,'pnpm')
+    assert.deepEqual(args,['install','--frozen-lockfile','--prefer-offline'])
+    assert.equal(options?.env?.CI,'true')
+    assert.equal(options?.env?.LOOPIT_MCP_KEY,undefined)
+    assert.ok(cwd.startsWith(join(local(dir),'upload-')))
+    assert.ok(existsSync(join(cwd,'pnpm-lock.yaml')))
+    copies.push(cwd)
+    if(copies.length===1)throw new Error('install failed')
+  })
+  await assert.rejects(publish(dir,'preview',publishCall),/install failed/)
+  assert.deepEqual(calls,['link_project','deploy_dock'])
+  assert.equal((await publish(dir,'publish',publishCall)).status,'in_review')
+  assert.equal(copies.length,2)
+  assert.notEqual(copies[0],copies[1])
+  assert.deepEqual(calls,['link_project','deploy_dock','deploy_dock','deploy_colyseus','publish_game','release_games'])
+  assert.equal(existsSync(join(dir,'server/node_modules')),false)
 })
 
 test('official stdio protocol handles structured results, large task IDs and errors',async t=>{

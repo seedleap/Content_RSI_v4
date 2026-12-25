@@ -4,9 +4,23 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { check, parse, type Json } from '../../system/release/loopit.ts'
-import { cleanEnv, safeLine } from '../../system/workshop/runtime.ts'
+import { cleanEnv, run as runProcess, safeLine } from '../../system/workshop/runtime.ts'
 
 export type Call = (tool:string, args:Json) => Promise<Json>
+
+// Creator runs check-room *before* its own build installs dependencies.
+// Each new or resumed delivery uses a clean copy without node_modules.
+export function withRoomDependencies(call:Call, install=runProcess):Call {
+  return async (name,args)=>{
+    if(name==='deploy_colyseus'){
+      const server=join(args.workspace,'server')
+      const timeout=300_000
+      await install('pnpm',['install','--frozen-lockfile','--prefer-offline'],server,
+        AbortSignal.timeout(timeout),()=>{}, {timeout,env:{...cleanEnv(),CI:'true'}})
+    }
+    return call(name,args)
+  }
+}
 
 export function toolkit() {
   const roots = [process.env.LOOPIT_CREATOR_ROOT, join(homedir(),'.loopit-ops/toolkits/current'),
@@ -59,7 +73,7 @@ export async function creator<T>(run:(call:Call,list:()=>Promise<string[]>)=>Pro
       if(result.isError)throw new Error(name+' '+safeLine(String(text)))
       return result.structuredContent ?? parse(text)
     }
-    return await run(call,async ()=>(await request('tools/list',{})).tools.map((t:Json)=>t.name))
+    return await run(withRoomDependencies(call),async ()=>(await request('tools/list',{})).tools.map((t:Json)=>t.name))
   } finally {
     child.stdin.end()
     const timer=setTimeout(()=>child.kill(),3000)

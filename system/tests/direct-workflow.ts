@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { make } from '../../method/loopit-create/base.ts'
-import { creator } from '../../method/loopit-create/mcp.ts'
+import { creator, toolkit, withRoomDependencies } from '../../method/loopit-create/mcp.ts'
 import { writeProbe } from './probe.ts'
 import { cleanEnv } from '../workshop/runtime.ts'
 
@@ -28,6 +28,14 @@ try {
     }
   }`)
   const options={cwd:dir,env:{...cleanEnv(),CI:'true'}}
+  // Use the real local pre-check on a clean workspace, without opening a delivery.
+  await withRoomDependencies(async (_name,{workspace})=>{
+    const check=join(toolkit(),'../../../skills/loopit-game-colyseus/scripts/check-room.mjs')
+    const output=execFileSync(process.execPath,[check,'--workspace',workspace],{...options,encoding:'utf8'})
+    assert.match(output,/TWO-PLAYER CHECK PASSED/)
+    console.log(output.trim())
+    return {}
+  })('deploy_colyseus',{workspace:dir})
   execFileSync('pnpm',['install','--prefer-offline','--frozen-lockfile'],options)
   execFileSync('pnpm',['build'],{...options,stdio:'inherit'})
   const report=execFileSync('pnpm',['-s','qa','core','room','perf'],{...options,encoding:'utf8'})
