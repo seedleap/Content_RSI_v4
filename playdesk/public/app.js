@@ -3,7 +3,8 @@ let media
 async function enableMaterials() {
   try {
     if (state.reviewAPI && !state.materialAPI) {
-      media = legacyMaterials()
+      const { companionOrigin } = await import('/reviews.js')
+      media = legacyMaterials(companionOrigin('media'))
       $('.section-head .hint').textContent='视频可提交，图片与音频仅本地预览'
       $('#files').title = $('#addmedia').title = '视频可提交，图片和音频仅在本地预览'
     } else {
@@ -16,9 +17,8 @@ async function enableMaterials() {
 }
 // The old desk allows same-host frames but cannot fetch modules or play blob: videos.
 // Only transfer a selected File to a browser frame. The frame service has no upload route.
-function legacyMaterials() {
+function legacyMaterials(origin) {
   const kit = legacyTextKit()
-  const origin = 'http://'+location.hostname+':4319'
   const feeds = new WeakMap()
   function gallery(container, payload) {
     const host = document.createElement('div'), frame = document.createElement('iframe')
@@ -26,6 +26,7 @@ function legacyMaterials() {
     const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')
     frame.title = '预览素材'
     frame.referrerPolicy = 'no-referrer'
+    frame.sandbox = 'allow-scripts allow-same-origin'
     frame.src = origin+'/gallery#'+nonce
     let port
     const timer = setTimeout(()=>{
@@ -1028,12 +1029,13 @@ function currentIdentity() {
 function homeMetaAvailable() {
   return !!(state?.homeMetaAPI || homeMetaReady)
 }
-function connectHomeMetaBridge() {
+async function connectHomeMetaBridge() {
   if (location.port !== '4317') return Promise.reject(Error('非主站端口不连接伴生桥'))
   if (homeMetaBridgeFailedAt && Date.now() - homeMetaBridgeFailedAt < 15000)
     return Promise.reject(Error('元信息服务暂不可用'))
+  const { companionOrigin } = await import('/reviews.js')
   if (homeMetaBridgePromise) return homeMetaBridgePromise
-  const helper = 'http://' + location.hostname + ':4321'
+  const helper = companionOrigin('meta')
   homeMetaBridgePromise = new Promise((resolve, reject) => {
     const frame = document.createElement('iframe')
     const channel = batchId().slice(0, 32)
@@ -1068,6 +1070,7 @@ function connectHomeMetaBridge() {
     }
     addEventListener('message', receive)
     frame.hidden = true
+    frame.sandbox = 'allow-scripts allow-same-origin'
     frame.src = helper + '/meta/bridge.html#' + channel
     document.body.append(frame)
   })

@@ -11,15 +11,21 @@ const assets = new Map([['/gallery','html'],['/gallery.js','js'],['/gallery.css'
 const mime = {html:'text/html',js:'text/javascript',css:'text/css'}
 const desk = 'http://127.0.0.1:4317'
 const root = join(homedir(),'Downloads','newgame')
-const get = async path => {
-  const r = await fetch(desk+path,{redirect:'error',signal:AbortSignal.timeout(6000)})
+// The caller can select only a project number at the fixed loopback API.
+const get = async id => {
+  const url = new URL('/api/state', desk)
+  if (id !== undefined) {
+    if (typeof id !== 'string' || !/^\d{4,12}$/.test(id)) throw Error('无效作品编号')
+    url.pathname = '/api/' + encodeURIComponent(id)
+  }
+  const r = await fetch(url,{redirect:'error',signal:AbortSignal.timeout(6000)})
   if (!r.ok) throw Error('工作台暂不可用')
   return r.json()
 }
 
 // Read only the selected project's public attachment bindings. Never accept paths from the client.
 async function project(id) {
-  const p = await get('/api/'+id)
+  const p = await get(id)
   if (p.id!==id || !Array.isArray(p.messages)) throw Error()
   return {id,version:p.version,filename:p.filename,asset:p.asset,
     messages:p.messages.map(({role,file})=>({role,file}))}
@@ -80,7 +86,7 @@ export async function resumeReviews(port,options) {
   }
 }
 async function status(lan) {
-  const s = await get('/api/state')
+  const s = await get()
   if (!s.local || s.root!==root || !s.reviewAPI ||
       (lan && s.lanUrl!=='http://'+lan.address+':4317')) throw Error('工作台或局域网已变化')
   return s.activityAPI && s.materialAPI ? 'native' : 'legacy'

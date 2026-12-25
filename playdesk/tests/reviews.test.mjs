@@ -9,6 +9,15 @@ import { cli } from '../cli.mjs'
 import { start } from '../server.mjs'
 import { claudeModels } from '../claude.mjs'
 import { tagStore, tagFile } from '../tags.mjs'
+import { companionOrigin } from '../public/reviews.js'
+
+test('伴生页面沿用主站协议和主机，只允许本机或局域网以 HTTP 连接', () => {
+  assert.equal(companionOrigin('reviews', 'http://127.0.0.1:4317'), 'http://127.0.0.1:4318')
+  assert.equal(companionOrigin('media', 'http://192.168.20.5:4317'), 'http://192.168.20.5:4319')
+  assert.equal(companionOrigin('meta', 'https://desk.example:4317'), 'https://desk.example:4321')
+  assert.throws(() => companionOrigin('media', 'http://desk.example:4317'))
+  assert.throws(() => companionOrigin('unknown', 'http://127.0.0.1:4317'))
+})
 
 async function fixture(t) {
   const dir = mkdtempSync(join(process.cwd(),'.playdesk-test-'))

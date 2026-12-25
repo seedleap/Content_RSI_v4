@@ -6,6 +6,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFi
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
+import { parse } from 'parse5'
 import { entry, InputError } from './desk.mjs'
 import { openReviews } from './reviews.mjs'
 import { privateDir } from './tags.mjs'
@@ -157,6 +158,34 @@ function cachedFile(cache, key, path, compute) {
   }
 }
 
+// Extract text from the document tree. Ignore non-display subtrees and tags
+// still being written when we read the bounded sample of index.html.
+function* contentNodes(root) {
+  const stack = [root]
+  while (stack.length) {
+    const node = stack.pop()
+    if (['script', 'style', 'svg', 'math', 'template', 'noscript'].includes(node.tagName)) continue
+    yield node
+    for (let i = (node.childNodes?.length ?? 0) - 1; i >= 0; i--) stack.push(node.childNodes[i])
+  }
+}
+
+function pageTitle(html) {
+  const doc = parse(html, { sourceCodeLocationInfo: true })
+  let raw, heading
+  for (const node of contentNodes(doc)) {
+    const title = node.tagName === 'title' && raw === undefined
+    const header = (node.tagName === 'h1' || node.tagName === 'h2') && heading === undefined
+    if ((!title && !header) || !node.sourceCodeLocation?.endTag) continue
+    let text = ''
+    for (const child of contentNodes(node)) if (child.nodeName === '#text') text += child.value
+    if (title) raw = clean(text)
+    else heading = clean(text)
+    if (raw || (raw !== undefined && heading !== undefined)) break
+  }
+  return { raw: raw || '', heading: !raw && heading && [...heading].length <= 24 ? heading : '' }
+}
+
 function projectFiles() {
   const titles = new Map(), videos = new Map()
   function directory(p, root) {
@@ -178,10 +207,7 @@ function projectFiles() {
     if (!web) return ''
     return cachedFile(titles, p.id + '/' + p.version, join(cwd, web, 'index.html'), (fd, size) => {
       const html = readSample(fd, Math.min(size, 512 * 1024), 0).toString()
-      const page = html.replace(/<!--[\s\S]*?-->|<(script|style|svg)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
-      const raw = clean(page.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i)?.[1])
-      const heading = raw ? '' : clean(page.match(/<h([12])\b[^>]*>([\s\S]*?)<\/h\1\s*>/i)?.[2].replace(/<[^>]*>/g, ''))
-      return { raw, heading: [...heading].length <= 24 ? heading : '' }
+      return pageTitle(html)
     })
   }
   function context(cwd) {

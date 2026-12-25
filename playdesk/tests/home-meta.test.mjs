@@ -87,6 +87,20 @@ test('制作中读取入口与素材，缺失、未写完和符号链接安全�
   assert.match(read().videoHash, /^[a-f0-9]{12}$/)
 })
 
+test('只从已闭合的标题与正文取文字，忽略注释、脚本、模板和 SVG', t => {
+  const { dir, root, projects } = fixture(t)
+  const store = openHomeMeta(dir)
+  t.after(() => store.close())
+  const game = projects[2]
+  const read = html => {
+    writeFileSync(join(root, game.id, 'index.html'), html)
+    return store.snapshot([game], root).items[game.id].title
+  }
+  assert.equal(read('<!-- <title>注释</title> --><script>"<h1>脚本</h1>"</script><title>猫 &amp; 海</title>'), '猫 & 海')
+  assert.equal(read('<template><h2>模板</h2></template><svg><title>图标</title></svg>' +
+    '<h1>小<b>船</b><style>隐藏</style>出发</h1>'), '小船出发')
+})
+
 test('联机模式只接受根目录普通服务文件或指定提示词', t => {
   const { dir, root, projects } = fixture(t)
   const store = openHomeMeta(dir)

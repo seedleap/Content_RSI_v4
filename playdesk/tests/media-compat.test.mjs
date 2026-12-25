@@ -10,6 +10,24 @@ import { mediaFrames,followDesk } from '../media-compat.mjs'
 import { companion } from '../review-server.mjs'
 import { listen } from '../network.mjs'
 
+test('素材服务只按数字编号查询本机工作台，并保留前导零', async t => {
+  const root = mkdtempSync(join(process.cwd(), '.playdesk-test-'))
+  mkdirSync(join(root, '0007'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const request = globalThis.fetch
+  const lookups = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    lookups.push([url.href, options.redirect])
+    return Response.json({ id: '0007', version: 1, messages: [] })
+  })
+  const app = await mediaFrames({ gameRoot: root })
+  t.after(app.close)
+  const manifest = id => request(app.origin + '/api/materials/' + id + '/1/manifest')
+  assert.equal((await manifest('0007')).status, 200)
+  assert.equal((await manifest('other')).status, 404)
+  assert.deepEqual(lookups, [['http://127.0.0.1:4317/api/0007', 'error']])
+})
+
 async function fixture(t) {
   const dir=mkdtempSync(join(process.cwd(),'.playdesk-test-'))
   const root=join(dir,'games'), game=join(root,'0001')
@@ -39,8 +57,8 @@ async function fixture(t) {
     const file=path==='/'?'index.html':path==='/reviews'?'reviews.html':path.slice(1)
     if (!['index.html','reviews.html','reviews.js','reviews.css','app.js','style.css','mark.svg','scene.svg'].includes(file))
       return res.writeHead(404).end()
-    const body=readFileSync('public/'+file,'utf8').replace("':4319'","':"+new URL(media.origin).port+"'")
-      .replace("':4318'","':"+new URL(review.origin).port+"'")
+    const body=readFileSync('public/'+file,'utf8').replace("media: '4319'", "media: '"+new URL(media.origin).port+"'")
+      .replace("reviews: '4318'", "reviews: '"+new URL(review.origin).port+"'")
     return send(file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':file.endsWith('.svg')?'image/svg+xml':'text/html',body)
   })
   const origin=await listen(desk)

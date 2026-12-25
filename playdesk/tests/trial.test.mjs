@@ -39,7 +39,7 @@ async function fixture(t,compat=false) {
       return res.writeHead(200,{'Content-Type':mime+'; charset=utf-8'}).end(
         readFileSync('public/'+file,'utf8')
           .replace("location.port==='4317'","location.port==='"+new URL(desk).port+"'")
-          .replace("':4318'","':"+new URL(helper.origin).port+"'"))
+          .replace("reviews: '4318'", "reviews: '"+new URL(helper.origin).port+"'"))
     }
     const response = await fetch(app.origin+req.url,{method:req.method,
       headers:{origin:app.origin,'x-playdesk':'1'},body:req.method==='POST'?'{}':undefined})

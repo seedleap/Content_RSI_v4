@@ -97,10 +97,24 @@ export function trialURL(game, info) {
 }
 
 // The legacy 4317 CSP permits a same-host frame but no cross-port fetch.
-const helper = typeof location!=='undefined' && 'http://'+location.hostname+':4318'
+// Pin companions to the desk's host and scheme. Never downgrade an HTTPS
+// page or send material and identity messages to a public HTTP host.
+const ports = { reviews: '4318', media: '4319', meta: '4321' }
+export function companionOrigin(service, origin = location.origin) {
+  const url = new URL(origin)
+  const host = url.hostname
+  const local = host === '127.0.0.1' || host === 'localhost' ||
+    (/^\d+(?:\.\d+){3}$/.test(host) && /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host))
+  if (!Object.hasOwn(ports, service) || (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)))
+    throw Error('伴生服务地址无效')
+  url.port = ports[service]
+  return url.origin
+}
+
 let bridge
 export function connect() {
   if (bridge) return bridge
+  const helper = companionOrigin('reviews')
   bridge = new Promise((resolve,reject) => {
     const frame = document.createElement('iframe'), channel = token(), pending = new Map()
     const fail = setTimeout(() => {
@@ -128,6 +142,7 @@ export function connect() {
     }
     addEventListener('message',receive)
     frame.hidden = true
+    frame.sandbox = 'allow-scripts allow-same-origin'
     frame.src = helper+'/trial/bridge.html#'+channel
     document.body.append(frame)
   })
@@ -250,6 +265,7 @@ export function recorder(send,reported=()=>{},status=()=>{}) {
 // Only the old service sends the compatibility shell. A newly loaded main process serves the UI directly.
 const shell = typeof document!=='undefined' && document.querySelector('#reviewCompanion')
 if (shell) {
+  const helper = companionOrigin('reviews')
   let retry
   const identity = () => ({who:pref('who'),nick:pref('nick'),guest:pref('guest')})
   addEventListener('message',e=>{
