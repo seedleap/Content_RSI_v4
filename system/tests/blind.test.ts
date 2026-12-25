@@ -1,6 +1,7 @@
 // Blind play in a production, with stand-in sessions and a stand-in game launcher
 // that serves a real local page. No model, package manager or platform runs here:
 // the real game and CLI are covered by the workflow test.
+import './drafts.ts'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'

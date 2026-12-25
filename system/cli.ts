@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { closeSync, existsSync, openSync, readFileSync, statSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
@@ -17,6 +17,8 @@ import { coverFile, readPin, replaceCover } from './release/pin.ts'
 import { launchPaths, refreshCatalog } from './trial.ts'
 import { noRevision, revise } from './revision.ts'
 import { recommend } from './recommend/index.ts'
+import { queue } from './queue/index.ts'
+import { settled, tidy } from './workshop/tidy.ts'
 import { playReview, probeReview } from './review/client.ts'
 import { login, loginPage } from './review/login.ts'
 
@@ -50,6 +52,16 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   probe <公开 HTTPS 视频链接>
        只测这一条能否观看：从头连续播放到结尾，抽查画面有效才通过，耗时约等于视频全长。
        不建档，不制作。make 自带的快速试看不变
+  queue add <链接或视频>... [--file 清单] [--local-only] [--blind] [--iap]
+       放入批量队列。清单每行一条，# 开头的行忽略。还没做完的相同输入不重复加入
+  queue run [--detach] [--max 款数] [--daily 款数] [--memory GB] [--load 负载]
+       运行队列，也用来解除暂停和在重启后接着跑。从 3 款起步，按本机余量自动升降，最多 30 款。
+       --daily 每天最多发布的款数，默认 30。可用内存低于 --memory（默认 32）或负载超过 --load（默认核数）时
+       不派新作。设置会保存，运行中也能改
+  queue pause | status | drop <条目>... | retry <条目>...
+       暂停派发和发布，查看进度与待处理条目，移出条目，重试失败的条目。在途制作都不受影响
+  tidy [编号] [--apply]
+       列出已签收作品和已结束改版里可重新安装的依赖，--apply 才删除
   recommend (<编号> | --pid <PID>) [--status | --apply [--vv 500]]
        给已上线的正式版申请推荐。默认只做本机预检，--status 查询线上名单，
        --apply 实际写入推荐名单（默认 500 VV）。
@@ -174,6 +186,10 @@ async function publish(dir:string, g:Game,expiredControl=false,explicit=false) {
 function finish(dir:string, g:Game) {
   if (g.localOnly!==false) return summary(dir,g)
   const held = heldReason(g)
+  if (!held && g.queue) {
+    log('已签收，由批量队列安排发布')
+    return summary(dir,g)
+  }
   if (!held) return publish(dir,g)
   const result = summary(dir,g)
   if (result.publication==='live') return result
@@ -219,18 +235,21 @@ async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
     'local-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},iap:{type:'boolean'},detach:{type:'boolean'},
     blind:{type:'boolean'},'no-blind':{type:'boolean'},
+    // 只由批量队列传入，记下这款属于哪个条目。
+    queue:{type:'string'},
   }})
   if (positionals.length) throw new Error('make 只接受一条公开测评链接或一个本地视频文件')
   if (values.blind && values['no-blind']) throw new Error('--blind 与 --no-blind 只能选一个')
   const id = values.id
   if (id!==undefined && !newGameId.test(id))
     throw new Error('--id 格式为 game_MMDD_0001 至 game_MMDD_9999')
+  if (values.queue!==undefined && !/^\d{4,}$/.test(values.queue)) throw new Error(help)
   // 验收工具缺失或测评看不了时，在调用模型之前停止，不新建作品。
   const url = localVideo(value) ? undefined : reviewLink(value)
   installedRoomCheck()
   if(values.card!==undefined && !values.card.trim())throw new Error('缺少实验草稿路径')
   if(url)await watchable(url)
-  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,card:values.card,iap:values.iap,blind:values.blind===true})
+  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,card:values.card,iap:values.iap,blind:values.blind===true,queue:values.queue})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
   if (values.detach) return detach(dir,'make')
@@ -392,6 +411,23 @@ async function recommendation(args:string[]) {
     'currentVv' in r && '名单当前 '+(r.currentVv ?? '无此项目')].filter(Boolean).join('  '))
 }
 
+// 默认只列出。删除时逐款持有写锁，正在操作的作品跳过。
+async function tidyUp(args:string[]) {
+  const {values,positionals} = parseArgs({args,allowPositionals:true,options:{apply:{type:'boolean'}}})
+  if (positionals.length>1) throw new Error(help)
+  const ids = positionals.length ? positionals : readdirSync(root).filter(id => existsSync(join(root,id,'game.json')))
+  const games = [], skipped = []
+  for (const id of ids) {
+    if (signal.aborted) break
+    const dir = gamePath(root,id)
+    try {
+      const seen = values.apply ? (recoverLock(dir),await withLock(dir,async () => tidy(settled(dir),true))) : tidy(settled(dir),false)
+      if (seen.found.length || seen.kept.length || seen.busy.length) games.push({gameId:id,mb:seen.found.reduce((sum,d) => sum+d.mb,0),...seen})
+    } catch (e) { skipped.push({gameId:id,problem:message(e)}) }
+  }
+  console.log(JSON.stringify({applied:values.apply===true,mb:games.reduce((sum,x) => sum+x.mb,0),games,skipped},null,process.stdout.isTTY ? 2 : undefined))
+}
+
 // 只在用户要求时运行：窗口供人工登录，登录保存在工坊浏览器的资料目录。
 async function signIn(args:string[]) {
   if (args.length>1 || args[0]?.startsWith('-')) throw new Error(help)
@@ -404,6 +440,12 @@ async function main([command,value,...args]:string[]) {
   if (!command || ['help','--help','-h'].includes(command)) return console.log(help)
   if (command==='recommend') return recommendation(value ? [value,...args] : [])
   if (command==='login') return signIn(value ? [value,...args] : [])
+  if (command==='tidy') return tidyUp(value ? [value,...args] : [])
+  if (command==='queue') {
+    const result = await queue(root,value ? [value,...args] : [],signal,log)
+    if (result) console.log(JSON.stringify(result,null,process.stdout.isTTY ? 2 : undefined))
+    return
+  }
   if (!value || value.startsWith('-')) throw new Error(help)
   if (command==='make') return make(value,args)
   if (command==='probe') return probe(value,args)

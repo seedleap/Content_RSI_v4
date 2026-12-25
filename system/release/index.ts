@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Listing } from './listing.ts'
 import { diagnosticOf, uncertainUpload, validationDiagnostic, type Diagnostic } from './diagnostics.ts'
 import { captureDelivery, inspectInterruption, interrupted } from './recovery.ts'
 import type { Snapshot } from '../workshop/ledger.ts'
+import { heavy } from '../workshop/heavy.ts'
 import type { Report } from '../workshop/runtime.ts'
 import { assertDigest, copySource, readJSON, writeJSON } from '../workshop/files.ts'
 import { check, checkBundle, commands, dockBound, id, parse, project, verifyReceipt, verifyReleaseLink, publicBeforeRelease, type BuildSource, type Target } from './loopit.ts'
@@ -191,7 +192,7 @@ export async function publishTarget(product:Product, target:Target, account:{hom
     try {
       copySource(input,source)
       assertDigest(source,digest)
-      await build(source)
+      await heavy(dirname(gameDir),signal,report,()=>build(source))
       checkTrialMarker(source,tags)
       if(tags && existsSync(join(source,'src/events.ts')))checkBundle(source,[tags.VITE_RSI_PUBLICATION_REV])
       assertDigest(source,digest)

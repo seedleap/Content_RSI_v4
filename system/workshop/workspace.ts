@@ -1,22 +1,29 @@
-import { constants, copyFileSync, lstatSync, mkdirSync, realpathSync, rmdirSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, join, sep } from 'node:path'
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, rmdirSync, rmSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, join, resolve, sep } from 'node:path'
 import { assertDigest, repo, sha } from './files.ts'
 import { logState, type Game } from './ledger.ts'
 
+// 草稿放在用户目录，重启和系统清理临时文件都不会带走它。目录名不透露作品和底座。
+const drafts=()=>process.env.CONTENT_RSI_V4_DRAFTS_DIR || join(process.env.HOME||homedir(),'.v4-drafts')
+const real=(path:string)=>existsSync(path)?realpathSync(path):resolve(path)
+
 // Keep the first writer away from the repository tree and the two-turn method
 // snapshot. Derive the directory from the run, never from a user-supplied path.
-function location(dir:string,g:Game) {
-  const base=realpathSync(tmpdir())
+function location(dir:string,g:Game,parent=drafts()) {
+  const base=real(parent)
   for(const root of [realpathSync(repo),dirname(realpathSync(dir))]){
-    if(base===root || base.startsWith(root+sep))throw new Error('首轮工作区必须位于仓库与游戏库之外，请检查临时目录')
+    if(base===root || base.startsWith(root+sep))throw new Error('首轮工作区必须位于仓库与游戏库之外，请检查草稿目录')
   }
   const key=sha(realpathSync(dir)+'\n'+g.run.runId)
   return join(base,'draft-'+key,'work')
 }
+// 更新前开的草稿在系统临时目录，在途作品照原位置续作。
+const known=(dir:string,g:Game,work?:string)=>work===location(dir,g) || work===location(dir,g,tmpdir())
 
 export function openDraft(dir:string,g:Game){
   if(g.draft || g.prototype || g.run.phase!=='create')throw new Error('首轮工作区不能重复创建')
+  mkdirSync(drafts(),{recursive:true,mode:0o700})
   const work=location(dir,g)
   mkdirSync(dirname(work),{mode:0o700})
   try {
@@ -32,8 +39,8 @@ export function openDraft(dir:string,g:Game){
 
 export function workPath(dir:string,g:Game){
   if(g.run.phase==='integrate')return join(dir,'work')
-  const work=location(dir,g)
-  if(g.draft!==work || g.run.phase!=='create' ||
+  const work=g.draft
+  if(!work || !known(dir,g,work) || g.run.phase!=='create' ||
     !lstatSync(dirname(work),{throwIfNoEntry:false})?.isDirectory() ||
     !lstatSync(work,{throwIfNoEntry:false})?.isDirectory())
     throw new Error('首轮工作区缺失或与原记录不符，已停止，未更换工作区')
@@ -44,7 +51,7 @@ export function workPath(dir:string,g:Game){
 // files outside work/ alone.
 export function discardDraft(dir:string,g:Game,work:string){
   try{
-    if(!g.prototype || work!==location(dir,g) || !lstatSync(dirname(work)).isDirectory())return
+    if(!g.prototype || !known(dir,g,work) || !lstatSync(dirname(work)).isDirectory())return
     assertDigest(work,g.prototype.digest)
     rmSync(work,{recursive:true})
     rmdirSync(dirname(work))

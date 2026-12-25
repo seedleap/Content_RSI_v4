@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import {
   copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs'
+import { uptime } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
 export const repo = resolve(import.meta.dirname, '../..')
@@ -10,12 +11,12 @@ const monthDay = /(?:(?:0[13578]|1[02])31|(?:0[13-9]|1[0-2])30|(?:0[1-9]|1[0-2])
 const numbered = 'game_' + monthDay.source + '_(?!0000)[0-9]{4}'
 export const newGameId = new RegExp('^' + numbered + '$')
 export const validGame = new RegExp('^(?:' + numbered + '|[a-z0-9][a-z0-9-]{0,63})$')
-export function nextGameId(root:string, date:Date) {
+export function nextGameId(root:string, date:Date, reserved:Iterable<string>=[]) {
   if (!Number.isFinite(date.getTime())) throw new Error('游戏编号的日期无效')
   const mm=String(date.getMonth()+1).padStart(2,'0')
   const dd=String(date.getDate()).padStart(2,'0')
   const prefix='game_'+mm+dd+'_'
-  const used=new Set(readdirSync(root))
+  const used=new Set([...readdirSync(root),...reserved])
   for(let n=1;n<=9999;n++){
     const id=prefix+String(n).padStart(4,'0')
     if(!used.has(id))return id
@@ -72,6 +73,13 @@ export function gamePath(root:string,id:string) {
   return dir
 }
 
+// 本机上次启动的时刻，留几秒余量。早于它写下的锁必定已无人持有，进程号可能已被别的程序沿用。
+export const bootedAt = () => Date.now()-uptime()*1000-5000
+export function abandoned(lock:string) {
+  const st=lstatSync(lock,{throwIfNoEntry:false})
+  return !!st && st.mtimeMs<bootedAt()
+}
+
 // One writer per game, including publication. Never assume a timed-out live writer has stopped.
 export async function withLock<T>(dir:string, fn:()=>Promise<T>):Promise<T> {
   const lock=join(dir,'.writer')
@@ -90,6 +98,7 @@ export function recoverLock(dir:string) {
   if (!existsSync(lock)) return
   const {pid}=readJSON<{pid:number}>(lock)
   if (!Number.isSafeInteger(pid) || pid<1) throw new Error('锁信息损坏，请核对进程和发布记录')
+  if (abandoned(lock)) { rmSync(lock); return }
   try { process.kill(pid,0) }
   catch(e) {
     if ((e as NodeJS.ErrnoException).code==='ESRCH') { rmSync(lock); return }

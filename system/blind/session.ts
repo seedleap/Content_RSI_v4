@@ -9,6 +9,7 @@ import type { Actor } from '../workshop/ledger.ts'
 import type { Request } from '../workshop/opus.ts'
 import { SetupError, environmentFailure, safeLine, type Report } from '../workshop/runtime.ts'
 import { launch as preview } from '../workshop/preview.ts'
+import { reclaim } from '../workshop/processes.ts'
 
 type Tokens = {input_tokens:number, output_tokens:number}
 export type Engine = (req:Request) => Promise<{id:string, result:string, tokens?:Tokens}>
@@ -71,7 +72,10 @@ export async function blindPlay(o:BlindOptions):Promise<Played> {
     try {
       reply = await o.engine({cwd: join(folder, 'play'), actor: o.actor, phase: 'blind', prompt: o.prompt,
         signal: o.signal, log: o.log, game: game.url, timeout: limit, onThread: id => o.onThread?.(id)})
-    } finally { rmSync(folder, {recursive: true, force: true}) }
+    } finally {
+      await reclaim(folder, o.log)
+      rmSync(folder, {recursive: true, force: true})
+    }
   } finally { await game.close().catch(() => {}) }
   o.signal.throwIfAborted()
   if (!reply.result.trim()) throw new Error('盲玩未完成：试玩会话没有给出报告')
