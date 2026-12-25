@@ -302,7 +302,7 @@ test('a failed room check hands its redacted excerpt to the repair, other failur
   assert.ok(!existsSync(join(other.dir,'runs',other.g.run.runId,'repair-detail.md')))
 })
 // 商品随正式发布真实上架，所以两个方向都要拦：要求了却没做，没要求却自带。
-test('only a production created with --iap is asked for a shop, and only such a production may carry a catalog',async t=>{
+test('only a production created with a shop is asked for one, and only such a production may carry a catalog',async t=>{
   const catalog='public/commerce.json'
   const sell=(req:Request,enabled=true)=>writeFileSync(join(req.cwd,'loopit',catalog),JSON.stringify({products:[{enabled}]}))
   const {root}=setup(t)
@@ -581,6 +581,10 @@ test('a merged round one carries the shop request, the two-round one keeps it fo
     t.after(()=>{if(g.draft)rmSync(dirname(g.draft),{recursive:true,force:true})})
     const {prompt,work}=instructions(dir,g)
     assert.equal(ask.test(prompt),merged)
+    // Both ask for the same game. Only the merged one meets the foundation in this round, so it
+    // also says that without --iap the shop entrance stays inside the game.
+    for(const part of ['做一个能让我玩三个小时的游戏','不要开屏和开始界面','加上商业化入口，商品形式不限'])assert.ok(prompt.includes(part),part)
+    assert.equal(prompt.includes('没有另外写明开启内购时，点击直接在游戏内生效，不接真实商店，不创建 public/commerce.json'),merged)
     assert.equal(existsSync(join(work,'loopit')),merged)
     assert.equal(readGame(dir).merged,merged||undefined)
     if(!merged)continue
