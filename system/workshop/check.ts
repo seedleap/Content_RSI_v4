@@ -63,3 +63,14 @@ export async function verify(cwd:string,signal:AbortSignal,log:Report,signed?:st
   for(const f of ['dist/index.html','dist/.vite/loopit-modules.json','dist/loopit-project-metadata.json'])ensure(existsSync(join(cwd,f)),'未找到 '+f)
   await verifyRoom(cwd,signal,log)
 }
+// 内购要实际点过才签收，含余额不够时能否直接买。整个套件被跳过也不算通过。
+export async function verifyShop(cwd:string,signal:AbortSignal,log:Report){
+  log('在本机模拟平台核对内购')
+  let line=''
+  try{
+    await run(process.execPath,['qa/run.mjs','shop'],cwd,signal,s=>{if(s.startsWith('shop '))line=safeLine(s)},
+      {env:{...cleanEnv(),CI:'true',LP_QA_BROWSER:process.env.CONTENT_RSI_V4_BROWSER||'chrome'},timeout:400000})
+  }catch(e){if(signal.aborted || !line)throw e}
+  ensure(line.startsWith('shop 通过'),'内购自测未通过，修好后用 pnpm -s qa shop 复查。'+line)
+  log(line)
+}

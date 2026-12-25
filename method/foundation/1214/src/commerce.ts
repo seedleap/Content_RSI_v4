@@ -156,19 +156,21 @@ export function createShop(host: Platform = platform) {
     })
   }
   let loading: Promise<unknown> | undefined
+  const load = () => loading ??= host.catalog().then(products => { set({ products: products.filter(p => p.enabled) }) })
+    .catch(() => { set({ status: 'error' }) }).finally(() => { loading = undefined })
   /** 打开商店：读商品目录并同步权益。重复调用会刷新。 */
   async function open() {
-    loading ??= host.catalog().then(products => { set({ products: products.filter(p => p.enabled) }) })
-      .catch(() => { set({ status: 'error' }) }).finally(() => { loading = undefined })
-    await Promise.all([loading, refresh()])
+    await Promise.all([load(), refresh()])
   }
   async function buy(id: string): Promise<Outcome> {
-    const product = state.products.find(p => p.product_id === id)
-    if (!product) return 'unavailable'
     if (buying) return 'busy'
     buying = true
     set({ status: 'buying' })
     try {
+      // 余额不够时会从商店外直接购买，这时商品表可能还没读过。
+      if (!state.products.length) await load()
+      const product = state.products.find(p => p.product_id === id)
+      if (!product) return 'unavailable'
       return await exclusive(async (): Promise<Outcome> => {
         let session: Awaited<ReturnType<typeof ensure>>
         try {

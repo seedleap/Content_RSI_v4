@@ -13,7 +13,7 @@ import { acceptanceViewport } from '../workshop/touch.ts'
 const generic = ['core', 'room', 'full', 'offline', 'layout']
 // 只在作品有商品表时列出。
 const optional = 'shop'
-const hooks = ['loop', 'practice', 'ledger', 'together', 'screens', 'dom', 'shop', 'skip']
+const hooks = ['loop', 'practice', 'ledger', 'together', 'screens', 'dom', 'shop', 'short', 'skip']
 function installed(t:TestContext) {
   const work = mkdtempSync(join(tmpdir(), 'Content_RSI_v4-qa test-'))
   t.after(() => rmSync(work, {recursive:true, force:true}))
@@ -70,7 +70,7 @@ test('the runner lists generic suites first, then the game’s own, without inst
   assert.match(clash.stderr, /qa\/own\/room\.mjs 与通用套件同名/)
 })
 
-test('QA output never changes a sealed digest, and the kit stays outside the pinned files', t => {
+test('QA output never changes a sealed digest, and only the shop suite is pinned', t => {
   const base = installed(t)
   const before = digestSource(base)
   mkdirSync(join(base, '.screenshots/qa'), {recursive:true})
@@ -78,7 +78,8 @@ test('QA output never changes a sealed digest, and the kit stays outside the pin
   writeFileSync(join(base, '.screenshots/qa/core.log'), 'log')
   assert.equal(digestSource(base), before)
   // 自测工具不是验收证据：作品可以按玩法改写钩子和自写套件，工坊不会把它们放回原版。
-  assert.ok(pinnedFiles.every(file => !file.startsWith('qa/')))
+  // 签收会跑 shop，所以只有它固定。
+  assert.deepEqual(pinnedFiles.filter(file => file.startsWith('qa/')), ['qa/suites/shop.mjs'])
   writeFileSync(join(base, 'qa/game.mjs'), 'export default { dom: true }\n')
   assert.notEqual(digestSource(base), before)
 })

@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { assertDigest, copySource, digestSource, nextGameId, validGame } from './files.ts'
 import { checkHash, knownFoundation, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
 import { foundationDigest, installBase, restorePinned } from './foundation.ts'
-import { verify } from './check.ts'
+import { verify, verifyShop } from './check.ts'
 import { verifyPlay } from './touch.ts'
 import { heavy } from './heavy.ts'
 import { SetupError, environmentFailure, isLate, safeLine, type Report } from './runtime.ts'
@@ -98,7 +98,7 @@ export function instructions(dir:string,g:Game){
   if(!lstatSync(work,{throwIfNoEntry:false})?.isDirectory())throw new Error('工作副本缺失，停止制作')
   return {phase,work,prompt:(method.integrate??'')+extra(),actor}
 }
-const iapInstruction='\n\n本作开启内购。按 loopit/INTEGRATION.md 的“内购（按需）”接入商店，至少上架一件永久商品，卖什么由你按玩法决定。免费玩家也要能完整玩到核心循环。用 pnpm -s qa shop 跑通取消、购买、生效和重进。'
+const iapInstruction='\n\n本作开启内购。按 loopit/INTEGRATION.md 的“内购（按需）”接入商店，至少上架一件永久商品，卖什么由你按玩法决定。免费玩家也要能完整玩到核心循环。卖会花掉的资源时，余额不够也要能点，点了直接弹出付款。用 pnpm -s qa shop 跑通缺币、取消、购买、生效和重进，签收会再跑一遍。'
 // 商品会随正式发布真实上架，只有建档时开启内购的作品才能带。
 function checkIap(g:Game,work:string){
   const file=join(work,'public/commerce.json'), sells=existsSync(file)
@@ -223,7 +223,13 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
       const examine=()=>heavy(dirname(dir),signal,log,async()=>{
         if(verifier)return verifier(temp,signal,log)
         await verify(temp,signal,log)
-        return verifyPlay(temp,signal,log)
+        const played=await verifyPlay(temp,signal,log)
+        // 首个核心操作也未证实时一起报，原会话一次修完。
+        if(g.iap)await verifyShop(temp,signal,log).catch(e=>{
+          if(e instanceof Error && played.core!=='verified')e.message=played.problem+'；'+e.message
+          throw e
+        })
+        return played
       })
       evidence=await examine().catch(e=>{
         if(signal.aborted || !isLate(e))throw e

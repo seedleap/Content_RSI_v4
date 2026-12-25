@@ -187,6 +187,8 @@ export function enableCommerce(cwd:string) {
   edit('backend/src/extend.ts', 'consume: []', "consume: ['coin_ticket']")
   writeFileSync(join(cwd, 'server/rules.ts'), rules)
   writeFileSync(join(cwd, 'server/save.test.ts'), saves)
+  // 花费按钮就在首屏，不用打开别的界面。
+  writeFileSync(join(cwd, 'qa/game.mjs'), 'export default { short: [async () => {}] }\n')
   edit('src/view.ts', "import type { Progress } from './continuity'", "import type { Progress } from './continuity'\nimport { purchasesOf } from '../server/shared/purchases'")
   edit('src/view.ts', 'toView(_state: unknown, _sessionId: string): { progress: Progress } {\n  return { progress: \'ready\' }',
     `toView(state: any, id: string) {
@@ -197,5 +199,8 @@ export function enableCommerce(cwd:string) {
   edit('src/Game.tsx', "  const score = game.room.me?.score ?? 0\n", "  const score = game.room.me?.score ?? 0\n  const commerce = useCommerce(game, game.view?.purchases)\n")
   edit('src/Game.tsx', '}}>{score}</button></>', `}}>{score}</button>
     <output data-probe-coins>{game.view?.coins ?? 0}</output><output data-probe-crowns>{game.view?.crowns.length ?? 0}</output>
-    <div data-lp-hud><Shop commerce={commerce} /></div></>`)
+    <div data-lp-hud><Shop commerce={commerce} />
+      <button data-probe-spend data-lp-short={(game.view?.coins ?? 0) < 300 ? 'coin_pouch' : undefined} disabled={!commerce.canBuy}
+        className="absolute bottom-0 left-0 rounded-full bg-black/70 px-4 py-3 text-sm text-white"
+        onClick={() => { if ((game.view?.coins ?? 0) < 300) void commerce.buy('coin_pouch') }}>300</button></div></>`)
 }

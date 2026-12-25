@@ -45,6 +45,9 @@ export function catalogProblems(catalog, bytes = 0) {
   return problems
 }
 
+/** extend.ts 里声明的消耗类资产。 */
+export const consumed = extend => extend.match(/consume:\s*\[([^\]]*)\]/)?.[1].match(/[a-z][a-z0-9_]*/g) ?? []
+
 /** root 为作品目录。built 为成品实际包含的模块，构建后才有。返回问题列表。 */
 export function check(root, built) {
   const read = file => existsSync(join(root, file)) ? readFileSync(join(root, file), 'utf8') : ''
@@ -62,11 +65,12 @@ export function check(root, built) {
   for (const { product_id, enabled, icon_uri } of catalog.products ?? [])
     if (enabled && icon_uri && !existsSync(join(root, icon_uri))) problems.push('商品 ' + product_id + ' 的图片不存在：' + icon_uri)
   if (!/createCommerce\s*\(/.test(extend)) problems.push('backend/src/extend.ts 没有调用 createCommerce，购买后不会核销')
+  else if (!/consume:\s*\[/.test(extend)) problems.push('backend/src/extend.ts 的 consume 要直接写成数组，自测按它识别消耗品')
   const room = own('server', /^(room\/|commerce\.ts$|cloudSave\.ts$|shared\/purchases\.ts$)/), page = own('src', /^(room\/|dock\/|commerce\.ts$)/)
   if (!/withCommerce\s*[(<]/.test(room)) problems.push('server/rules.ts 没有用 withCommerce，权益进不了房间')
   if (!/purchasesOf\s*\(/.test(page)) problems.push('src/view.ts 没有返回 purchasesOf，商店不知道权益是否生效')
   if (/from\s*['"]\.\/commerce['"]/.test(code('src/view.ts'))) problems.push('src/view.ts 要从 ../server/shared/purchases 引用 purchasesOf，官方房间检查会单独加载这个文件')
-  const consume = extend.match(/consume:\s*\[([^\]]*)\]/)?.[1].match(/[a-z][a-z0-9_]*/g) ?? []
+  const consume = consumed(extend)
   for (const product of catalog.products ?? []) if (consume.includes(product.reward?.params?.asset_id) && product.reward.params.amount > 20)
     problems.push('消耗类商品 ' + product.product_id + ' 每次发放的份数过多。资产按份核销，数量写在作品规则里，如 1 份等于 500 金币')
   if (consume.length && !/\bclaim\s*\(/.test(room)) problems.push('消耗类商品要在房间里用 claim 记进存档，否则重进会重复发放')
