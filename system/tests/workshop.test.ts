@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import { tmpdir } from 'node:os'
-import { bind, create, check, instructions, integrate, savePrototype, reviewLink } from '../workshop/game.ts'
+import { addFoundation, bind, create, check, instructions, integrate, savePrototype, reviewLink } from '../workshop/game.ts'
 import { preview } from '../workshop/preview.ts'
 import { openDraft } from '../workshop/workspace.ts'
 import { copySource, digestSource, gamePath, newGameId, nextGameId, repo, validGame, withLock, writeJSON } from '../workshop/files.ts'
@@ -571,4 +571,23 @@ test('a changed foundation file is restored before the checks and costs no repai
   assert.equal(done.run.repairs,1)
   assert.match(prompts[2],/工坊已把 src\/events\.ts 恢复为 1214 原版.*build failed/)
   assert.equal(readFileSync(join(dir,'current','src/events.ts'),'utf8'),original)
+})
+test('a merged round one carries the shop request, the two-round one keeps it for integration',t=>{
+  const {root}=setup(t)
+  const ask=/本作开启内购/
+  for(const merged of [true,false]){
+    const g=create(root,link,actor,{merged,iap:true}), dir=gamePath(root,g.gameId)
+    openDraft(dir,g,merged?work=>addFoundation(dir,g,work):undefined)
+    t.after(()=>{if(g.draft)rmSync(dirname(g.draft),{recursive:true,force:true})})
+    const {prompt,work}=instructions(dir,g)
+    assert.equal(ask.test(prompt),merged)
+    assert.equal(existsSync(join(work,'loopit')),merged)
+    assert.equal(readGame(dir).merged,merged||undefined)
+    if(!merged)continue
+    bind(g,a)
+    savePrototype(dir,g)
+    integrate(dir,g)
+    // The copy in work/ is the delivery as sealed. No second foundation goes over it.
+    assert.equal(digestSource(join(dir,'work')),g.prototype?.digest)
+  }
 })

@@ -12,8 +12,9 @@ import { readGame, type Game, type Evidence } from '../workshop/ledger.ts'
 import { commands, project } from '../release/loopit.ts'
 import { latest, publishTarget } from '../release/index.ts'
 import { noRevision, revise } from '../revision.ts'
-import { launchCard, confirmLaunch, launchPaths, checkLaunch, refreshCatalog, kit, kitDir } from '../trial.ts'
-import { create, bind, instructions, savePrototype, integrate } from '../workshop/game.ts'
+import { launchCard, confirmLaunch, launchPaths, checkLaunch, refreshCatalog, verifyClient, kit, kitDir } from '../trial.ts'
+import { canResume } from '../workshop/resume.ts'
+import { addFoundation, create, bind, instructions, savePrototype, integrate } from '../workshop/game.ts'
 import { audit } from '../workshop/check.ts'
 import { installBase, pinnedFiles } from '../workshop/foundation.ts'
 import { writeProbe } from './probe.ts'
@@ -24,10 +25,10 @@ import { createGameEvents, validTrack } from '../../method/foundation/1214/src/e
 const privateKit=Object.keys(kit).every(name=>existsSync(join(kitDir,name)))
 const needsKit={skip:!privateKit && '本机未放置私有分流客户端 .Content_RSI_v4/trial-kit/'}
 
-test('普通首发只在接入轮给一页说明，实验说明由仓库显式路由',()=>{
+test('普通首发只在接入轮或一步到位的首轮给一页说明，实验说明由仓库显式路由',()=>{
   const text=(path:string)=>readFileSync(join(repo,path),'utf8').replaceAll('\r\n','\n').trim()
   const page=text('.agents/skills/loopit-content-iteration/references/01-首发埋点.md')
-  assert.ok(text('method/prompts/integrate.md').endsWith(page))
+  for(const name of ['integrate','merged'])assert.ok(text('method/prompts/'+name+'.md').endsWith(page),name)
   assert.ok(!text('method/prompts/create.md').includes(page))
   assert.ok(!page.includes('序贯') && !page.includes('实验卡'))
   assert.ok(text('AGENTS.md').includes('.agents/skills/loopit-content-iteration/SKILL.md'))
@@ -102,6 +103,25 @@ test('首发实验只在接入轮提供，签收后凭双端流程的正式回�
     assert.ok(existsSync(join(dirname(launchPaths(dir,g)!.card),'accepted.json')))
     assert.throws(()=>confirmLaunch(dir,g,{...receipt,projectId:randomUUID()}),/不符/)
   }
+})
+
+test('一步到位的首发实验随首轮提供',needsKit,t=>{
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'first-merged-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const file=join(root,'draft.json')
+  writeJSON(file,{id:'intro_sound',unit:'user',change:'tap-ripple',primary:'touch twice',maxDays:3,background:'private-baseline'})
+  const g=create(root,'https://example.org/review',{model:'claude-test',effort:'medium'},{id:'with-test',card:file,localOnly:true,merged:true})
+  const dir=join(root,g.gameId)
+  openDraft(dir,g,work=>addFoundation(dir,g,work))
+  // 还没有会话动过，续作可以直接开始。
+  assert.ok(canResume(dir,g))
+  bind(g,randomUUID())
+  const {work,prompt}=instructions(dir,g)
+  assert.ok(prompt.includes('tap-ripple') && !prompt.includes('private-baseline'))
+  assert.ok(existsSync(join(work,'loopit/src/experiment.ts')))
+  savePrototype(dir,g)
+  integrate(dir,g)
+  verifyClient(join(dir,'work/loopit'),launchCard(dir,g)!,g.launchTrial!)
 })
 
 function setup(auditRevision?: typeof audit){

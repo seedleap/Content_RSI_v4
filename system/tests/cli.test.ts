@@ -53,6 +53,9 @@ test('the CLI exposes its operations and rejects unsupported options before crea
   cli(1,'restore',id,'1','2')
   cli(1,'make',url,'--local-only','false')
   cli(1,'make',url,'--iap','false')
+  cli(1,'make',url,'--merged','false')
+  // 队列按两轮的用时决定款数，暂不收一步到位的作品。
+  assert.match(cli(1,'queue','add',url,'--merged').stderr,/--merged/)
   cli(1,'make',url,'--queue','x')
   cli(1,'queue')
   cli(1,'queue','start')
@@ -103,7 +106,7 @@ test('the make-game skill routes dispatch through real commands and keeps AGENTS
   const options=spans.filter(s=>!s.startsWith('python3 ')).flatMap(s=>s.match(/--[a-z][a-z-]*/g)??[])
   assert.ok(options.includes('--local-only') && options.includes('--card') && options.includes('--iap'))
   // Dispatch runs in the background and the skill waits milestone by milestone.
-  for (const option of ['--detach','--after','--timeout','--blind','--no-blind']) assert.ok(options.includes(option),option)
+  for (const option of ['--detach','--after','--timeout','--blind','--no-blind','--merged']) assert.ok(options.includes(option),option)
   assert.ok(commands.some(s=>/^npm run -s v4 -- make .* --detach$/.test(s)) && commands.some(s=>/^npm run -s v4 -- resume <编号> --detach$/.test(s)))
   assert.ok(commands.includes('npm run -s v4 -- wait <编号> --after <序号>'))
   for (const option of options) assert.ok(usage.includes(option),option)
@@ -242,6 +245,32 @@ finished(id,'无法观看测评')
   assert.equal(prompts.length,2)
   assert.equal(review.probes(),3,'每次 make 都先试看')
   assert.ok(prompts.every(prompt=>prompt.includes(bv+'?p=2')))
+})
+
+test('make takes two rounds unless --merged, and resume keeps the recorded choice',t=>{
+  const {home,games,cli}=sandbox(t)
+  const calls=join(home,'calls.log')
+  fakeHub(home,`
+fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify({verb:args[0],prompt,base:fs.existsSync('loopit/INTEGRATION.md')})+'\\n')
+started(session??'11111111-1111-1111-1111-111111111111')
+console.error(JSON.stringify({error:'fixture stopped'}))
+process.exitCode=1
+`)
+  const turns=()=>readFileSync(calls,'utf8').trim().split('\n').map(line=>JSON.parse(line))
+  const request=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8').trim().replace('{{review_url}}',url)
+  const plain=JSON.parse(cli(1,'make',url,'--local-only').stdout)
+  const merged=JSON.parse(cli(1,'make',url,'--local-only','--merged').stdout)
+  assert.notEqual(plain.gameId,merged.gameId)
+  for(const made of [plain,merged])assert.match(made.resume,/resume /)
+  assert.match(JSON.parse(cli(1,'resume',merged.gameId).stdout).problem,/fixture stopped/)
+  cli(1,'resume',merged.gameId,'--merged')
+  assert.deepEqual(turns().map(c=>[c.verb,c.base]),[['run',false],['run',true],['reply',true]])
+  const [a,b,c]=turns().map(call=>split(call.prompt).request.trim())
+  assert.deepEqual([a,b],[request('create'),request('merged')])
+  assert.ok(c!==b && c.endsWith('\n\n'+b))
+  const status=(id:string)=>JSON.parse(cli(0,'status',id).stdout)
+  assert.deepEqual([status(plain.gameId).merged,status(merged.gameId).merged],[undefined,true])
+  assert.equal(readdirSync(games).length,2)
 })
 
 test('status is read-only and distinguishes local acceptance, partial and confirmed publication',t=>{

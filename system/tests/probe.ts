@@ -96,6 +96,8 @@ export function mockOpus(review:string,root:string) {
   const component = join(project, 'src/Game.tsx')
   const turns = join(root, 'turns.log')
   const firstRound = !instructions.includes('封存')
+  // --merged 的首轮直接在底座上做，之后只有返修。
+  const merged = firstRound ? instructions.includes('loopit/') : readFileSync(join(root, 'prompt-create'), 'utf8').includes('1214')
   const viewer=instructions.match(/node (\.tmp\/[^ ]+review.mjs)/)?.[1]
   assert.ok(viewer && existsSync(viewer),'制作回合应能观看测评')
   if(firstRound)execFileSync(process.execPath,[viewer,'frame','2','1'])
@@ -118,7 +120,24 @@ export function mockOpus(review:string,root:string) {
   const pending = existsSync(plan) ? readFileSync(plan, 'utf8').split('\n').filter(Boolean) : []
   const stop = pending.find(line => line.startsWith(phase + ' '))?.split(' ')[1]
   if (stop) writeFileSync(plan, pending.filter(line => !line.startsWith(phase + ' ')).map(s => s + '\n').join(''))
-  if (firstRound) {
+  // Builds and joins, but never records the first core action and edits a pinned file. The
+  // workshop puts the file back, and the one repair fixes the action.
+  const events = join(project, 'src/events.ts')
+  const flawed = () => {
+    writeFileSync(component, readFileSync(component, 'utf8').replace('score === 1) game.firstAction', 'score === -1) game.firstAction'))
+    if (!readFileSync(events, 'utf8').startsWith('// edited\n')) writeFileSync(events, '// edited\n' + readFileSync(events, 'utf8'))
+  }
+  if (firstRound && merged) {
+    assert.match(instructions, /只修改 loopit\/ 内的文件.*TWO-PLAYER CHECK PASSED/)
+    if (resumed) assert.ok(existsSync(join(project, 'server/probe.test.ts')), '续作应保留中断前的改动')
+    else {
+      assert.ok(resume < 0)
+      assert.deepEqual(readdirSync(work).sort(), ['.tmp', 'loopit'])
+      assert.equal(prompt, template('merged').trim().replace('{{review_url}}', review))
+      writeProbe(project)
+    }
+    flawed()
+  } else if (firstRound) {
     // Round one never learns about the foundation, also when it is resumed.
     assert.doesNotMatch(prompt + instructions, /loopit|1214|底座|INTEGRATION|接入/i)
     if (resumed) {
@@ -137,10 +156,8 @@ export function mockOpus(review:string,root:string) {
     assert.equal(args[resume + 1], thread)
     assert.ok(!prompt.includes(review))
     assert.match(instructions, /封存/)
-    assert.ok(existsSync('index.html') && existsSync('lan.mjs') && existsSync(join(project, 'INTEGRATION.md')))
-    // Integration builds and joins, but never records the first core action and edits
-    // a pinned file. The workshop puts the file back, and the one repair fixes the action.
-    const events = join(project, 'src/events.ts')
+    assert.ok(existsSync(join(project, 'INTEGRATION.md')))
+    if (!merged) assert.ok(existsSync('index.html') && existsSync('lan.mjs'))
     if (phase === 'reply') {
       // The original session reads the blind report with the blind session's ID and decides
       // by itself. Here it adopts one suggestion in the README.
@@ -154,8 +171,7 @@ export function mockOpus(review:string,root:string) {
         assert.equal(prompt, template('integrate').trim())
         writeProbe(project)
       }
-      writeFileSync(component, readFileSync(component, 'utf8').replace('score === 1) game.firstAction', 'score === -1) game.firstAction'))
-      if (!readFileSync(events, 'utf8').startsWith('// edited\n')) writeFileSync(events, '// edited\n' + readFileSync(events, 'utf8'))
+      flawed()
     } else {
       assert.match(prompt, /工坊已把 src\/events\.ts 恢复为 1214 原版/)
       assert.match(prompt, /首个核心操作回放未通过/)

@@ -288,16 +288,38 @@ async function queued(){
   console.log('批量队列用真实底座完成制作、验收、截图和模拟发布。提交结果不明时没有重发，人工核对后自动认出已公开')
 }
 
-// 不带参数时两段依次运行，也可以只跑 single 或 queue。
+// 一步到位用同一套替身和真实底座：首轮断线后续作，验收未通过返修一次，再走真实构建、同房和触控回放。
+function merged(){
+  for(const id of library())rmSync(join(games,id),{recursive:true,force:true})
+  for(const file of [calls,turns,rooms])writeFileSync(file,'')
+  writeFileSync(join(root,'interrupts'),'create drop\n')
+  const dropped=cli(1,'make',review,'--merged','--local-only')
+  assert.deepEqual([dropped.status,dropped.resume],['blocked','npm run -s v4 -- resume '+dropped.gameId])
+  const game=cli(0,'resume',dropped.gameId), home=join(games,game.gameId)
+  assert.deepEqual([game.status,game.merged,game.repairs,game.publication],['ready',true,1,'local-only'])
+  assert.deepEqual(game.snapshots,['repair-1'])
+  assert.deepEqual(game.acceptance.evidence,{core:'verified',action:'tap',steps:1})
+  assert.ok(game.acceptance.tool.includes('双端独立进入同一房间'))
+  assert.deepEqual(readFileSync(turns,'utf8').trim().split('\n'),['create drop','create','repair'])
+  assert.equal(readFileSync(rooms,'utf8').trim().split('\n').length,2)
+  assert.equal(game.current.digest,digestSource(join(home,'current')))
+  assert.equal(ledger(game.gameId).prototype.digest,digestSource(join(home,'prototype')))
+  assert.ok(existsSync(join(home,'prototype/loopit/INTEGRATION.md')))
+  assert.equal(readFileSync(calls,'utf8'),'')
+  console.log('一步到位：首轮断线后在原会话续作，没有接入回合，真实底座验收后返修一次并通过回放')
+}
+
+// 不带参数时三段依次运行，也可以只跑 single、merged 或 queue。
 const only=process.argv[2]
 let viewer:{stop:()=>void}|undefined
 try{
-  assert.ok([undefined,'single','queue'].includes(only))
+  assert.ok([undefined,'single','merged','queue'].includes(only))
   mkdirSync(games)
   installMocks()
   viewer=fakeReview(env.CONTENT_RSI_V4_REVIEW_PROFILE,join(root,'probe.json'))
-  if(only!=='queue')await single()
-  if(only!=='single')await queued()
+  if(!only || only==='single')await single()
+  if(!only || only==='merged')merged()
+  if(!only || only==='queue')await queued()
 }finally{
   viewer?.stop()
   rmSync(root,{recursive:true,force:true})

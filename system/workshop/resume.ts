@@ -2,7 +2,8 @@ import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { knownFoundation, logState, readMethod, type Game } from './ledger.ts'
 import { invoke, supported } from './opus.ts'
-import { blindStep, finished, produce, type Turn } from './produce.ts'
+import { untouchedFoundation } from './game.ts'
+import { blindStep, finished, integrated, produce, type Turn } from './produce.ts'
 import type { Report } from './runtime.ts'
 import { workPath } from './workspace.ts'
 import type { Launch } from '../blind/session.ts'
@@ -24,7 +25,7 @@ export function resumePoint(dir:string, g:Game) {
   supported(method.actor)
   const step:Step = g.run.phase==='create'
     ? g.prototype ? 'integrate' : done('create') ? 'seal' : 'create'
-    : !done('integrate') ? 'integrate' : !g.run.repairs ? blindStep(dir,g) ?? 'check' : done('repair') ? 'recheck' : 'repair'
+    : !integrated(dir,g) ? 'integrate' : !g.run.repairs ? blindStep(dir,g) ?? 'check' : done('repair') ? 'recheck' : 'repair'
   if (step==='seal' && (g.status==='blocked' || g.status==='failed'))
     throw new Error('首轮结果未能封存为原型，不再续作'+(g.problem ? '：'+g.problem : ''))
   // 每个阶段都须与建档时的底座一致，或只差已登记的兼容更新。验收必定拒绝的作品不能先派发模型。
@@ -32,8 +33,10 @@ export function resumePoint(dir:string, g:Game) {
   if (g.run.phase==='create') {
     // workPath refuses a missing or relocated draft. Never open a replacement.
     if (!g.prototype && g.draft) {
-      const touched = readdirSync(workPath(dir,g)).some(name=>name!==g.video && name!=='.tmp')
-      if (touched && !g.threadId) throw new Error('首轮工作区已有文件但没有会话记录，无法按原会话续作')
+      const work = workPath(dir,g)
+      const touched = () => readdirSync(work).some(name=>name!==g.video && name!=='.tmp' &&
+        !(g.merged && name==='loopit' && untouchedFoundation(dir,g,work)))
+      if (!g.threadId && touched()) throw new Error('首轮工作区已有文件但没有会话记录，无法按原会话续作')
     }
   } else if (!lstatSync(join(dir,'work','loopit'),{throwIfNoEntry:false})?.isDirectory()) {
     throw new Error('工作副本缺失，无法续作')
