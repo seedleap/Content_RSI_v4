@@ -45,7 +45,7 @@ function sandbox(t:TestContext) {
 test('the CLI exposes its operations and rejects unsupported options before creation',t=>{
   const {cli,game}=sandbox(t)
   const usage=cli(0,'--help').stdout
-  for (const verb of ['make','probe','resume','wait','check','status','play','publish','cover','recommend','login','revise','restore','queue','tidy']) assert.match(usage,new RegExp('  '+verb+' '))
+  for (const verb of ['make','probe','resume','wait','check','status','play','publish','cover','recommend','login','revise','restore','queue','tidy','tag']) assert.match(usage,new RegExp('  '+verb+' '))
   assert.match(cli(1,'make',url,'--card',' ').stderr,/缺少实验草稿路径/)
   cli(1,'make',url,'--id',id,'--notify')
   cli(1,'make',url,'--id','../escape')
@@ -54,6 +54,8 @@ test('the CLI exposes its operations and rejects unsupported options before crea
   cli(1,'make',url,'--local-only','false')
   cli(1,'make',url,'--iap','false')
   cli(1,'make',url,'--merged','false')
+  cli(1,'make',url,'--no-tag','false')
+  cli(1,'resume',id,'--no-tag')
   // 队列按两轮的用时决定款数，暂不收一步到位的作品。
   assert.match(cli(1,'queue','add',url,'--merged').stderr,/--merged/)
   cli(1,'make',url,'--queue','x')
@@ -102,13 +104,13 @@ test('the make-game skill routes dispatch through real commands and keeps AGENTS
   // Every dispatched command and option must still exist, so the skill cannot drift from the CLI.
   const spans=[...skill.matchAll(/`([^`\n]+)`/g)].map(m=>m[1])
   const commands=spans.filter(s=>s.startsWith('npm run -s v4 -- '))
-  for (const verb of ['make','probe','resume','wait','check','status','play','publish','login','restore'])
+  for (const verb of ['make','probe','resume','wait','check','status','play','publish','login','restore','tag'])
     assert.ok(commands.some(s=>s.split(' ')[5]===verb),verb)
   for (const s of commands) assert.match(usage,new RegExp('  '+s.split(' ')[5]+' '),s)
   const options=spans.filter(s=>!s.startsWith('python3 ')).flatMap(s=>s.match(/--[a-z][a-z-]*/g)??[])
   assert.ok(options.includes('--local-only') && options.includes('--card') && options.includes('--no-iap'))
   // Dispatch runs in the background and the skill waits milestone by milestone.
-  for (const option of ['--detach','--after','--timeout','--blind','--no-blind','--merged']) assert.ok(options.includes(option),option)
+  for (const option of ['--detach','--after','--timeout','--blind','--no-blind','--merged','--no-tag']) assert.ok(options.includes(option),option)
   assert.ok(commands.some(s=>/^npm run -s v4 -- make .* --detach$/.test(s)) && commands.some(s=>/^npm run -s v4 -- resume <编号> --detach$/.test(s)))
   assert.ok(commands.includes('npm run -s v4 -- wait <编号> --after <序号>'))
   for (const option of options) assert.ok(usage.includes(option),option)
@@ -116,7 +118,7 @@ test('the make-game skill routes dispatch through real commands and keeps AGENTS
   assert.ok(preflight && text('system/feedback.py').includes("'--first'"))
   // Fields the report relies on are the ones status prints.
   const cli_=text('system/cli.ts')
-  for (const field of ['publication','releases','acceptance','play','resume','problem','blind','seq','milestones','running','result','background'])
+  for (const field of ['publication','releases','acceptance','play','resume','problem','blind','seq','milestones','running','result','background','tag'])
     assert.ok(skill.includes('`'+field) && cli_.includes(field),field)
 })
 
@@ -260,7 +262,7 @@ process.exitCode=1
 `)
   const turns=()=>readFileSync(calls,'utf8').trim().split('\n').map(line=>JSON.parse(line))
   const request=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8').trim().replace('{{review_url}}',url)
-  const plain=JSON.parse(cli(1,'make',url,'--local-only').stdout)
+  const plain=JSON.parse(cli(1,'make',url,'--local-only','--no-tag').stdout)
   const merged=JSON.parse(cli(1,'make',url,'--local-only','--merged').stdout)
   assert.notEqual(plain.gameId,merged.gameId)
   for(const made of [plain,merged])assert.match(made.resume,/resume /)
@@ -274,6 +276,7 @@ process.exitCode=1
   assert.ok(c!==b && c.endsWith('\n\n'+b))
   const status=(id:string)=>JSON.parse(cli(0,'status',id).stdout)
   assert.deepEqual([status(plain.gameId).merged,status(merged.gameId).merged],[undefined,true])
+  assert.deepEqual([status(plain.gameId).tag,status(merged.gameId).tag],[{status:'off'},undefined])
   assert.equal(readdirSync(games).length,2)
 })
 

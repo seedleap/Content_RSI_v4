@@ -29,15 +29,20 @@ const problems=new Map([
 // 已确认没有写入名单。其余失败一律视为结果未知。
 class NotSubmitted extends Error {}
 
-// 原始名单不离开 Python，这里只拿到名单版本、本项目额度和两份摘要。
-function explorer(temp:string, projectId:string, vv:number, signal:AbortSignal) {
+// 后台的登录和传输都由本机推荐工具负责，这里只交出它的位置和所需环境。
+export function adminTool() {
   const {PATH,HOME,LANG,LOOPIT_OPS_DATA_DIR,LOOPIT_PROFILES_DIR,CONTENT_RSI_V4_EXPLORE_CONFIG}=process.env
   const script=process.env.CONTENT_RSI_V4_EXPLORE_TOOL ?? join(repo,'.Content_RSI_v4/tools/explore_pid_queue.py')
   check(isAbsolute(script) && existsSync(script),'未找到推荐工具，请设置 CONTENT_RSI_V4_EXPLORE_TOOL 的绝对路径')
   const tool=realpathSync(script)
   regular(tool,'推荐工具')
   if(CONTENT_RSI_V4_EXPLORE_CONFIG!==undefined)check(isAbsolute(CONTENT_RSI_V4_EXPLORE_CONFIG),'推荐配置必须是绝对路径')
-  const env={PATH,HOME,LANG,LOOPIT_OPS_DATA_DIR,LOOPIT_PROFILES_DIR,CONTENT_RSI_V4_EXPLORE_CONFIG}
+  return {tool,env:{PATH,HOME,LANG,LOOPIT_OPS_DATA_DIR,LOOPIT_PROFILES_DIR,CONTENT_RSI_V4_EXPLORE_CONFIG}}
+}
+
+// 原始名单不离开 Python，这里只拿到名单版本、本项目额度和两份摘要。
+function explorer(temp:string, projectId:string, vv:number, signal:AbortSignal) {
+  const {tool,env}=adminTool()
   const args=['-I','-B',join(import.meta.dirname,'explore.py'),tool,projectId,String(vv)]
   return async (intent?:Request):Promise<View> => {
     try {
