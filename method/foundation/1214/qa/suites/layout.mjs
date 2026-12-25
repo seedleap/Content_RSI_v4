@@ -1,7 +1,7 @@
-// 语言与竖屏：五种语言 × 四档尺寸 × 卡片和全屏。能自动判断的只有 DOM 上的信息，
-// 画布里的文字和构图看拼图：每档尺寸一张，五列语言、两行模式，有问题的格子标题标红，
-// 官方胶囊的位置画成虚线框，框内有没有重要内容由看图的人判断。
-function inspect({ language, dom }) {
+// 语言与竖屏：五种语言 × 四档尺寸 × 卡片、沉浸首页和全屏。能自动判断的只有 DOM 上的信息，
+// 画布里的文字和构图看拼图：每档尺寸一张，五列语言、三行模式，有问题的格子标题标红。
+// 官方胶囊的位置画成虚线框，DOM 按钮压到胶囊或刘海会报出来，框内的文字和画布内容由看图的人判断。
+function inspect({ language, dom, capsule, notch }) {
   const issues = []
   const stage = document.querySelector('[data-game-stage]')
   const box = stage?.getBoundingClientRect()
@@ -28,6 +28,21 @@ function inspect({ language, dom }) {
     reach(el, '按钮 ' + name(el) + ' ')
     if (el.scrollWidth > el.clientWidth + 2) issues.push('按钮 ' + name(el) + ' 文字溢出')
   }
+  // 平台的胶囊和刘海盖在游戏上方，压在下面的按钮点不到。只看真正露出来的部分，滚动裁掉和被面板盖住的不算。
+  // 高度过半的是整片操作区，不是按钮。
+  const under = (el, area) => {
+    const r = el.getBoundingClientRect()
+    const left = Math.max(r.left, area.left), right = Math.min(r.right, area.left + area.width)
+    const top = Math.max(r.top, area.top), bottom = Math.min(r.bottom, area.top + area.height)
+    if (right - left <= 1 || bottom - top <= 1 || r.height >= innerHeight / 2) return false
+    return [.1, .5, .9].some(x => [.1, .5, .9].some(y =>
+      el.contains(document.elementFromPoint(left + (right - left) * x, top + (bottom - top) * y))))
+  }
+  for (const el of document.querySelectorAll('[data-lp-core],[data-lp-enter],[data-lp-stick],[data-lp-action],button,[role=button],a[href]')) {
+    if (!shown(el) || el.closest('[data-lp-notice]')) continue
+    if (capsule && under(el, capsule)) issues.push('按钮 ' + name(el) + ' 压到官方胶囊')
+    if (notch && under(el, { left: 0, top: 0, width: innerWidth, height: notch })) issues.push('按钮 ' + name(el) + ' 伸进刘海')
+  }
   // 昵称是玩家自己的文字，不算界面文案。
   const copy = document.body.cloneNode(true)
   for (const el of copy.querySelectorAll('[data-lp-heads],[translate=no],script,style')) el.remove()
@@ -37,16 +52,26 @@ function inspect({ language, dom }) {
   return issues
 }
 
-// 官方胶囊在截图里的位置，按宽高比例。与底座左上安全区用同一组变量。
-function capsule() {
+// 刘海高度和官方胶囊在屏幕上的位置，单位像素。胶囊由宿主从刘海下方画起，
+// 高度直接取系统安全区，不取底座或作品算出的 --safe-top，那正是要核对的值。
+function platform() {
   const box = document.createElement('div')
-  box.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;top:var(--safe-top);right:calc(var(--lp-hud-right) - 8px);' +
+  box.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;top:env(safe-area-inset-top, 0px);right:calc(var(--lp-hud-right) - 8px);' +
     'width:var(--lp-capsule-width);height:var(--lp-capsule-height)'
   document.querySelector('[data-game-stage]')?.append(box)
-  const r = box.getBoundingClientRect()
+  const { left, top, width, height } = box.getBoundingClientRect()
   box.remove()
-  return r.width ? { left: r.left / innerWidth, top: r.top / innerHeight, width: r.width / innerWidth, height: r.height / innerHeight } : undefined
+  return { notch: top, capsule: width ? { left, top, width, height } : undefined }
 }
+// 拼图里的虚线框按宽高比例画。
+const ratio = (r, { width, height }) => r && { left: r.left / width, top: r.top / height, width: r.width / width, height: r.height / height }
+
+// 游戏在宿主里的三种形态，每种一行。
+const modes = [
+  { key: '-card', label: '卡片', set: async () => {} },
+  { key: '-feed', label: '沉浸首页', set: (kit, page, on) => kit.immersive(page, on) },
+  { key: '-full', label: '全屏', set: (kit, page, on) => kit.fullscreen(page, on) },
+]
 
 // 有效点击区不足 44×44 的 DOM 控件。图标可以更小，只要内边距、伪元素或外层 label 把点击范围撑够。
 // 画布自绘的按钮没有 DOM，量不到。
@@ -86,7 +111,8 @@ export default async function layout(kit) {
   }
   const record = async (page, sheet, label, language) => {
     await settle(page)
-    const issues = await page.evaluate(inspect, { language, dom })
+    const { notch, capsule } = await page.evaluate(platform)
+    const issues = await page.evaluate(inspect, { language, dom, capsule, notch })
     if (issues.length) problems.push(sheet + ' ' + label + '：' + issues.join('，'))
     for (const { path, ...spot } of await page.evaluate(cramped, least)) {
       // 不同面板常共用一个容器，同一位置在各面板里是不同的控件。首屏已有的仍算同一个。
@@ -95,7 +121,7 @@ export default async function layout(kit) {
       if (!seen || spot.width * spot.height < seen.width * seen.height) tight.set(key, { ...spot, at: sheet.slice('layout-'.length) + ' ' + label })
     }
     if (!cells.has(sheet)) cells.set(sheet, [])
-    cells.get(sheet).push({ label, issue: issues.join('，'), capsule: await page.evaluate(capsule), image: await page.screenshot({ type: 'jpeg', quality: 72 }) })
+    cells.get(sheet).push({ label, issue: issues.join('，'), capsule: ratio(capsule, page.viewportSize()), image: await page.screenshot({ type: 'jpeg', quality: 72 }) })
   }
   for (const language of kit.languages) {
     const page = await kit.enter(await kit.phone({ locale: language }))
@@ -104,11 +130,11 @@ export default async function layout(kit) {
     await page.waitForTimeout(300)
     for (const [width, height] of kit.sizes) {
       await page.setViewportSize({ width, height })
-      for (const full of [false, true]) {
-        await kit.fullscreen(page, full)
-        await record(page, 'layout-' + width + (full ? '-full' : '-card'), language, language)
+      for (const mode of modes) {
+        await mode.set(kit, page, true)
+        await record(page, 'layout-' + width + mode.key, language, language)
+        await mode.set(kit, page, false)
       }
-      await kit.fullscreen(page, false)
     }
     await page.setViewportSize({ width: kit.sizes[0][0], height: kit.sizes[0][1] })
     // 贴边的按钮随视口移动，等它到位再点。
@@ -120,10 +146,10 @@ export default async function layout(kit) {
     }
     await page.context().close()
   }
-  // 每档尺寸一张：上一行卡片，下一行全屏。
+  // 每档尺寸一张，从上到下依次是卡片、沉浸首页和全屏。
   for (const [width] of kit.sizes) {
-    const row = mode => cells.get('layout-' + width + mode).map(cell => ({ ...cell, label: cell.label + (mode === '-full' ? ' 全屏' : ' 卡片') }))
-    await kit.sheet('layout-' + width, [...row('-card'), ...row('-full')], kit.languages.length)
+    const rows = modes.flatMap(({ key, label }) => cells.get('layout-' + width + key).map(cell => ({ ...cell, label: cell.label + ' ' + label })))
+    await kit.sheet('layout-' + width, rows, kit.languages.length)
   }
   for (const screen of screens) await kit.sheet('layout-' + screen.name, cells.get('layout-' + screen.name), kit.languages.length)
 

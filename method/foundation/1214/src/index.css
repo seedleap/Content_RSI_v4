@@ -11,22 +11,17 @@ html, body, #root {
 }
 
 :root {
-  /* Feed 卡片已由宿主定位，不再重复扣除整机刘海和底栏。 */
-  --safe-top: 0px;
-  --safe-right: 0px;
-  --safe-bottom: 0px;
-  --safe-left: 0px;
+  /* 卡片、沉浸首页和全屏都按系统报的安全区避让：没碰到刘海和底栏时系统报 0。
+     沉浸首页顶到屏幕最上沿却不发全屏事件，所以不能只在全屏时读取。
+     宿主写了 --lp-host-safe-* 时以宿主为准，包括 0px。 */
+  --safe-top: var(--lp-host-safe-top, env(safe-area-inset-top, 0px));
+  --safe-right: var(--lp-host-safe-right, env(safe-area-inset-right, 0px));
+  --safe-bottom: var(--lp-host-safe-bottom, env(safe-area-inset-bottom, 0px));
+  --safe-left: var(--lp-host-safe-left, env(safe-area-inset-left, 0px));
   --lp-capsule-width: 200px;
   --lp-capsule-height: 68px;
   --loopit-safe-capsule-w: var(--lp-capsule-width);
   --loopit-safe-capsule-h: var(--lp-capsule-height);
-}
-
-:root[data-lp-fullscreen] {
-  --safe-top: env(safe-area-inset-top, 0px);
-  --safe-right: env(safe-area-inset-right, 0px);
-  --safe-bottom: env(safe-area-inset-bottom, 0px);
-  --safe-left: env(safe-area-inset-left, 0px);
 }
 
 [data-game-stage] {

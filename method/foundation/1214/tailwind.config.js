@@ -11,14 +11,14 @@ export default {
   theme: {
     extend: {
       padding: {
-        'safe': 'max(env(safe-area-inset-bottom), 20px)',
-        'safe-bottom': 'max(env(safe-area-inset-bottom), 20px)',
-        'safe-top': 'max(env(safe-area-inset-top), 20px)',
+        'safe': 'max(var(--safe-bottom), 20px)',
+        'safe-bottom': 'max(var(--safe-bottom), 20px)',
+        'safe-top': 'max(var(--safe-top), 20px)',
       },
       inset: {
-        'safe': 'max(env(safe-area-inset-bottom), 20px)',
-        'safe-bottom': 'max(env(safe-area-inset-bottom), 20px)',
-        'safe-top': 'max(env(safe-area-inset-top), 20px)',
+        'safe': 'max(var(--safe-bottom), 20px)',
+        'safe-bottom': 'max(var(--safe-bottom), 20px)',
+        'safe-top': 'max(var(--safe-top), 20px)',
       }
     },
   },

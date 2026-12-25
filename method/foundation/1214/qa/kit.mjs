@@ -107,7 +107,7 @@ async function serve(env) {
 }
 
 const directions = { 'drag-up': [0, -1], 'drag-down': [0, 1], 'drag-left': [-1, 0], 'drag-right': [1, 0] }
-const noSafeArea = '这个浏览器不能模拟安全区，全屏只切换了底座标记'
+const noSafeArea = '这个浏览器不能模拟安全区，沉浸首页和全屏没有核对刘海避让'
 const escape = text => String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
 
 // 每个套件一份：独立的本机房间和浏览器，结束时一起关掉。
@@ -270,13 +270,19 @@ export async function open(name, hooks = {}, env = {}) {
       throw new Error('按标记真实触控 ' + limit + ' 步后，正式局仍未记录 first_core_action')
     },
 
+    // 系统报给页面的安全区，单位像素。传 {} 恢复为没有安全区的卡片。
+    async safeArea(page, insets = {}) {
+      const cdp = await page.context().newCDPSession(wholePage(page))
+      await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets })
+        .catch(() => { if (Object.keys(insets).length && !notes.includes(noSafeArea)) notes.push(noSafeArea) })
+      await cdp.detach().catch(() => {})
+    },
+    // 沉浸首页：游戏顶到屏幕最上沿，底部仍是宿主的操作栏。宿主不发全屏事件，只有系统安全区变了。
+    immersive: (page, on, { safe = { top: 59 } } = {}) => kit.safeArea(page, on ? safe : {}),
     // 与宿主相同的全屏切换。全屏时模拟带刘海手机的安全区，卡片模式没有安全区。
     // insets 是宿主给的四边内缩比例，safe 是安全区像素，都可以换成本作要测的值。
     async fullscreen(page, on, { insets = { top: 0, right: 0, bottom: 0, left: 0 }, safe = { top: 47, bottom: 34 } } = {}) {
-      const cdp = await page.context().newCDPSession(wholePage(page))
-      await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: on ? safe : {} })
-        .catch(() => { if (on && !notes.includes(noSafeArea)) notes.push(noSafeArea) })
-      await cdp.detach().catch(() => {})
+      await kit.safeArea(page, on ? safe : {})
       await page.evaluate(detail => { window.dispatchEvent(new CustomEvent('loopit:fullscreenchange', { detail })) },
         { isFullscreen: on, ...(on ? { feedInsets: insets } : {}) })
       await page.waitForFunction(on => document.documentElement.hasAttribute('data-lp-fullscreen') === on, on, { timeout: 3000 })

@@ -53,9 +53,11 @@ export function checkHash(){
 // 底座更新只影响本机自测、不改变成品内容和验收标准时，在新摘要下登记仍可续作的旧摘要。
 // 底座再次变化后新摘要不在表里，旧作照常拒绝，须重新判断能否兼容。没有这样的在途作品时留空。
 const sameFoundation:Record<string,readonly string[]>={
-  // 固定文件只换了 server/dev.mjs，验收会补齐。其余是分享页的邀请按钮、自测套件和说明，旧副本没有也能玩。
+  // 93ec 之后新增按需使用的 App 能力指南和 src/bridge.ts，56fd 之后安全区改为始终按系统报的值避让并扩充 layout 自测。
+  // 0ad1 之后固定文件只换了 server/dev.mjs，验收会补齐，其余是分享页的邀请按钮、share 自测和说明，旧副本没有也能玩。
   // 换上新固定文件的旧副本已实测构建和未登录分享页自测通过。
-  'c7579b6d1b64cec293fc17b77db6a33c67126043b823078d35c91f5144eb1ade':['56fd28d240e92f0d26622a0df95b812ea76ebb6e70aafbaf15c77be9281f7100',
+  'd70e647537b92a2ad76732171653185a54c6d23559eac8f5b7f62bbf32c961ac':['0ad1612c5dee096bdea0f3a049378508bd7c85834e3e73f99ef93981c10af0ac',
+    '56fd28d240e92f0d26622a0df95b812ea76ebb6e70aafbaf15c77be9281f7100',
     '93ec8560bafa57ac91e2ecb0266d00d919470487572591006c91b0dcd1221c09'],
 }
 export const priorFoundations=()=>sameFoundation[foundationDigest()]??[]
