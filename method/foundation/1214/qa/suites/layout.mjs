@@ -1,5 +1,6 @@
-// 语言与竖屏：五种语言 × 三档尺寸 × 卡片和全屏。能自动判断的只有 DOM 上的信息，
-// 画布里的文字和构图看拼图：每档尺寸一张，五列语言、两行模式，有问题的格子标题标红。
+// 语言与竖屏：五种语言 × 四档尺寸 × 卡片和全屏。能自动判断的只有 DOM 上的信息，
+// 画布里的文字和构图看拼图：每档尺寸一张，五列语言、两行模式，有问题的格子标题标红，
+// 官方胶囊的位置画成虚线框，框内有没有重要内容由看图的人判断。
 function inspect({ language, dom }) {
   const issues = []
   const stage = document.querySelector('[data-game-stage]')
@@ -36,9 +37,49 @@ function inspect({ language, dom }) {
   return issues
 }
 
+// 官方胶囊在截图里的位置，按宽高比例。与底座左上安全区用同一组变量。
+function capsule() {
+  const box = document.createElement('div')
+  box.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;top:var(--safe-top);right:calc(var(--lp-hud-right) - 8px);' +
+    'width:var(--lp-capsule-width);height:var(--lp-capsule-height)'
+  document.querySelector('[data-game-stage]')?.append(box)
+  const r = box.getBoundingClientRect()
+  box.remove()
+  return r.width ? { left: r.left / innerWidth, top: r.top / innerHeight, width: r.width / innerWidth, height: r.height / innerHeight } : undefined
+}
+
+// 有效点击区不足 44×44 的 DOM 控件。图标可以更小，只要内边距、伪元素或外层 label 把点击范围撑够。
+// 画布自绘的按钮没有 DOM，量不到。
+const least = 44
+function cramped(least) {
+  const found = []
+  for (const el of document.querySelectorAll('button,[role=button],a[href],input,select,[data-lp-action],[data-lp-enter]')) {
+    if (el.closest('[data-lp-notice]') || getComputedStyle(el).visibility !== 'visible') continue
+    const target = el.closest('label') ?? el, r = target.getBoundingClientRect()
+    const x = r.left + r.width / 2, y = r.top + r.height / 2
+    const hit = (dx, dy) => target.contains(document.elementFromPoint(x + dx, y + dy))
+    // 收起、移到屏外或被面板盖住的控件此刻点不到，不量。
+    if (!r.width || !r.height || !hit(0, 0)) continue
+    const reach = (dx, dy) => {
+      let n = 0
+      while (n < least && hit(dx * (n + .5), dy * (n + .5))) n++
+      return n
+    }
+    // 逐点探测有 1 px 误差，只有明显超出元素自身时才算扩大了点击范围。
+    const size = (own, probed) => probed > own + 1.5 ? probed : Math.round(own)
+    const width = size(r.width, reach(-1, 0) + reach(1, 0)), height = size(r.height, reach(0, -1) + reach(0, 1))
+    if (width >= least && height >= least) continue
+    // 名称随语言变，用元素位置认出同一个控件。
+    let path = ''
+    for (let e = target; e.parentElement; e = e.parentElement) path = '/' + [...e.parentElement.children].indexOf(e) + path
+    found.push({ path, width, height, name: el.dataset.a || el.id || el.getAttribute('aria-label') || target.textContent.trim().slice(0, 12) || el.tagName.toLowerCase() })
+  }
+  return found
+}
+
 export default async function layout(kit) {
   const { screens = [], dom = false } = kit.hooks
-  const cells = new Map(), problems = []
+  const cells = new Map(), problems = [], tight = new Map()
   const settle = async page => {
     await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
     await page.waitForTimeout(120)
@@ -47,8 +88,14 @@ export default async function layout(kit) {
     await settle(page)
     const issues = await page.evaluate(inspect, { language, dom })
     if (issues.length) problems.push(sheet + ' ' + label + '：' + issues.join('，'))
+    for (const { path, ...spot } of await page.evaluate(cramped, least)) {
+      // 不同面板常共用一个容器，同一位置在各面板里是不同的控件。首屏已有的仍算同一个。
+      const key = tight.has(path) || !screens.some(screen => 'layout-' + screen.name === sheet) ? path : sheet + path
+      const seen = tight.get(key)
+      if (!seen || spot.width * spot.height < seen.width * seen.height) tight.set(key, { ...spot, at: sheet.slice('layout-'.length) + ' ' + label })
+    }
     if (!cells.has(sheet)) cells.set(sheet, [])
-    cells.get(sheet).push({ label, issue: issues.join('，'), image: await page.screenshot({ type: 'jpeg', quality: 72 }) })
+    cells.get(sheet).push({ label, issue: issues.join('，'), capsule: await page.evaluate(capsule), image: await page.screenshot({ type: 'jpeg', quality: 72 }) })
   }
   for (const language of kit.languages) {
     const page = await kit.enter(await kit.phone({ locale: language }))
@@ -85,10 +132,17 @@ export default async function layout(kit) {
   const lang = (await kit.stage(other)).lang
   if (lang !== 'en-US') problems.push('fr-FR 应回退 en-US，实际 html.lang=' + (lang || '空'))
 
+  // 触控区偏小只提醒，不算失败。全部明细进日志，结论里列最小的几个。
+  const small = [...tight.values()].sort((a, b) => a.width * a.height - b.width * b.height)
+    .map(({ name, width, height, at }) => name + ' ' + width + '×' + height + '（' + at + '）')
+  if (small.length) console.log('有效点击区不足 ' + least + '×' + least + '：\n' + small.join('\n'))
+
   const sheets = '拼图 .screenshots/qa/layout-*.jpg'
   if (problems.length) throw new Error(problems.length + ' 处布局或语言问题，' + sheets + '：' + problems.slice(0, 4).join('；') +
     (problems.length > 4 ? '；其余见拼图上标红的格子' : ''))
   kit.note(sheets)
+  if (small.length) kit.note('提醒：' + small.length + ' 个控件的有效点击区不足 ' + least + '×' + least + '：' + small.slice(0, 4).join('、') +
+    (small.length > 4 ? '，其余见 .screenshots/qa/layout.log' : ''))
   if (!dom) kit.note('未开启 dom，按钮遮挡和文字溢出只能看拼图')
   if (kit.languages.length < 5) kit.note('只跑了 ' + kit.languages.join('、'))
 }
