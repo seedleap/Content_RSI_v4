@@ -9,7 +9,7 @@ import type { Ramp } from './ramp.ts'
 // waiting 待制作　starting 正在派发　making 制作中　retry 待续办　signed 已签收待发布　publishing 发布中
 // live 已双号公开　done 仅本地，已完成　held 要人工处理　failed 制作失败　dropped 已移出队列
 export type State = 'waiting'|'starting'|'making'|'retry'|'signed'|'publishing'|'live'|'done'|'held'|'failed'|'dropped'
-export type Options = {localOnly?:true, blind?:true, iap?:true}
+export type Options = {localOnly?:true, blind?:true, iap?:true, noTag?:true}
 export type Item = {
   id:string, input:string, options:Options, addedAt:string, state:State, gameId?:string, problem?:string,
   // retries 已自动续办的次数，nextAt 之前不再派发。
