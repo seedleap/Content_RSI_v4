@@ -48,8 +48,9 @@ export const now = ()=>new Date().toISOString()
 export function checkHash(){
   return sha(['check.ts','foundation.ts','runtime.ts','touch.ts','roomCheck.ts'].map(f=>sha(readFileSync(join(import.meta.dirname,f)))).join('/'))
 }
-// 只给没有自存底座的旧作用，自存了的作品不看这张表。底座更新只影响本机自测、不改变成品内容和验收标准时，
-// 在新摘要下登记仍可续作的旧摘要。底座再次变化后须重新判断。没有这样的在途作品时留空。
+// 只给没有自存底座的旧作用，自存了的作品不看这张表。
+// 底座更新只影响本机自测、不改变成品内容和验收标准时，在新摘要下登记仍可续作的旧摘要。
+// 底座再次变化后新摘要不在表里，旧作照常拒绝，须重新判断能否兼容。没有这样的在途作品时留空。
 const sameFoundation:Record<string,readonly string[]>={}
 export const priorFoundations=()=>sameFoundation[foundationDigest()]??[]
 export const knownFoundation=(hash:string)=>hash===foundationDigest() || priorFoundations().includes(hash)
