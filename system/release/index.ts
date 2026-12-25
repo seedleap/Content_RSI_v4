@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Listing } from './listing.ts'
-import { diagnosticOf, uncertainUpload, validationDiagnostic, type Diagnostic } from './diagnostics.ts'
-import { captureDelivery, inspectInterruption, interrupted } from './recovery.ts'
+import { diagnosticOf, notReady, repeatableUpload, uncertainUpload, validationDiagnostic, type Diagnostic } from './diagnostics.ts'
+import { captureDelivery, inspectInterruption, interrupted, mayRepeat, maySubmit, publication } from './recovery.ts'
 import type { Snapshot } from '../workshop/ledger.ts'
 import { heavy } from '../workshop/heavy.ts'
 import type { Report } from '../workshop/runtime.ts'
@@ -28,6 +28,10 @@ export type Receipt = Snapshot & {
   uploadParentTaskId?:string
   priorPublic?:'baseline'|'live'|'in_review'
   readiness?:Readiness
+  // 仅首发。allowed 表示核实平台没有提交后可自动重传一次，used 表示这次就是重传。
+  repeat?:'allowed'|'used'; repeats?:string
+  // 上次核对时的云端状态。
+  observed?:string
 }
 export function latest(gameDir:string, target:Target) {
   const file=join(gameDir,'releases',target+'.json')
@@ -48,15 +52,22 @@ export function latest(gameDir:string, target:Target) {
   return record
 }
 
+// ready 是首发送审被平台以未就绪拒绝后的等待间隔。idle 是等原交付自然释放时的查询间隔，最多等 idleMs。
+// 平台在原交付闲置 30 分钟后释放项目，默认多留 10 分钟。
+export type Pace={ready:readonly number[];idle:readonly number[];idleMs:number}
+export const pace:Pace={ready:[3000,5000,10_000,15_000,20_000,...Array<number>(8).fill(30_000)],
+  idle:[15_000,45_000,120_000],idleMs:40*60_000}
+
 const visibleOrReady=(r:Readiness)=>r.stage==='ready'||r.stage==='already_visible'
 
 // 仅在作品写锁下调用。所有外部写入前先落盘，重启只检查已有任务。
 export async function publishTarget(product:Product, target:Target, account:{home:string;profile:string;accountId?:string},
   binary:string|undefined, signal:AbortSignal, report:Report, waitMs:number, refresh:boolean, tools=commands,
-  opts?:{singleProd?:boolean},reader=tools===commands?productionReader:undefined) {
+  opts?:{singleProd?:boolean;pace?:Partial<Pace>},reader=tools===commands?productionReader:undefined) {
   const {dir:gameDir,gameId,digest,runId,methodId,listing,listingDigest,cover,coverDigest}=product
   const {home,profile}=account
   const singleProd=!!opts?.singleProd && target==='prod'
+  const waits:Pace={...pace,...opts?.pace}
   if(!singleProd)check(listing && listingDigest && cover && coverDigest,'缺少发布文案或封面')
   const dir=join(gameDir,'releases')
   const file=join(dir,target+'.json')
@@ -75,7 +86,7 @@ export async function publishTarget(product:Product, target:Target, account:{hom
     check(prev.profile===profile && prev.gameId===gameId,'账号或作品与回执不符')
     check(requested && (!other?.projectId || requested!==other.projectId),'测试与正式项目不能相同')
     check(prev.status==='live' || (prev.coverDigest??'')===(coverDigest??''),'上次发布未决且封面已更换，请人工核对')
-    if(needsDock && prev.digest===digest && (prev.taskId || prev.step==='publish'))
+    if(needsDock && prev.digest===digest && !mayRepeat(prev) && (prev.taskId || prev.step==='publish'))
       check(prev.dock==='bound','原任务未确认 Dock 绑定，请核对原始回执')
     if(prev.status==='live' && same && !refresh)return prev
   }
@@ -107,7 +118,8 @@ export async function publishTarget(product:Product, target:Target, account:{hom
     }
   }
   const stagedCover=join(temp,'cover.png')
-  async function submit(state:Receipt,call:ReturnType<typeof commands>['call']) {
+  type Call=ReturnType<typeof commands>['call']
+  async function submit(state:Receipt,call:Call) {
     // The Creator CLI reads this binding when --project is omitted. Only the just-committed task is eligible.
     verifyReleaseLink(source,state)
     if(prev?.status==='live' && product.candidate && (probe || (singleProd && !cover && !listing))){
@@ -137,14 +149,27 @@ export async function publishTarget(product:Product, target:Target, account:{hom
       }
       verifyReleaseLink(source,state)
     }
-    // Persist before sending. From here a lost reply can only be resolved by status.
-    signal.throwIfAborted()
-    state.step='release'
-    save(state)
     const releaseArgs=['--visibility','public','--allow-remix','false']
     if(listing?.description)releaseArgs.push('--description',listing.description)
     if(cover)releaseArgs.push('--cover',stagedCover)
-    const receipt=await call(source,'release',...releaseArgs)
+    let receipt:string
+    for(let turn=0;;turn++){
+      // Persist before sending. From here a lost reply can only be resolved by status.
+      signal.throwIfAborted()
+      state.step='release'
+      delete state.diagnostic
+      save(state)
+      try { receipt=await call(source,'release',...releaseArgs); break }
+      catch(e) {
+        // 上传刚提交时，平台可能还没更新任务状态或备好产物。它在写入前就拒绝，所以只重新送审这一个任务。
+        const refusal=diagnosticOf(e)
+        if(state.baseTaskId!==null||!notReady(refusal)||turn>=waits.ready.length)throw e
+        state.diagnostic=refusal
+        save(state)
+        report('平台尚未就绪（'+refusal!.releaseResult!.blockReason+'），稍后只重新送审原任务')
+        await sleep(waits.ready[turn],undefined,{signal}).catch(()=>{throw e})
+      }
+    }
     const result=verifyReceipt(receipt,state)
     state.build=result.build
     state.buildSource=result.buildSource
@@ -152,124 +177,188 @@ export async function publishTarget(product:Product, target:Target, account:{hom
     save(state)
     return await confirm(state,call)
   }
-  function uncertain(state:Receipt,e:unknown):never {
+  // 记下失败并返回给人看的原因。能否接着办只看回执，不看这段文字。
+  function uncertain(state:Receipt,e:unknown) {
     state.status='unknown'
     state.diagnostic=diagnosticOf(e)??validationDiagnostic(state.step,e)
     if(interrupted(state)){
       captureDelivery(source,state)
+      if(state.baseTaskId===null && !state.repeat && !state.resumeBlocked && repeatableUpload(state.diagnostic))state.repeat='allowed'
       // Never use recovery to override a rejected upload or a local validation failure.
       if(!uncertainUpload(state.diagnostic))state.resumeBlocked=true
     }
     save(state,true)
     if(state.step==='release-preflight' && state.readiness && !visibleOrReady(state.readiness))
-      throw new Error('原交付尚未证实就绪（'+state.readiness.stage+'），未调用 release。请核原任务，不要重复上传。')
-    throw new Error(state.step+' 阶段未确认，禁止自动重发。'+(diagnosticOf(e) ? (e as Error).message :
-      (state.diagnostic.detail ? state.diagnostic.detail+'。' : '')+'请先核对平台记录。'))
+      return new Error('原交付尚未证实就绪（'+state.readiness.stage+'），未调用 release。请核原任务，不要重复上传。')
+    const reason=diagnosticOf(e) ? (e as Error).message :
+      (state.diagnostic.detail ? state.diagnostic.detail+'。' : '')+'请先核对平台记录。'
+    if(maySubmit(state))return new Error('平台尚未就绪，本次没有送审。再次运行 publish 会继续送审原任务，不重新上传。'+reason)
+    if(state.diagnostic.unsent)return new Error(state.step+' 停在本机检查，部署请求没有发出。'+reason)
+    return new Error(state.step+' 阶段未确认，禁止自动重发。'+reason)
+  }
+  // 每次都从空目录开始，重传不沿用上一次的构建和绑定。
+  function reset() {
+    rmSync(source,{recursive:true,force:true})
+    mkdirSync(source)
+  }
+  function bind(projectId:string, taskId:string|null) {
+    const folder=join(source,'.loopit','local')
+    mkdirSync(folder,{recursive:true})
+    writeJSON(join(folder,'project.json'),{project_id:projectId,base_task_id:taskId})
   }
   try {
     const tags=releaseTags(digest,runId)
-    const {build,call}=tools(home,temp,signal,binary,tags,singleProd?{optionalServer:true}:undefined)
-    if(prev && same && prev.taskId)return await confirm(prev,call)
-    mkdirSync(source)
+    const {build,call}=tools(home,temp,signal,binary,tags,{report,...(singleProd?{optionalServer:true}:{})})
+    // 只对平台已在写入前拒绝、且至今仍未公开的首发再送审，其余只查询原任务。
+    const refused=!!prev && same && maySubmit(prev) &&
+      publication(await call(temp,'release-status','--project',prev.projectId!),prev)==='draft'
+    if(prev && same && prev.taskId && !refused)return await confirm(prev,call)
     if(cover)writeFileSync(stagedCover,cover,{mode:0o600,flag:'wx'})
-    if(prev && prev.status!=='live') {
-      check(interrupted(prev) && prev.step==='publish' && !prev.resumeBlocked &&
-        prev.deliveryTaskId && prev.baseTaskId!==undefined && prev.baseTaskId!==prev.deliveryTaskId,
-        '上次提交结果未确认，禁止自动重发，请人工核对')
-      const resume=id(prev.deliveryTaskId,'原交付任务号')
-      const recovery=await inspectInterruption(temp,log,prev,call)
-      check(recovery.state==='committed','云端未确认本次交付已提交且未送审，停止续办（'+recovery.state+'）')
-      const folder=join(source,'.loopit','local')
-      mkdirSync(folder,{recursive:true})
-      writeJSON(join(folder,'project.json'),{project_id:prev.projectId,base_task_id:resume})
-      const state:Receipt={...prev,taskId:resume,diagnostic:undefined,status:'pending'}
+    // 上传已经提交，只送审。
+    async function proceed(r:Receipt, taskId:string) {
+      check(!needsDock || r.dock==='bound','原任务未确认 Dock 绑定，请核对原始回执')
+      reset()
+      bind(r.projectId!,taskId)
+      const state:Receipt={...r,taskId,diagnostic:undefined,observed:undefined,status:'pending'}
       try { return await submit(state,call) }
-      catch(e) { uncertain(state,e) }
+      catch(e) { throw uncertain(state,e) }
     }
-    const state:Receipt={publicationRev:tags?.VITE_RSI_PUBLICATION_REV,releaseId:randomUUID(),gameId,runId,methodId,target,digest,coverDigest,listingDigest,
-      profile,projectId:requested,step:'build',status:'pending',checkedAt:''}
-    const base=prev?.taskId
-    try {
-      copySource(input,source)
-      assertDigest(source,digest)
-      await heavy(dirname(gameDir),signal,report,()=>build(source))
-      checkTrialMarker(source,tags)
-      if(tags && existsSync(join(source,'src/events.ts')))checkBundle(source,[tags.VITE_RSI_PUBLICATION_REV])
-      assertDigest(source,digest)
-      check(!lstatSync(join(source,'.loopit'),{throwIfNoEntry:false}),'构建后存在意外的项目绑定')
-    } catch(e) {
-      // 此时尚未向平台写入。只追加失败事件，不覆盖上一版绑定。
-      append({...state,status:'failed',checkedAt:new Date().toISOString(),diagnostic:diagnosticOf(e)??validationDiagnostic(state.step,e)})
-      throw e
-    }
-    if(product.candidate){
-      check(prev?.status==='live' && requested && base,'原项目绑定不完整')
-      const current=verifyReceipt(await call(temp,'release-status','--project',requested),prev)
-      check(current.status==='live','原项目已有待审版本，停止改版')
-    }
-    const parent=target==='prod' && prev && product.candidate
-      ?await deliveryParent(product,prev,probe,signal):undefined
-    if(parent)state.uploadParentTaskId=parent
-    state.baseTaskId=base??null
-    state.step='link'
-    save(state)
-    try {
-      if(requested) {
-        const folder=join(source,'.loopit/local')
-        mkdirSync(folder,{recursive:true})
-        writeJSON(join(folder,'project.json'),{project_id:requested, base_task_id:parent??base??null})
-      } else {
-        check(listing,'新建项目必须提供英文标题和简介')
-        await call(source,'link','--new',listing.title)
-        state.projectId=project(source).projectId
-        check(state.projectId!==other?.projectId,'新项目与另一环境冲突')
+    // 只读核对中断的上传。首发可以等原交付自然释放，这里从不取消交付。
+    async function recover(r:Receipt):Promise<Receipt> {
+      const repeat=mayRepeat(r)
+      check(interrupted(r) && (repeat || (r.step==='publish' && !r.resumeBlocked &&
+        r.deliveryTaskId && r.baseTaskId!==undefined && r.baseTaskId!==r.deliveryTaskId)),
+        r.repeat==='used' ? '已自动重传过一次，结果仍未确认，禁止自动重发，请人工核对' : '上次提交结果未确认，禁止自动重发，请人工核对')
+      check(!repeat || (r.digest===digest && r.coverDigest===coverDigest && r.listingDigest===listingDigest),'上次上传未决且成品已变，请人工核对')
+      const until=Date.now()+(repeat ? waits.idleMs : 0)
+      let result:Awaited<ReturnType<typeof inspectInterruption>>|undefined
+      for(let turn=0;;turn++){
+        try { result=await inspectInterruption(temp,log,r,call) }
+        catch(e) {
+          // 等待期间某次没读到不算结论，到时限仍读不到就停。
+          if(signal.aborted || !diagnosticOf(e) || Date.now()>=until)throw e
+          result=undefined
+        }
+        if((result && result.state!=='busy') || Date.now()>=until)break
+        if(!turn)report('原交付还占用着项目，只读等待平台释放，最多 '+Math.ceil(waits.idleMs/60_000)+' 分钟，不取消')
+        await sleep(Math.min(waits.idle[Math.min(turn,waits.idle.length-1)],Math.max(0,until-Date.now())),undefined,{signal})
       }
-      // Creator 0.2.19 shares one delivery across both backends and the client upload.
-      let dockUrl:string|undefined
-      for(const step of needsDock ? ['deploy-colyseus','deploy-dock'] : ['deploy-colyseus']){
-        state.step=step
-        save(state)
-        const result=parse(await call(source,step))
-        const details=result.deployment
-        const dock=step==='deploy-dock'
-        check(result.kind===(dock?'game.dock':'game.colyseus') && result.status===(dock?'ready':'registered') &&
-          details?.deployed===true,'Creator 部署回执无效')
-        check(result.projectId===state.projectId && details.projectId===state.projectId,'部署后项目发生变化')
-        captureDelivery(source,state)
-        check(!state.resumeBlocked && state.deliveryTaskId && details.taskId===state.deliveryTaskId &&
-          existsSync(join(source,'.loopit/local/delivery.json')),'部署后交付记录或基线不符')
-        if(dock){
-          check(details.healthFingerprint && typeof details.functionUrl==='string' && details.functionUrl,'Dock 部署未就绪')
-          dockUrl=details.functionUrl
-          state.dock='ready'
+      const state=result!.state
+      if(state==='committed')return await proceed(r,id(r.deliveryTaskId,'原交付任务号'))
+      if(repeat)save({...r,observed:state})
+      check(!repeat || state!=='busy','原交付仍占用项目，没有重传也没有取消。稍后再运行 publish，核实平台已释放且没有提交后会自动重传一次')
+      check(repeat && state==='unchanged' && result!.evidence,'云端未确认本次交付已提交且未送审，停止续办（'+state+'）')
+      report('已核实原项目空闲且没有提交，把同一成品自动重传一次')
+      return await deliver(r)
+    }
+    // from 是要重传的首发回执，沿用它的项目。
+    async function deliver(from?:Receipt):Promise<Receipt> {
+      const existing=from?.projectId??requested
+      const state:Receipt={publicationRev:tags?.VITE_RSI_PUBLICATION_REV,releaseId:randomUUID(),gameId,runId,methodId,target,digest,coverDigest,listingDigest,
+        profile,projectId:existing,step:'build',status:'pending',checkedAt:'',...(from ? {repeat:'used' as const,repeats:from.releaseId} : {})}
+      const base=prev?.taskId
+      try {
+        reset()
+        copySource(input,source)
+        assertDigest(source,digest)
+        await heavy(dirname(gameDir),signal,report,()=>build(source))
+        checkTrialMarker(source,tags)
+        if(tags && existsSync(join(source,'src/events.ts')))checkBundle(source,[tags.VITE_RSI_PUBLICATION_REV])
+        assertDigest(source,digest)
+        check(!lstatSync(join(source,'.loopit'),{throwIfNoEntry:false}),'构建后存在意外的项目绑定')
+      } catch(e) {
+        // 此时尚未向平台写入。只追加失败事件，不覆盖上一版绑定。
+        append({...state,status:'failed',checkedAt:new Date().toISOString(),diagnostic:diagnosticOf(e)??validationDiagnostic(state.step,e)})
+        throw e
+      }
+      if(product.candidate){
+        check(prev?.status==='live' && requested && base,'原项目绑定不完整')
+        const current=verifyReceipt(await call(temp,'release-status','--project',requested),prev)
+        check(current.status==='live','原项目已有待审版本，停止改版')
+      }
+      const parent=target==='prod' && prev && product.candidate
+        ?await deliveryParent(product,prev,probe,signal):undefined
+      if(parent)state.uploadParentTaskId=parent
+      state.baseTaskId=base??null
+      state.step='link'
+      save(state)
+      // 停在本机检查时部署请求还没发出，在原交付里再试一次是安全的，整次交付只有这一次机会。
+      // 类型检查没跑完都可以再试。Creator 重新安装构建失败只在首发时再试，改版仍交给人。
+      let spare=true
+      const attempt=async(step:string)=>{
+        try { return await call(source,step) }
+        catch(e) {
+          const d=diagnosticOf(e)
+          if(!spare || signal.aborted || !((d?.unsent==='typecheck' && !d.rejected) || (d?.unsent==='build' && state.baseTaskId===null)))throw e
+          spare=false
+          captureDelivery(source,state)
+          if(state.resumeBlocked)throw e
+          save(state)
+          report(step+' 停在本机检查，部署请求没有发出，在原交付里再试一次')
+          return await call(source,step)
         }
       }
-      state.step='publish'
-      save(state)
-      const uploaded=parse(await call(source,'publish').finally(()=>{
-        // The upload response can be lost after Creator writes the binding.
-        if(dockUrl && dockBound(source,state.projectId!,dockUrl))state.dock='bound'
-      }))
-      check(uploaded.kind==='game.publication' && uploaded.status==='published' && uploaded.projectId===state.projectId,'上传失败')
-      check(!needsDock || state.dock==='bound','Dock 绑定与本次部署不符')
-      check(uploaded.descriptionDoc?.status!=='missing','平台未识别玩法说明')
-      check(!uploaded.runtimeBootstrap||['ok','present'].includes(uploaded.runtimeBootstrap.status),'缺少 Loopit Runtime')
-      check(!existsSync(join(source,'.loopit/local/delivery.json')),'上传尚未提交')
-      const committed=project(source)
-      check(committed.projectId===state.projectId && committed.taskId && committed.taskId!==base && committed.taskId!==parent,'上传后提交版本未更新或项目不符')
-      check(committed.taskId===state.deliveryTaskId,'交付任务与提交不符')
-      const reported=uploaded.task_id??uploaded.taskId
-      if(reported!=null) check(reported===committed.taskId,'上传任务不符')
-      const buildId=uploaded.build_id??uploaded.buildId
-      if(buildId!=null) {
-        state.build=id(buildId,'上传构建号')
-        state.buildSource='upload'
+      try {
+        if(existing)bind(existing,parent??base??null)
+        else {
+          check(listing,'新建项目必须提供英文标题和简介')
+          await call(source,'link','--new',listing.title)
+          state.projectId=project(source).projectId
+          check(state.projectId!==other?.projectId,'新项目与另一环境冲突')
+        }
+        // Creator 0.2.19 shares one delivery across both backends and the client upload.
+        let dockUrl:string|undefined
+        for(const step of needsDock ? ['deploy-colyseus','deploy-dock'] : ['deploy-colyseus']){
+          state.step=step
+          save(state)
+          const result=parse(await attempt(step))
+          const details=result.deployment
+          const dock=step==='deploy-dock'
+          check(result.kind===(dock?'game.dock':'game.colyseus') && result.status===(dock?'ready':'registered') &&
+            details?.deployed===true,'Creator 部署回执无效')
+          check(result.projectId===state.projectId && details.projectId===state.projectId,'部署后项目发生变化')
+          captureDelivery(source,state)
+          check(!state.resumeBlocked && state.deliveryTaskId && details.taskId===state.deliveryTaskId &&
+            existsSync(join(source,'.loopit/local/delivery.json')),'部署后交付记录或基线不符')
+          if(dock){
+            check(details.healthFingerprint && typeof details.functionUrl==='string' && details.functionUrl,'Dock 部署未就绪')
+            dockUrl=details.functionUrl
+            state.dock='ready'
+          }
+        }
+        state.step='publish'
+        save(state)
+        const uploaded=parse(await call(source,'publish').finally(()=>{
+          // The upload response can be lost after Creator writes the binding.
+          if(dockUrl && dockBound(source,state.projectId!,dockUrl))state.dock='bound'
+        }))
+        check(uploaded.kind==='game.publication' && uploaded.status==='published' && uploaded.projectId===state.projectId,'上传失败')
+        check(!needsDock || state.dock==='bound','Dock 绑定与本次部署不符')
+        check(uploaded.descriptionDoc?.status!=='missing','平台未识别玩法说明')
+        check(!uploaded.runtimeBootstrap||['ok','present'].includes(uploaded.runtimeBootstrap.status),'缺少 Loopit Runtime')
+        check(!existsSync(join(source,'.loopit/local/delivery.json')),'上传尚未提交')
+        const committed=project(source)
+        check(committed.projectId===state.projectId && committed.taskId && committed.taskId!==base && committed.taskId!==parent,'上传后提交版本未更新或项目不符')
+        check(committed.taskId===state.deliveryTaskId,'交付任务与提交不符')
+        const reported=uploaded.task_id??uploaded.taskId
+        if(reported!=null) check(reported===committed.taskId,'上传任务不符')
+        const buildId=uploaded.build_id??uploaded.buildId
+        if(buildId!=null) {
+          state.build=id(buildId,'上传构建号')
+          state.buildSource='upload'
+        }
+        state.taskId=committed.taskId
+        return await submit(state,call)
+      } catch(e) {
+        const failed=uncertain(state,e)
+        if(signal.aborted || !mayRepeat(state))throw failed
+        report(failed.message)
+        try { return await recover(state) }
+        catch(next) { throw new Error(failed.message+' 自动核对后：'+(next instanceof Error ? next.message : String(next))) }
       }
-      state.taskId=committed.taskId
-      return await submit(state,call)
-    } catch(e) {
-      uncertain(state,e)
     }
+    if(!prev || prev.status==='live')return await deliver()
+    return refused ? await proceed(prev,id(prev.taskId,'原任务号')) : await recover(prev)
   } finally {
     rmSync(temp,{recursive:true,force:true})
   }

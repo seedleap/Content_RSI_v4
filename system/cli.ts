@@ -15,6 +15,7 @@ import { safeLine } from './workshop/runtime.ts'
 import { autoRelease } from './release/automatic.ts'
 import { latest, type Receipt } from './release/index.ts'
 import { coverFile, readPin, replaceCover } from './release/pin.ts'
+import { nextStep } from './release/recovery.ts'
 import { launchPaths, refreshCatalog } from './trial.ts'
 import { noRevision, revise } from './revision.ts'
 import { recommend } from './recommend/index.ts'
@@ -86,7 +87,8 @@ function receipt(r?:Receipt) {
   const {status,step,projectId,taskId,digest,coverDigest,checkedAt,diagnostic,dock} = r
   const url = status==='live' && step==='release-status' && projectId
     ? 'https://share.loopit.me/game/'+encodeURIComponent(projectId) : undefined
-  return {status,step,projectId,taskId,digest,coverDigest,checkedAt,url,diagnostic,dock}
+  // 下次 publish 核对后能自己接着办的事。upload 重传同一成品，review 只重新送审原任务。
+  return {status,step,projectId,taskId,digest,coverDigest,checkedAt,url,diagnostic,dock,next:nextStep(r)}
 }
 
 // 区分工坊实测、制作会话自报和尚未验证的范围。旧作品没有证据记录时不列出。
