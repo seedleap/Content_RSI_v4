@@ -35,6 +35,8 @@ export type Game = {
   iap?:true,
   // 建档时用 --merged 选择一步到位：首轮直接在底座上做完，不再单独接入。没有这个标记的走两轮。
   merged?:true,
+  // 建档时或发布时用 --no-tag 关闭，公开后不自动登记到标签队列。
+  noTag?:true,
   // 由批量队列派发时的队列条目。签收后由队列安排发布，制作进程自己不发。
   queue?:string,
   blind?:BlindRecord

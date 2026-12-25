@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { gamePath, newGameId, recoverLock, repo, withLock } from './workshop/files.ts'
 import { create, localVideo, reviewLink } from './workshop/game.ts'
-import { endLocalMake, evidenceOf, heldReason, readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
+import { endLocalMake, evidenceOf, heldReason, logState, readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
 import { finished, productionActor, resumeCheck, runTurns } from './workshop/produce.ts'
 import { background, forgetBackground, noteBackground, progress, stopping, writer, type Background } from './workshop/progress.ts'
 import { canResume, resumePoint, resumeTurns } from './workshop/resume.ts'
@@ -18,6 +18,7 @@ import { coverFile, readPin, replaceCover } from './release/pin.ts'
 import { launchPaths, refreshCatalog } from './trial.ts'
 import { noRevision, revise } from './revision.ts'
 import { recommend } from './recommend/index.ts'
+import { autoTag, configureTag, queryTag, submitTag, tagOf, tagSettings } from './recommend/tag.ts'
 import { queue } from './queue/index.ts'
 import { settled, tidy } from './workshop/tidy.ts'
 import { playReview, probeReview } from './review/client.ts'
@@ -26,7 +27,7 @@ import { login, loginPage } from './review/login.ts'
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
-  make <公开测评链接或本地视频路径> [--local-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap] [--merged] [--detach]
+  make <公开测评链接或本地视频路径> [--local-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap] [--merged] [--no-tag] [--detach]
        有首发实验时传 --card，接入轮（--merged 时为首轮）才注入对应实验配置。
        --iap 开启内购，同一轮要求做商店。商品随正式发布真实上架。不传时不接内购。
        默认分两轮：先做原型，封存后接入底座。--merged 一步到位，首轮直接在底座上做完，不再单独接入。
@@ -35,6 +36,7 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        默认不盲玩。--blind 在接入后另开新会话盲玩一次，报告交原会话自行决定是否优化。
        --no-blind 显式跳过，与默认相同。选择在建档时固定，后台制作和 resume 都沿用。
        首个核心操作未经回放证实时只做本地成品，不自动公开。
+       --no-tag 本作公开后不自动登记到标签队列，只在 tag --on 之后有区别。
        --local-only 仅做本地成品。--id 指定未使用的新编号。
        --detach 建档后转入后台制作，立即返回编号、进程号和序号，之后用 wait 等待。
   revise <编号> --card 文件 | --plain | --restore | --restore-from 改版编号    准备实验、普通改版或恢复指定改版前的版本
@@ -52,15 +54,16 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        换下的副本另存为快照。只换文件，之后用 resume 续作
   status <编号>   查本机制作记录与两端最近回执
   play <编号>     启动本地试玩，按 Ctrl+C 停止
-  publish <编号>  公开发布已验收成品或核对上次未决任务。首发前按实机画面让 AI 绘制封面并固定
+  publish <编号> [--no-tag]
+       公开发布已验收成品或核对上次未决任务。首发前按实机画面让 AI 绘制封面并固定
   cover <编号> <图片路径|--redraw>
        人工更换已固定的封面：指定 2:3 竖版图片，或按实机画面重新绘制。
        只换本机封面，已发布的作品再运行 publish 同步两端。
   probe <公开 HTTPS 视频链接>
        只测这一条能否观看：从头连续播放到结尾，抽查画面有效才通过，耗时约等于视频全长。
        不建档，不制作。make 自带的快速试看不变
-  queue add <链接或视频>... [--file 清单] [--local-only] [--blind] [--iap]
-       放入批量队列。清单每行一条，# 开头的行忽略。还没做完的相同输入不重复加入
+  queue add <链接或视频>... [--file 清单] [--local-only] [--blind] [--iap] [--no-tag]
+       放入批量队列。清单每行一条，# 开头的行忽略。还没做完的相同输入不重复加入。选项对整批生效
   queue run [--detach] [--max 款数] [--daily 款数] [--memory GB] [--load 负载]
        运行队列，也用来解除暂停和在重启后接着跑。从 3 款起步，按本机余量自动升降，最多 30 款。
        --daily 每天最多发布的款数，默认 30。可用内存低于 --memory（默认 32）或负载超过 --load（默认核数）时
@@ -72,6 +75,11 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   recommend (<编号> | --pid <PID>) [--status | --apply [--vv 500]]
        给已上线的正式版申请推荐。默认只做本机预检，--status 查询线上名单，
        --apply 实际写入推荐名单（默认 500 VV）。
+  tag [--on | --off] [--api 接口路径]
+       标签队列的总开关，默认关闭。打开后，之后公开的工坊作品自动把正式号 PID 登记到后台的 video 来源。
+       不带参数时显示当前设置。首次打开需要用 --api 设置后台的来源名单接口路径
+  tag <编号> [--status]
+       单独补交一款已公开的作品，会写线上名单，不受总开关影响。--status 只查询
   login [网址]    打开工坊浏览器的窗口，人工登录 B 站等测评网站。之后制作在后台沿用这份登录`
 const log = (s:string) => console.error(safeLine(s))
 const message = (e:unknown) => e instanceof SyntaxError ? '本机记录解析失败，请核对档案' :
@@ -126,7 +134,7 @@ function summary(dir:string, g:Game) {
   const play = current ? 'npm run -s v4 -- play '+gameId : undefined
   const kept = snapshots(dir)
   const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,iap:g.iap,merged:g.merged,
-    problem,play,resume:hint(dir,g),snapshots:kept.length ? kept : undefined,acceptance:acceptance(g),blind:blindOf(dir,g),...launchPaths(dir,g)}
+    problem,play,resume:hint(dir,g),snapshots:kept.length ? kept : undefined,acceptance:acceptance(g),blind:blindOf(dir,g),tag:tagOf(dir,g),...launchPaths(dir,g)}
   try {
     const staging = latest(dir,'staging'), prod = latest(dir,'prod')
     const both = [staging,prod]
@@ -163,7 +171,7 @@ function failure(dir:string, g:Game, e:unknown) {
 let printed:{status?:string,problem?:string}|undefined
 function print(row:{gameId:string,status?:string,url?:string,problem?:string,play?:string,resume?:string,
   publication?:string,releases?:ReturnType<typeof summary>['releases'],repairs?:number,cover?:{file:string},acceptance?:ReturnType<typeof acceptance>,
-  blind?:ReturnType<typeof blindOf>}) {
+  blind?:ReturnType<typeof blindOf>,tag?:ReturnType<typeof tagOf>}) {
   printed = {status:row.status,problem:row.problem}
   if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
   const {staging,prod} = row.releases ?? {}
@@ -171,7 +179,8 @@ function print(row:{gameId:string,status?:string,url?:string,problem?:string,pla
     row.publication==='local-only' ? '本地已验收' : row.publication==='incomplete' ? '发布未完成' : row.status)
   const core = row.acceptance && (row.acceptance.evidence.core==='verified' ? '首个核心操作已回放' : '首个核心操作未证实')
   const blind = row.blind && (row.blind.status==='skipped' ? '未盲玩' : row.blind.changed ? '盲玩后已优化' : '已盲玩')
-  console.log([row.gameId,result,core,blind,
+  const tag = row.tag && (row.tag.status==='off' ? '不登记标签' : row.tag.status==='synced' ? '标签已登记' : '标签待补交')
+  console.log([row.gameId,result,core,blind,tag,
     staging && '测试号 '+staging.status,prod && '正式号 '+prod.status,prod?.url ?? staging?.url,
     row.problem,row.play,row.resume,row.cover && '封面 '+row.cover.file].filter(Boolean).join('  '))
 }
@@ -183,7 +192,8 @@ async function publish(dir:string, g:Game,expiredControl=false,explicit=false) {
     if (result.publication!=='live') throw new Error(result.problem || '双号回执未对应当前成品，请核对原始回执')
     if(explicit && !expiredControl && staging && endLocalMake(dir,g))result.localOnly=false
     if(root===join(repo,'games'))refreshCatalog(root,log)
-    return result
+    await autoTag(dir,g,signal,log)
+    return {...result,tag:tagOf(dir,g)}
   } catch (e) {
     if (!signal.aborted) process.exitCode = 1
     return {...summary(dir,g),publication:'incomplete',problem:message(e)}
@@ -242,7 +252,7 @@ async function probe(value:string, args:string[]) {
 async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
     'local-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},iap:{type:'boolean'},detach:{type:'boolean'},
-    blind:{type:'boolean'},'no-blind':{type:'boolean'},merged:{type:'boolean'},
+    blind:{type:'boolean'},'no-blind':{type:'boolean'},merged:{type:'boolean'},'no-tag':{type:'boolean'},
     // 只由批量队列传入，记下这款属于哪个条目。
     queue:{type:'string'},
   }})
@@ -257,7 +267,7 @@ async function make(value:string, args:string[]) {
   installedRoomCheck()
   if(values.card!==undefined && !values.card.trim())throw new Error('缺少实验草稿路径')
   if(url)await watchable(url)
-  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,card:values.card,iap:values.iap,blind:values.blind===true,merged:values.merged,queue:values.queue})
+  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,card:values.card,iap:values.iap,blind:values.blind===true,merged:values.merged,noTag:values['no-tag'],queue:values.queue})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
   if (values.detach) return detach(dir,'make')
@@ -432,6 +442,31 @@ async function recommendation(args:string[]) {
     'currentVv' in r && '名单当前 '+(r.currentVv ?? '无此项目')].filter(Boolean).join('  '))
 }
 
+// 不带编号时查看或更改总开关。带编号时补交或查询一款。
+async function tagging(args:string[]) {
+  const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
+    on:{type:'boolean'}, off:{type:'boolean'}, api:{type:'string'}, status:{type:'boolean'},
+  }})
+  const change = values.on || values.off || values.api!==undefined
+  if (positionals.length>1 || (values.on && values.off) || (positionals.length ? change : values.status)) throw new Error(help)
+  const show = (row:object, text:(string|false|undefined)[]) =>
+    console.log(process.stdout.isTTY ? text.filter(Boolean).join('  ') : JSON.stringify(row))
+  if (!positionals.length) {
+    const s = change ? configureTag(root,{...(values.on || values.off ? {enabled:values.on===true} : {}),
+      ...(values.api!==undefined ? {api:values.api} : {})}) : tagSettings(root)
+    return show(s,['标签队列自动登记'+(s.enabled ? '已打开' : '已关闭'),s.api ? '接口 '+s.api : '未设置接口路径'])
+  }
+  const dir = gamePath(root,positionals[0])
+  if (values.status) {
+    const r = await queryTag(dir,signal)
+    return show(r,[r.gameId,r.projectId,r.synced ? '已在标签队列' : r.listed ? '已在标签队列，推荐同步待确认' : '不在标签队列'])
+  }
+  recoverLock(dir)
+  const r = await withLock(dir,() => submitTag(dir,signal))
+  if (r.status!=='synced' && !signal.aborted) process.exitCode = 1
+  show(r,[r.gameId,r.projectId,r.status==='synced' ? '已登记到标签队列' : '标签队列未登记完成',r.problem])
+}
+
 // 默认只列出。删除时逐款持有写锁，正在操作的作品跳过。
 async function tidyUp(args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{apply:{type:'boolean'}}})
@@ -461,6 +496,7 @@ async function signIn(args:string[]) {
 async function main([command,value,...args]:string[]) {
   if (!command || ['help','--help','-h'].includes(command)) return console.log(help)
   if (command==='recommend') return recommendation(value ? [value,...args] : [])
+  if (command==='tag') return tagging(value ? [value,...args] : [])
   if (command==='login') return signIn(value ? [value,...args] : [])
   if (command==='tidy') return tidyUp(value ? [value,...args] : [])
   if (command==='queue') {
@@ -508,8 +544,8 @@ async function main([command,value,...args]:string[]) {
     readGame(dir)
     return detach(dir,'resume')
   }
-  const expiredControl=command==='publish' && args.length===1 && args[0]==='--expired-control'
-  if (args.length && !expiredControl || !['status','play','publish','resume','check'].includes(command)) throw new Error(help)
+  const allowed=command==='publish' ? ['--expired-control','--no-tag'] : []
+  if (args.some(a => !allowed.includes(a)) || !['status','play','publish','resume','check'].includes(command)) throw new Error(help)
   const dir = gamePath(root,value)
   if (command==='resume') return resume(dir)
   if (command==='status') return print(summary(dir,readGame(dir)))
@@ -524,7 +560,12 @@ async function main([command,value,...args]:string[]) {
   await withLock(dir,async () => {
     noRevision(dir)
     recoverSwitch(dir)
-    print(await publish(dir,readGame(dir),expiredControl,true))
+    const g = readGame(dir)
+    if (args.includes('--no-tag') && !g.noTag) {
+      g.noTag = true
+      logState(dir,g,'no-tag')
+    }
+    print(await publish(dir,g,args.includes('--expired-control'),true))
   })
 }
 

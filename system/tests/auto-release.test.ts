@@ -408,3 +408,69 @@ test('旧作品沿用首发截图并补记封面，不重新绘制',posix,t=>{
   f.invoke(true)
   assert.deepEqual(f.sent().slice(2),['staging','prod'].map(target=>target+' '+digest))
 })
+
+// 公开之后的标签登记。后台和名单是替身，见 tag.test.ts。
+const python=process.platform==='win32' ? '' : spawnSync('python3',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).stdout?.trim()
+const tagging={skip:!python && 'python3 unavailable'}
+function tagged(t:TestContext) {
+  const f=fixture(t), api='/sources/video/pids'
+  writeFileSync(join(f.root,'bin/python3'),'#!/bin/sh\nexec "'+python+'" "$@"\n',{mode:0o700})
+  Object.assign(f.env,{CONTENT_RSI_V4_EXPLORE_TOOL:join(repo,'system/tests/fixtures/explore_pid_queue.py'),
+    CONTENT_RSI_V4_EXPLORE_CONFIG:join(f.root,'admin.json'),LOOPIT_OPS_DATA_DIR:f.root})
+  writeFileSync(join(f.root,'queue.json'),JSON.stringify({version:'1',status:'synced',items:[],pid_count:0}))
+  writeFileSync(join(f.root,'sources.json'),JSON.stringify({version:'0',pids:null,synced:true}))
+  const turn=(...args:string[])=>assert.equal(f.cli('tag',...args).status,0)
+  const phase=(...steps:string[])=>writeFileSync(join(f.root,'sources-mode'),steps.join('\n'))
+  // 推荐名单的替身也读 mode 文件，live 对它就是正常。
+  f.setPhase('live')
+  return {...f,turn,phase,api,remote:()=>readJSON<{pids:string[]|null}>(join(f.root,'sources.json')).pids,
+    requests:()=>existsSync(join(f.root,'calls')) ? readFileSync(join(f.root,'calls'),'utf8').trim().split('\n') : []}
+}
+
+test('总开关默认关闭时发布不登记标签，打开后续发补上，且只登记一次正式号',{skip:posix.skip||tagging.skip},t=>{
+  const f=tagged(t)
+  assert.equal(f.invoke(true).tag,undefined)
+  assert.deepEqual(f.requests(),[])
+  f.turn('--on','--api',f.api)
+  const row=f.invoke(true)
+  assert.deepEqual([row.tag.status,row.tag.source,row.tag.projectId,row.tag.next],['synced','video','prod-project',undefined])
+  assert.deepEqual(f.remote(),['prod-project'])
+  const before=f.requests()
+  assert.equal(f.invoke(true).tag.status,'synced')
+  assert.deepEqual(f.requests(),before,'已登记的不再联网')
+  assert.equal(JSON.parse(f.cli('status',id).stdout).tag.status,'synced')
+})
+
+test('登记失败时仍算发布成功，提示补交命令，补交后恢复',{skip:posix.skip||tagging.skip},t=>{
+  const f=tagged(t)
+  f.turn('--on','--api',f.api)
+  f.phase('403')
+  const published=f.cli('publish',id), row=JSON.parse(published.stdout)
+  assert.deepEqual([published.status,row.publication,row.problem],[0,'live',undefined])
+  assert.deepEqual([row.tag.status,row.tag.next],['failed','npm run -s v4 -- tag '+id])
+  assert.match(row.tag.problem,/HTTP 403/)
+  assert.match(published.stderr,/作品已公开，标签队列未登记完成.*npm run -s v4 -- tag auto-test/)
+  const sent=f.platform()
+  assert.equal(JSON.parse(f.cli('tag',id).stdout).status,'synced')
+  assert.deepEqual(f.remote(),['prod-project'])
+  assert.deepEqual(f.platform(),sent,'补交不碰发布平台')
+  // 设置文件损坏也不影响公开结果。
+  rmSync(join(f.game,'tag.json'))
+  writeFileSync(join(f.root,'games/.tag.json'),'{')
+  assert.equal(f.invoke(true).publication,'live')
+})
+
+test('未公开的不登记，单作关闭后记在档案里，之后续发也不登记',{skip:posix.skip||tagging.skip},t=>{
+  const f=tagged(t)
+  f.turn('--on','--api',f.api)
+  f.setPhase('in_review','prod')
+  assert.equal(f.invoke(false).tag,undefined)
+  f.setPhase('live','prod')
+  const off=f.cli('publish',id,'--no-tag')
+  assert.equal(off.status,0,off.stderr)
+  assert.deepEqual(JSON.parse(off.stdout).tag,{status:'off'})
+  assert.deepEqual(f.invoke(true).tag,{status:'off'})
+  assert.deepEqual(f.requests(),[])
+  // 仍可单独补交。
+  assert.equal(JSON.parse(f.cli('tag',id).stdout).status,'synced')
+})

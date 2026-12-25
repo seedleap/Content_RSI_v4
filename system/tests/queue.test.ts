@@ -85,13 +85,14 @@ const live = {...released('live','live'),publication:'live'}
 
 test('three games start one per round, and each finished one makes room for the next',async t => {
   const f = setup(t)
-  f.add(5,{blind:true})
+  f.add(1,{blind:true,noTag:true})
+  f.add(4)
   await f.tick()
   assert.deepEqual(f.states(),['making','waiting','waiting','waiting','waiting'])
   await f.ticks(5)
   assert.deepEqual(f.states(),['making','making','making','waiting','waiting'])
   const [first] = f.calls
-  assert.deepEqual(first,['make',link(1),'--id',f.item(1).gameId,'--queue','0001','--detach','--blind'])
+  assert.deepEqual(first,['make',link(1),'--id',f.item(1).gameId,'--queue','0001','--detach','--blind','--no-tag'])
   assert.equal(new Set(f.calls.map(c => c[3])).size,3)
   f.end(2,{...signed,localOnly:true})
   await f.ticks(2)
