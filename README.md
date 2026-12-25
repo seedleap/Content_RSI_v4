@@ -439,6 +439,10 @@ npm ci
 
 昵称只走 RoomKit。底座以空名字进房，RoomKit 读到 Loopit 昵称后随进房带上，晚到则入座后补一次。游客、App 外或读取失败时保留 `Player N`。重名由房间加编号，断线后若以新座位重进，旧座位保留期内也会加编号。`src/useSession.ts` 只另取账号 ID，供实验和作品识别本人。
 
+### App 能力
+
+分享、复制、存图、选图、拍照、录音、倾斜和跳转按需使用，默认都不接。用法和限制写在底座的 [guides/bridge.md](method/foundation/1214/guides/bridge.md)，能力来自平台 Runtime，不直接调用 App 桥。底座只为分享加了 `src/bridge.ts`：打开 App 分享面板，旧 App 和浏览器改为复制作品链接。它不是固定文件，没有引用就不进成品。
+
 ### 共用房间和存档测试
 
 `method/foundation/1214/server/tests/kit.ts` 给作品的 `server/*.test.ts` 使用，提供真实双人房间、断线回座、内存云存档和离线推进，用法见底座的 INTEGRATION.md。云端复用 `server/localDock.mjs`，跑作品自己的 `backend/src/handler.ts`。它不进成品，也不在固定文件名单里。新增能力的标准与自测套件相同，只收各玩法都用得上的步骤，玩法断言留给作品。
