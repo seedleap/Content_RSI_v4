@@ -33,7 +33,7 @@ play?.finish()  // 动作结束或取消时
 ```
 
 6. 试玩和练习不扣道具、记分、领奖、购买、升级或写档，恢复后也不补发。提交后断线时底座显示“结果待确认”，只读服务端快照里的最终结果：完成就保留一次，确认未收到就告知未计入。服务器明确拒绝且可当场重试时用 `play.reject()`。晚到的结果用 `play.confirm()` 和 notify，不打断正在进行的练习。
-7. 震动用 `@seedleap/loopit-runtime` 的 `const { vibrate } = useVibration()`，调用 `vibrate('light')`，可选 light、medium、heavy、success、warning、error。
+7. 震动用 `@seedleap/loopit-runtime` 的 `const { vibrate } = useVibration()`，调用 `vibrate('light')`，可选 light、medium、heavy、success、warning、error。玩法用得上分享、复制、存图、选图、拍照、录音、倾斜或跳转时，按 [guides/bridge.md](guides/bridge.md) 接入，用不上就不接。
 8. 沿用原作的 CSS，注意底座 Tailwind 的样式重置，以及原有类名与它的工具类冲突。
 
 ## 试玩转正式
