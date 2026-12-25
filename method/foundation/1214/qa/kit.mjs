@@ -2,6 +2,7 @@
 // 通用套件和本作自写的套件都用这一份，写法见 INTEGRATION.md 的“本机自测套件”。
 import assert from 'node:assert/strict'
 import { fork } from 'node:child_process'
+import { randomInt } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -158,7 +159,7 @@ export async function open(name, hooks = {}, env = {}) {
     // 返回的对象和 phone 返回的一样用。还没有等到进房，接着用 arrive。
     async guest({ link = shareUrl, ...options } = {}) {
       const page = await kit.phone({ height: acceptance[1] + bar, ...options }), game = inside(page), context = page.context()
-      const uid = String(2000000000 + Math.floor(Math.random() * 1e9)), rooms = []
+      const uid = String(randomInt(2000000000, 3000000000)), rooms = []
       await context.addInitScript(guestFrame, project)
       // 分享页在本机应答。平台域名里只放行静态资源，接口一律不访问。
       await context.route(url => /(^|\.)loopit\.(me|com\.cn)$/.test(url.hostname) && !url.hostname.startsWith('cdn'), route =>
