@@ -1,8 +1,9 @@
 import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { knownFoundation, logState, readMethod, type Game } from './ledger.ts'
+import { logState, readMethod, type Game } from './ledger.ts'
 import { invoke, supported } from './opus.ts'
 import { untouchedFoundation } from './game.ts'
+import { foundationFor } from './ownFoundation.ts'
 import { blindStep, finished, integrated, produce, type Turn } from './produce.ts'
 import type { Report } from './runtime.ts'
 import { workPath } from './workspace.ts'
@@ -28,8 +29,8 @@ export function resumePoint(dir:string, g:Game) {
     : !integrated(dir,g) ? 'integrate' : !g.run.repairs ? blindStep(dir,g) ?? 'check' : done('repair') ? 'recheck' : 'repair'
   if (step==='seal' && (g.status==='blocked' || g.status==='failed'))
     throw new Error('首轮结果未能封存为原型，不再续作'+(g.problem ? '：'+g.problem : ''))
-  // 每个阶段都须与建档时的底座一致，或只差已登记的兼容更新。验收必定拒绝的作品不能先派发模型。
-  if (!knownFoundation(method.foundationHash)) throw new Error('1214 底座已变化，无法按原方法续作')
+  // 还没装底座的用现行版，装过的用自存的那份。验收必定拒绝的作品不能先派发模型。
+  foundationFor(dir,g)
   if (g.run.phase==='create') {
     // workPath refuses a missing or relocated draft. Never open a replacement.
     if (!g.prototype && g.draft) {

@@ -306,3 +306,16 @@ test('a shop is only signed off when its own run says it passed', async t => {
   await assert.rejects(gate('shop 未通过：花费按钮被禁用', 1), /内购自测未通过.*花费按钮被禁用/)
   await assert.rejects(gate('', 1), /退出 1/)
 })
+
+test('a game is restored to its own kept foundation, and a file that foundation never had is left out', t => {
+  const cwd = fresh(t), own = join(fresh(t), '..', 'loopit')
+  writeFileSync(join(own, 'src/commerce.ts'), '// older')
+  for (const dir of [own, cwd]) rmSync(join(dir, 'qa/suites/shop.mjs'))
+  assert.deepEqual(restorePinned(cwd, own), ['src/commerce.ts'])
+  assert.equal(readFileSync(join(cwd, 'src/commerce.ts'), 'utf8'), '// older')
+  assert.ok(!existsSync(join(cwd, 'qa/suites/shop.mjs')))
+  assert.deepEqual(restorePinned(cwd, own), [])
+  writeProbe(cwd)
+  audit(cwd, own)
+  assert.throws(() => audit(cwd), /1214 底座缺少或改动了/)
+})

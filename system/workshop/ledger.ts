@@ -29,6 +29,8 @@ export type Game = {
     // restored 是工作副本换回的快照，下一次返修完成后清除。
     repairs:number, restored?:string, inputTokens:number|null, outputTokens:number|null
   },
+  // 本作自存底座的摘要，第一次装入底座时写入，文件在 foundation/。自存之前就装好底座的旧作没有。
+  foundation?:string,
   prototype?:Snapshot, current?:Snapshot, problem?:string, evidence?:Evidence & Legacy & {digest:string},
   launchTrial?:{runId:string,hash:string,clientHashes:Record<string,string>},
   // 建档时开启内购，make 默认开启，--no-iap 关闭。没有这个标记的作品不允许自带商品表。
@@ -46,8 +48,8 @@ export const now = ()=>new Date().toISOString()
 export function checkHash(){
   return sha(['check.ts','foundation.ts','runtime.ts','touch.ts','roomCheck.ts'].map(f=>sha(readFileSync(join(import.meta.dirname,f)))).join('/'))
 }
-// 底座更新只影响本机自测、不改变成品内容和验收标准时，在新摘要下登记仍可续作的旧摘要。
-// 底座再次变化后新摘要不在表里，旧作照常拒绝，须重新判断能否兼容。没有这样的在途作品时留空。
+// 只给没有自存底座的旧作用，自存了的作品不看这张表。底座更新只影响本机自测、不改变成品内容和验收标准时，
+// 在新摘要下登记仍可续作的旧摘要。底座再次变化后须重新判断。没有这样的在途作品时留空。
 const sameFoundation:Record<string,readonly string[]>={}
 export const priorFoundations=()=>sameFoundation[foundationDigest()]??[]
 export const knownFoundation=(hash:string)=>hash===foundationDigest() || priorFoundations().includes(hash)

@@ -2,12 +2,13 @@ import { constants, copyFileSync, realpathSync, existsSync, lstatSync, mkdirSync
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { assertDigest, copySource, digestSource, nextGameId, validGame } from './files.ts'
-import { checkHash, knownFoundation, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
-import { foundationDigest, installBase, restorePinned } from './foundation.ts'
+import { checkHash, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
+import { installBase, restorePinned } from './foundation.ts'
+import { foundationFor, keepFoundation } from './ownFoundation.ts'
 import { verify, verifyShop } from './check.ts'
 import { verifyPlay } from './touch.ts'
 import { heavy } from './heavy.ts'
-import { SetupError, environmentFailure, isLate, safeLine, type Report } from './runtime.ts'
+import { environmentFailure, isLate, safeLine, type Report } from './runtime.ts'
 import { tidyQuietly } from './tidy.ts'
 import { checkLaunch, installLaunch, launchInstruction, registerLaunch } from '../trial.ts'
 import { discardDraft, workPath } from './workspace.ts'
@@ -168,16 +169,19 @@ function copyPrototype(dir:string,g:Game,prepare:(folder:string)=>void){
 }
 
 // The untouched foundation plus this game's experiment files, as every session receives it.
+// The first installation keeps the game its own copy, and every later step uses that copy.
 export function addFoundation(dir:string,g:Game,folder:string){
-  installBase(folder)
-  assertDigest(join(folder,'loopit'),foundationDigest())
+  installBase(folder,keepFoundation(dir,g))
+  assertDigest(join(folder,'loopit'),g.foundation!)
   installLaunch(dir,g,join(folder,'loopit'))
 }
 // 一步到位的草稿一建好就有底座。和重新装的一份相同，才说明还没有会话动过它。
 export function untouchedFoundation(dir:string,g:Game,work:string){
   const temp=mkdtempSync(join(tmpdir(),'Content_RSI_v4-base-'))
   try{
-    addFoundation(dir,g,temp)
+    // 查状态时也会走到这里，只读，不自存。
+    installBase(temp,foundationFor(dir,g))
+    installLaunch(dir,g,join(temp,'loopit'))
     return digestSource(join(temp,'loopit'))===digestSource(join(work,'loopit'))
   }finally{rmSync(temp,{recursive:true,force:true})}
 }
@@ -185,7 +189,7 @@ export function untouchedFoundation(dir:string,g:Game,work:string){
 export function integrate(dir:string,g:Game) {
   if(!g.prototype || g.run.phase!=='create' || g.current)throw new Error('仅可接入已封存的新作原型')
   bind(g,g.threadId)
-  if(!knownFoundation(readMethod(dir,g.run.methodId).foundationHash))throw new Error('1214 底座已变化，请核对原任务')
+  keepFoundation(dir,g)
   copyPrototype(dir,g,folder=>{
     if(!g.merged)addFoundation(dir,g,folder)
   })
@@ -210,9 +214,9 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
   try {
     assertDigest(join(dir,'prototype'),g.prototype.digest)
     const method=readMethod(dir,g.run.methodId)
-    if(!knownFoundation(method.foundationHash))throw new SetupError('1214 底座已变化，请核对原任务')
+    const own=keepFoundation(dir,g)
     if(method.checksHash!==checkHash())log('本作按旧验收方法建档，改按当前验收核对')
-    const restored=restorePinned(input)
+    const restored=restorePinned(input,own)
     const note=restored.length?'工坊已把 '+restored.join('、')+' 恢复为 1214 原版，本作改动请写在 Game.tsx、view.ts、rules.ts 等玩法文件中。':''
     if(note)log(note)
     copySource(input,temp)
@@ -222,7 +226,7 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
       checkIap(g,temp)
       const examine=()=>heavy(dirname(dir),signal,log,async()=>{
         if(verifier)return verifier(temp,signal,log)
-        await verify(temp,signal,log)
+        await verify(temp,signal,log,own)
         const played=await verifyPlay(temp,signal,log)
         // 首个核心操作也未证实时一起报，原会话一次修完。
         if(g.iap)await verifyShop(temp,signal,log).catch(e=>{
