@@ -66,7 +66,7 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   queue pause | status | drop <条目>... | retry <条目>...
        暂停派发和发布，查看进度与待处理条目，移出条目，重试失败的条目。在途制作都不受影响
   tidy [编号] [--apply]
-       列出已签收作品和已结束改版里可重新安装的依赖，--apply 才删除
+       列出已签收作品和已结束改版里可重新安装的依赖，以及改版证据里要抽稀的连拍帧，--apply 才删除
   recommend (<编号> | --pid <PID>) [--status | --apply [--vv 500]]
        给已上线的正式版申请推荐。默认只做本机预检，--status 查询线上名单，
        --apply 实际写入推荐名单（默认 500 VV）。
@@ -441,7 +441,8 @@ async function tidyUp(args:string[]) {
     const dir = gamePath(root,id)
     try {
       const seen = values.apply ? (recoverLock(dir),await withLock(dir,async () => tidy(settled(dir),true))) : tidy(settled(dir),false)
-      if (seen.found.length || seen.kept.length || seen.busy.length) games.push({gameId:id,mb:seen.found.reduce((sum,d) => sum+d.mb,0),...seen})
+      if (seen.found.length || seen.frames.length || seen.kept.length || seen.busy.length)
+        games.push({gameId:id,mb:[...seen.found,...seen.frames].reduce((sum,d) => sum+d.mb,0),...seen})
     } catch (e) { skipped.push({gameId:id,problem:message(e)}) }
   }
   console.log(JSON.stringify({applied:values.apply===true,mb:games.reduce((sum,x) => sum+x.mb,0),games,skipped},null,process.stdout.isTTY ? 2 : undefined))
