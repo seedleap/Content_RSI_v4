@@ -19,9 +19,11 @@ export type Item = {
   usage?:{memoryMB:number, cores:number}, turns?:Record<string,number>, late?:number,
 }
 export type Config = {max:number, daily:number, memory:number, load:number}
-export type Pause = {at:string, kind:'user'|'failures'|'limit', reason:string}
+// limit 由队列自己恢复：到 nextAt 放一款试跑，probe 是正在试跑的条目。另两种等人处理。
+export type Pause = {at:string, kind:'user'|'failures'|'limit', reason:string, nextAt?:string, probe?:{item:string, at:string}}
 export type Request = {op:'drop'|'retry', item:string}
-export type Memory = {ramp:Ramp, fails:{make:number, publish:number}}
+// hold 是这一轮没有再开新作的原因。
+export type Memory = {ramp:Ramp, fails:{make:number, publish:number}, hold?:string}
 
 export const unfinished = (item:Item) => ['waiting','starting','making','retry','signed','publishing'].includes(item.state)
 
@@ -50,7 +52,7 @@ export function openStore(library:string, defaults:Config) {
       if (Object.keys(change).length) writeJSON(path.config,{...read<Partial<Config>>(path.config),...change})
     },
     paused:() => read<Pause>(path.paused),
-    pause(kind:Pause['kind'], reason:string, at:string) { ready(); writeJSON(path.paused,{at,kind,reason}) },
+    pause(p:Pause) { ready(); writeJSON(path.paused,p) },
     unpause:() => rmSync(path.paused,{force:true}),
     request(r:Request) { ready(); writeJSON(join(requests,randomUUID()+'.json'),r) },
     take() {

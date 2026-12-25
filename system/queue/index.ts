@@ -70,7 +70,7 @@ function report(library:string, store:Store) {
   for (const i of items) counts[i.state] = (counts[i.state] ?? 0)+1
   return {
     running:!!pid,pid:pid || undefined,paused:store.paused(),strain:strainOf(g,config),
-    level:memory?.ramp.level,config,machine:{freeGB:Math.round(g.freeGB),load:Math.round(g.load*10)/10},
+    level:memory?.ramp.level,...(pid && !store.paused() && memory?.hold ? {hold:memory.hold} : {}),config,machine:{freeGB:Math.round(g.freeGB),load:Math.round(g.load*10)/10},
     counts,submittedToday:items.filter(i => i.publish?.day===day(now)).length,
     making:of('starting','making').map(i => ({item:i.id,gameId:i.gameId,pid:i.gameId && writer(join(library,i.gameId)) || undefined,minutes:Math.round((now-(i.startedAt ?? now))/60000),usage:i.usage})),
     attention:of('held','failed').map(i => ({item:i.id,gameId:i.gameId,state:i.state,problem:i.problem,input:i.gameId ? undefined : i.input,
@@ -136,6 +136,6 @@ export async function queue(library:string, [verb,...args]:string[], signal:Abor
   if (verb==='run') return run(library,store,args,signal,log)
   if (verb==='drop' || verb==='retry') return ask(library,store,verb,args)
   if (args.length || (verb!=='pause' && verb!=='status')) throw new Error('queue 支持 add、run、pause、status、drop 和 retry，详见 --help')
-  if (verb==='pause') store.pause('user','人工暂停',new Date().toISOString())
+  if (verb==='pause') store.pause({at:new Date().toISOString(),kind:'user',reason:'人工暂停'})
   return report(library,store)
 }

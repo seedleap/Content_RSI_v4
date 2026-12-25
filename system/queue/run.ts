@@ -11,13 +11,13 @@ import { needsDecision } from '../workshop/resume.ts'
 import { safeLine, type Report } from '../workshop/runtime.ts'
 import { latest } from '../release/index.ts'
 import { gauge, usage, type Gauge } from './gauge.ts'
-import { finished, fresh, observe } from './ramp.ts'
-import type { Config, Item, Memory, Store } from './store.ts'
+import { drained, observe, paced, perGame, rested, restore, roomFor, slipped } from './ramp.ts'
+import type { Config, Item, Memory, Pause, Store } from './store.ts'
 
 const minute = 60*1000
 const retries = 2, strikes = 3, publishers = 2
-// 刚派发的作品还没用到内存，十分钟内按每款 3 GB 预留，避免一口气派太多。
-const settling = 10*minute, reserveGB = 3
+// 模型用量到顶后每半小时放一款试跑，十分钟没有再到顶就恢复。
+const probeEvery = 30*minute, probeFor = 10*minute
 const reviewLimit = 24*60*minute
 // 首发上传中断后，原交付最多占用项目 2 小时。再久就不是正常释放，交给人。
 const releaseLimit = 3*60*minute
@@ -30,6 +30,7 @@ export type Deps = {
 // 模型用量到顶时再试也没有意义，只会空耗。
 export const limited = (problem='') =>
   /usage limit|rate.?limit|limit (?:reached|exceeded|will reset)|(?:hit|reached) your .{0,24}limit|quota|credit balance|insufficient credits|\b(?:http|status|error)[ :]*429\b|限额|额度/i.test(problem)
+const inGB = (mb:number) => mb*2**20/1e9
 export const strainOf = (g:Gauge, c:Config) =>
   g.freeGB<c.memory ? '可用内存 '+Math.round(g.freeGB)+' GB，低于 '+c.memory+' GB'
     : g.load>c.load ? '负载 '+g.load.toFixed(1)+'，超过 '+c.load : undefined
@@ -57,8 +58,10 @@ export function timings(dir:string) {
 
 export function createRunner(library:string, store:Store, deps:Deps) {
   const items = new Map<string,Item>(), jobs = new Map<string,Promise<void>>()
-  const memory:Memory = store.memory() ?? {ramp:fresh(store.config().max,deps.now()),fails:{make:0,publish:0}}
-  let measured = 0
+  const before = store.memory()
+  const memory:Memory = {fails:before?.fails ?? {make:0,publish:0},ramp:restore(before?.ramp,store.config().max,deps.now())}
+  // 在途各款此刻的内存占用。没测到的按还没占用算，预留最多。
+  let measured = 0, using = new Map<string,number>()
   const dirOf = (item:Item) => join(library,item.gameId!)
   const name = (item:Item) => '条目 '+item.id+(item.gameId ? ' '+item.gameId : '')
   const note = (item:Item, text:string) => deps.log(new Date(deps.now()).toISOString()+' '+name(item)+' '+text)
@@ -72,18 +75,38 @@ export function createRunner(library:string, store:Store, deps:Deps) {
   const job = (item:Item, work:() => Promise<void>) => {
     jobs.set(item.id,work().catch(e => note(item,'处理出错，稍后再试：'+safeLine(String((e as Error)?.message ?? e)))).finally(() => jobs.delete(item.id)))
   }
+  const stamp = (at=deps.now()) => new Date(at).toISOString()
   function pause(kind:'failures'|'limit', reason:string) {
-    store.pause(kind,reason,new Date(deps.now()).toISOString())
-    deps.log(new Date(deps.now()).toISOString()+' 队列已暂停：'+reason)
+    const held = store.paused()
+    if (kind==='limit') {
+      shift(() => drained(memory.ramp,store.config().max,deps.now()))
+      // 人工暂停和连续失败要等人处理，不能换成会自己恢复的暂停。
+      if (held && held.kind!=='limit') return
+      const nextAt = stamp(deps.now()+probeEvery)
+      store.pause({at:held?.at ?? stamp(),kind,reason,nextAt})
+      return deps.log(stamp()+' 队列已暂停，'+nextAt+' 放一款试跑：'+reason)
+    }
+    store.pause({at:stamp(),kind,reason})
+    deps.log(stamp()+' 队列已暂停：'+reason)
+  }
+  // 同时款数有变化就记进日志。
+  function shift<T>(change:() => T) {
+    const {ramp} = memory, from = ramp.level, result = change()
+    if (ramp.level!==from) deps.log(stamp()+' 同时制作上限 '+from+' → '+ramp.level+'：'+ramp.history.at(-1)?.why)
+    return result
+  }
+  const busy = () => [...items.values()].filter(i => i.state==='starting' || i.state==='making')
+  // 制作记录里的超时次数只增不减，比上次多就是刚出现的。
+  function overran(item:Item, late:number) {
+    if (late<=(item.late ?? 0)) return
+    save(item,{late})
+    shift(() => slipped(memory.ramp,name(item)+' 出现超时',{running:busy().length,max:store.config().max,now:deps.now()}))
   }
   // 连续失败多半是环境或账号的问题，继续派只会把剩下的条目也耗掉。
   function strike(kind:'make'|'publish', problem:string) {
     if (++memory.fails[kind]<strikes) return
     memory.fails[kind] = 0
     pause('failures','连续 '+strikes+' 款'+(kind==='make' ? '制作失败' : '发布未完成')+'，最近一次：'+problem)
-  }
-  function sample(item:Item, pace?:number) {
-    finished(memory.ramp,{item:item.id,pace,late:item.late ?? 0},{startedAt:item.startedAt ?? 0,max:store.config().max,now:deps.now()})
   }
 
   function again(item:Item, reason:string|undefined, free=false) {
@@ -102,7 +125,6 @@ export function createRunner(library:string, store:Store, deps:Deps) {
   function fail(item:Item, problem:string) {
     note(item,'失败：'+problem)
     save(item,{state:'failed',problem})
-    sample(item)
     strike('make',problem)
   }
 
@@ -137,12 +159,13 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     const s = await status(item)
     if (!s || writer(dir)!==undefined) return
     const {turns,late,pace} = timings(dir)
-    save(item,{turns,late})
+    save(item,{turns})
+    overran(item,late)
     // 重启打断的不算作品的失败，不占续办次数。返修后仍未通过的不自动再返修，等人决定。
     if (!s.current) return s.resume && !needsDecision(dir,readGame(dir)) ? again(item,left?.problem ?? s.problem,!!left && !left.endedAt && Date.parse(left.startedAt)<bootedAt())
       : fail(item,safeLine(s.problem ?? left?.problem ?? '制作没有完成'))
     memory.fails.make = 0
-    if (!item.signedAt) sample(item,pace)
+    if (!item.signedAt && pace!==undefined) paced(memory.ramp,pace)
     const signedAt = item.signedAt ?? deps.now()
     if (s.localOnly) { note(item,'已签收，仅本地'); return save(item,{state:'done',signedAt,problem:undefined}) }
     if (s.acceptance?.evidence?.core!=='verified') {
@@ -233,6 +256,24 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     }
   }
 
+  // 到时间放一款试跑，没有再到顶就解除暂停，从最低款数慢慢加。因别的原因没跑成的说明不了额度，换一款再试。
+  function probe(p:Pause, next:Item|undefined, open:boolean) {
+    const now = deps.now(), item = p.probe && items.get(p.probe.item)
+    const resume = (why:string) => { store.unpause(); deps.log(stamp()+' 队列恢复：'+why) }
+    if (item) {
+      const running = item.state==='starting' || item.state==='making'
+      if (running && (jobs.has(item.id) || now-Date.parse(p.probe!.at)<probeFor)) return
+      if (running || ['signed','publishing','live','done','held'].includes(item.state)) return resume(name(item)+' 试跑没有再到顶')
+    }
+    if (now<(p.nextAt ? Date.parse(p.nextAt) : Date.parse(p.at)+probeEvery)) return
+    // 没有要制作的了，剩下的是发布，直接放开，再到顶会重新暂停。
+    if (![...items.values()].some(i => i.state==='waiting' || i.state==='retry')) return resume('没有等待制作的作品')
+    if (!next || !open) return
+    store.pause({...p,probe:{item:next.id,at:stamp()}})
+    note(next,'试跑，看模型用量是否恢复')
+    job(next,() => start(next))
+  }
+
   function tick() {
     const now = deps.now(), config = store.config()
     requests()
@@ -247,39 +288,46 @@ export function createRunner(library:string, store:Store, deps:Deps) {
         save(item,{state:'live',problem:undefined})
       }
     }
-    const making = all.filter(i => i.state==='starting' || i.state==='making')
+    const making = busy()
     if (now-measured>=30*1000 && making.length) {
       measured = now
       const seen = deps.usage(making.filter(ours).map(i => {
         const g = readGame(dirOf(i))
         return {id:i.id,work:g.draft ?? join(dirOf(i),'work'),pid:writer(dirOf(i)) || undefined}
       }))
+      using = new Map([...seen].map(([id,u]) => [id,inGB(u.memoryMB)]))
       for (const item of making) {
         const u = seen.get(item.id), old = item.usage
         if (u && (!old || u.memoryMB>old.memoryMB || u.cores>old.cores))
           save(item,{usage:{memoryMB:Math.max(u.memoryMB,old?.memoryMB ?? 0),cores:Math.max(u.cores,old?.cores ?? 0)}})
+        if (ours(item)) overran(item,timings(dirOf(item)).late)
       }
     }
-    const g = deps.gauge(), strain = strainOf(g,config), {ramp} = memory
-    const before = ramp.level
-    observe(ramp,{strain,running:making.length,max:config.max,now})
-    if (ramp.level!==before) deps.log(new Date(now).toISOString()+' 同时制作上限 '+before+' → '+ramp.level+'：'+ramp.history.at(-1)?.why)
-
     const due = (state:Item['state']) => all.filter(i => i.state===state && !jobs.has(i.id) && (i.nextAt ?? 0)<=now)
+    // 续办优先。
+    const next = due('retry')[0] ?? due('waiting')[0]
+    const g = deps.gauge(), strain = strainOf(g,config), {ramp} = memory
+    const peaks = all.filter(i => i.signedAt && i.usage).sort((a,b) => a.signedAt!-b.signedAt!).map(i => inGB(i.usage!.memoryMB))
+    const each = perGame(peaks,making.map(i => inGB(i.usage?.memoryMB ?? 0)))
+    const room = roomFor(g.freeGB,config.memory,each,making.map(i => using.get(i.id) ?? 0))
+    const waiting = !!next && !store.paused()
+    const full = shift(() => observe(ramp,{strain,load:g.load,limit:config.load,running:making.length,waiting,room,max:config.max,now}))
+    if (!all.some(i => ['waiting','retry','starting','making'].includes(i.state))) rested(ramp)
+    memory.hold = !waiting ? undefined : full ?? (room ? undefined
+      : '可用内存 '+Math.round(g.freeGB)+' GB，留出底线和在途作品还会用到的部分后，不够再开一款（按 '+each.toFixed(1)+' GB）')
+
+    const held = store.paused()
+    if (held?.kind==='limit') probe(held,next,!strain && room>0)
     if (!store.paused()) {
-      const recent = making.filter(i => now-(i.startedAt ?? 0)<settling).length
-      // 每轮最多派一款，续办优先。
-      if (!strain && making.length<ramp.level && g.freeGB-recent*reserveGB>=config.memory) {
-        const next = due('retry')[0] ?? due('waiting')[0]
-        if (next) job(next,() => start(next))
-      }
+      // 每轮最多派一款。
+      if (next && !strain && room && making.length<ramp.level && !jobs.has(next.id)) job(next,() => start(next))
       const today = day(now)
-      let busy = all.filter(i => i.state==='publishing').length
+      let sending = all.filter(i => i.state==='publishing').length
       let used = all.filter(i => i.publish?.day===today).length
       for (const item of due('signed').sort((a,b) => (a.signedAt ?? 0)-(b.signedAt ?? 0))) {
-        if (busy>=publishers) break
+        if (sending>=publishers) break
         if (!item.publish?.day) { if (used>=config.daily) continue; used++ }
-        busy++
+        sending++
         job(item,() => publish(item))
       }
     }
