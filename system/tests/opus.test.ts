@@ -195,6 +195,25 @@ test('the room check command runs on loopit/, and a missing toolkit leaves it ou
   assert.doesNotMatch(calls().at(-1).prompt,/TWO-PLAYER/)
 })
 
+test('a merged round one opens a new session with the foundation note and the room check',posix,async t=>{
+  const {cwd,calls,turn,request}=turns(t)
+  await turn({merged:true})
+  await turn({merged:true,phase:'integrate',thread})
+  await turn({phase:'integrate',thread})
+  const [first,repair,plain]=calls()
+  assert.equal(first.args[0],'run')
+  assert.equal(first.cwd,cwd)
+  assert.equal(first.review.CONTENT_RSI_V4_REVIEW_URL,link)
+  assert.deepEqual(first.room,{CI:'true'})
+  assert.match(split(first.prompt).note,/底座在 loopit\/.*只修改 loopit\/ 内的文件.*TWO-PLAYER CHECK PASSED 后交付/)
+  assert.doesNotMatch(split(first.prompt).note,/封存/)
+  // After the seal both kinds of production continue the same way.
+  const plainNote=(call:{prompt:string})=>split(call.prompt).note.replace(/\.tmp\/v4-\w+/g,'')
+  assert.equal(plainNote(repair),plainNote(plain))
+  await assert.rejects(turn({merged:true,thread}),/首轮必须新开会话/)
+  assert.equal(brief(request({merged:true,thread,resumed:true})),brief(request({merged:true})))
+})
+
 test('a turn that fails, answers for another session or hands in nothing is rejected',posix,async t=>{
   const {home,answer,ids,turn}=turns(t)
   answer(`started('${other}');finished('${other}')`)
@@ -220,8 +239,8 @@ test('only the original session continues a game, and a retired Codex actor is r
 
 test('the outer notes never repeat a sentence of the prompts',()=>{
   const base={cwd:'/',actor:{model:'claude-test',effort:'high'},prompt:'',signal:new AbortController().signal,log:()=>{},onThread:()=>{}}
-  const notes=[brief({...base,phase:'create'}),brief({...base,phase:'integrate',thread})]
-  const sentences=['create','integrate'].flatMap(name=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8').split(/[。\n]/))
+  const notes=[brief({...base,phase:'create'}),brief({...base,phase:'create',merged:true}),brief({...base,phase:'integrate',thread})]
+  const sentences=['create','integrate','merged'].flatMap(name=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8').split(/[。\n]/))
     .map(s=>s.trim()).filter(s=>s.length>=8)
   assert.ok(sentences.length>20)
   for(const text of notes)for(const s of sentences)assert.ok(!text.includes(s),s)

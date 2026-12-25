@@ -8,7 +8,7 @@ import { dirname, join, sep } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { digestSource, gamePath, repo } from '../workshop/files.ts'
 import { create } from '../workshop/game.ts'
-import { readGame } from '../workshop/ledger.ts'
+import { readGame, readMethod } from '../workshop/ledger.ts'
 import { invoke } from '../workshop/opus.ts'
 import { runTurns } from '../workshop/produce.ts'
 import { boundary, fakeHub, split } from './fake-hub.ts'
@@ -34,7 +34,7 @@ const secrets={
 
 type Call={args:string[],cwd:string,prompt:string,env:Record<string,string>,review?:Record<string,string>,tree:string[],parent:string[],
   prior:Record<string,boolean>,files:Record<string,string>}
-type Step={thread?:string,write?:Record<string,string>,read?:string[],message?:string,blind?:boolean}
+type Step={thread?:string,write?:Record<string,string>,read?:string[],message?:string,blind?:boolean,drop?:string[]}
 
 function fixture(t:TestContext) {
   const root=realpathSync(mkdtempSync(join(tmpdir(),'Content_RSI_v4-phases-')))
@@ -71,6 +71,7 @@ for(const [file,body] of Object.entries(step.write||{})){
   fs.mkdirSync(path.dirname(file),{recursive:true})
   fs.writeFileSync(file,body)
 }
+for(const name of step.drop||[])fs.rmSync(name,{recursive:true})
 finished(id,step.message||'ok',{input_tokens:3,output_tokens:2})
 `,true)
   const calls=()=>existsSync(log)?readFileSync(log,'utf8').trim().split('\n').map(s=>JSON.parse(s) as Call):[]
@@ -171,6 +172,48 @@ test('round one sees only the review, round two only the prototype and foundatio
   assert.ok(!existsSync(dirname(first.cwd)))
 })
 
+test('a merged production builds on the foundation in one isolated round, then only checks and repairs',posix,async t=>{
+  const f=fixture(t)
+  const g=create(f.games,review,actor,{id:'game_1217_0001',merged:true})
+  g.title=title
+  const dir=gamePath(f.games,g.gameId)
+  f.queue([
+    {thread:A,write:{'loopit/NOTES.md':'made'}},
+    {write:{'loopit/NOTES.md':'repaired'},read:['loopit/NOTES.md']},
+  ])
+  let checks=0
+  const ready=await runTurns(dir,g,signal,()=>{},invoke,async()=>{
+    if(++checks===1)throw new Error('needs fix: 缺少双端同步测试')
+    return verified
+  })
+  const [first,repair]=f.calls()
+  assert.equal(f.calls().length,2)
+  for(const call of [first,repair])common(call,[g.gameId,g.run.runId,title,f.games])
+
+  // One new session outside the repository and the library. Its folder holds the foundation and nothing else.
+  assert.equal(first.args[0],'run')
+  assert.deepEqual(first.parent,['work'])
+  for(const root of [repo,f.games])assert.ok(!inside(first.cwd,root),'首轮工作区位于 '+root)
+  assert.ok(first.tree.includes('loopit/INTEGRATION.md') && first.tree.every(file=>file.startsWith('loopit/')))
+  assert.equal(request(first),template('merged').trim().replace('{{review_url}}',review))
+  assert.equal(first.review?.CONTENT_RSI_V4_REVIEW_URL,review)
+  assert.deepEqual([Object.hasOwn(readMethod(dir,g.run.methodId),'integrate'),readGame(dir).merged],[false,true])
+
+  // No integration turn. The repair goes back to that session, on the copy in work/.
+  assert.deepEqual([repair.args[0],option(repair,'session'),repair.cwd],['reply',A,join(dir,'work')])
+  assert.equal(repair.files['loopit/NOTES.md'],'made')
+  assert.match(repair.prompt,/needs fix: 缺少双端同步测试/)
+  const actions=readFileSync(join(dir,'runs.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line).action)
+  assert.ok(!actions.includes('integrate'))
+  assert.equal(ready.status,'ready')
+  assert.equal(ready.run.repairs,1)
+  // The seal is the first delivery itself, and signing takes the repaired copy.
+  assert.equal(readFileSync(join(dir,'prototype','loopit','NOTES.md'),'utf8'),'made')
+  assert.equal(digestSource(join(dir,'prototype')),ready.prototype?.digest)
+  assert.equal(readFileSync(join(dir,'current','NOTES.md'),'utf8'),'repaired')
+  assert.ok(!existsSync(dirname(first.cwd)))
+})
+
 test('the same review made twice opens a new session that cannot see the earlier game',posix,async t=>{
   const f=fixture(t)
   const make=async(id:string,thread:string,body:string)=>{
@@ -246,6 +289,21 @@ test('a round one that leaves no source file is not sealed or integrated',posix,
   assert.equal(readGame(dir).status,'blocked')
   assert.ok(!existsSync(join(dir,'prototype')))
   assert.ok(!existsSync(join(dir,'work')))
+})
+
+test('a merged round one that never saw the review or lost loopit/ is not sealed',posix,async t=>{
+  const f=fixture(t)
+  for(const [id,step,reason] of [
+    ['game_1217_0001',{blind:true,write:{'loopit/NOTES.md':'made'}},/首轮没有拿到测评视频画面/],
+    ['game_1217_0002',{write:{'index.html':html('甲')},drop:['loopit']},/缺少 loopit\/，没有可验收的游戏/],
+  ] as const){
+    const g=create(f.games,review,actor,{id,merged:true})
+    const dir=gamePath(f.games,id)
+    f.queue([{thread:A,...step} as Step])
+    await assert.rejects(runTurns(dir,g,signal,()=>{},invoke,async()=>verified),reason)
+    assert.equal(readGame(dir).status,'blocked')
+    assert.ok(!existsSync(join(dir,'prototype')) && !existsSync(join(dir,'work')))
+  }
 })
 
 test('a first round that never received review frames stops before the seal, whatever it reports',posix,async t=>{

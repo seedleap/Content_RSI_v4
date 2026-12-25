@@ -76,10 +76,10 @@ function sessions(plays:Play[] = [{}], edit?:(req:Request) => void) {
   return {engine, calls}
 }
 
-function production(t:TestContext, blind = true) {
+function production(t:TestContext, blind = true, merged = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'Content_RSI_v4-blind-')))
   t.after(() => rmSync(root, {recursive: true, force: true}))
-  const g = create(root, link, actor, {id: 'sample', blind, localOnly: true})
+  const g = create(root, link, actor, {id: 'sample', blind, merged, localOnly: true})
   const dir = gamePath(root, g.gameId)
   const reports = join(dir, 'runs', g.run.runId)
   return {root, g, dir, reports, events: () => readFileSync(join(reports, 'events.jsonl'), 'utf8')}
@@ -91,6 +91,20 @@ test('a production records the verbatim blind prompt only when blind play is on'
   const on = production(t), off = production(t, false)
   assert.equal(readMethod(on.dir, on.g.run.methodId).blind, sentence)
   assert.equal(readMethod(off.dir, off.g.run.methodId).blind, undefined)
+})
+
+test('a merged production is played blind right after round one, and an interrupted reply continues without a new play', async t => {
+  const {g, dir} = production(t, true, true)
+  const game = launcher(t)
+  const first = sessions([{}], req => { if (isReply(req)) throw Error('reply dropped') })
+  await assert.rejects(runTurns(dir, g, signal, noop, first.engine, passed, game.launch), /reply dropped/)
+  assert.deepEqual(first.calls.map(c => [c.phase, c.thread]), [['create', undefined], ['blind', undefined], ['integrate', A]])
+  await assert.rejects(resumeCheck(dir, readGame(dir), signal, noop, first.engine, passed), /盲玩及原会话的处理尚未完成/)
+  const second = sessions([])
+  const done = await resumeTurns(dir, readGame(dir), signal, noop, second.engine, passed, game.launch)
+  assert.deepEqual(second.calls.map(c => [c.phase, c.thread, isReply(c)]), [['integrate', A, true]])
+  assert.equal(game.launches.length, 1)
+  assert.deepEqual([done.status, done.blind?.status], ['ready', 'played'])
 })
 
 test('after integration a new session plays the running game, and its report and ID go to the original session before the checks', async t => {

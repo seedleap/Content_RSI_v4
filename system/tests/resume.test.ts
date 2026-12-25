@@ -33,10 +33,10 @@ async function blind(req:Request){
   return {id:a,result:'无法观看测评',tokens:undefined}
 }
 
-function setup(t:TestContext){
+function setup(t:TestContext,opts:{merged?:boolean}={}){
   const root=mkdtempSync(join(tmpdir(),'Content_RSI_v4-resume-'))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
-  const g=create(root,link,actor,{id:'sample',localOnly:true})
+  const g=create(root,link,actor,{id:'sample',localOnly:true,...opts})
   const dir=gamePath(root,g.gameId)
   const events=()=>readFileSync(join(dir,'runs.jsonl'),'utf8').trim().split('\n').map(s=>JSON.parse(s))
   const ledger=()=>readFileSync(join(dir,'game.json'))
@@ -441,4 +441,61 @@ test('a seal or work copy left by a crash is adopted only when identical',async 
     assert.equal(calls[0].prompt,integration)
     assert.equal(done.status,'ready')
   }
+})
+
+const merged=readFileSync(join(repo,'method/prompts/merged.md'),'utf8').trim().replace('{{review_url}}',link)
+test('a merged production that never reached a session starts on its untouched foundation, a touched one is refused',async t=>{
+  const {dir,g,author}=setup(t,{merged:true})
+  // The launcher failed before it reported a session.
+  await assert.rejects(runTurns(dir,g,signal,noop,async()=>{throw Error('launcher down')},passed),/launcher down/)
+  const draft=g.draft!
+  removeDraft(t,draft)
+  assert.equal(readGame(dir).threadId,undefined)
+  assert.equal(digestSource(join(draft,'loopit')),foundationDigest())
+  assert.ok(canResume(dir,readGame(dir)))
+  const component=join(draft,'loopit/src/Game.tsx'), original=readFileSync(component)
+  writeFileSync(component,'// edited')
+  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,never,passed),/没有会话记录/)
+  writeFileSync(component,original)
+  writeFileSync(join(draft,'stray.txt'),'x')
+  assert.ok(!canResume(dir,readGame(dir)))
+  rmSync(join(draft,'stray.txt'))
+  const calls:Request[]=[]
+  const done=await resumeTurns(dir,readGame(dir),signal,noop,async req=>{calls.push(req);return author(req)},passed)
+  assert.deepEqual(calls.map(c=>[c.phase,c.thread,c.resumed,c.cwd,c.prompt]),[['create',undefined,false,draft,merged]])
+  assert.equal(done.status,'ready')
+})
+test('a merged production continues from the turn, the seal or the check it stopped at',async t=>{
+  const {dir,g,stop,ledger}=setup(t,{merged:true})
+  const halt=stop()
+  await assert.rejects(runTurns(dir,g,halt.signal,noop,async req=>{
+    req.onThread(a)
+    watch(req)
+    writeFileSync(join(req.cwd,'loopit','README.md'),'half')
+    return halt.now()
+  },passed),/任务已停止/)
+  const draft=g.draft!
+  removeDraft(t,draft)
+  // Ctrl+C lands as the round completes: its report is on disk, the seal has not run.
+  const sealing=new AbortController(), calls:Request[]=[]
+  await assert.rejects(resumeTurns(dir,readGame(dir),sealing.signal,noop,async req=>{
+    calls.push(req)
+    req.onThread(a)
+    assert.equal(readFileSync(join(req.cwd,'loopit','README.md'),'utf8'),'half')
+    writeFileSync(join(req.cwd,'loopit','README.md'),'whole')
+    sealing.abort()
+    return {id:a,result:'ok',tokens:undefined}
+  },passed),/aborted/)
+  assert.deepEqual(calls.map(c=>[c.phase,c.thread,c.resumed,c.cwd]),[['create',a,true,draft]])
+  assert.ok(continued(calls[0],merged))
+  // The finished round is never sent again: seal, copy and check run on this machine.
+  const checking=stop()
+  await assert.rejects(resumeTurns(dir,readGame(dir),checking.signal,noop,never,async()=>checking.now()),/任务已停止/)
+  const stopped=readGame(dir)
+  assert.deepEqual([stopped.status,stopped.run.phase,stopped.run.repairs],['interrupted','integrate',0])
+  assert.ok(ledger().includes('"merged": true'))
+  // check accepts it too, since round one already was the integration.
+  const done=await resumeCheck(dir,stopped,signal,noop,never,passed)
+  assert.equal(done.status,'ready')
+  assert.equal(readFileSync(join(dir,'current','README.md'),'utf8'),'whole')
 })

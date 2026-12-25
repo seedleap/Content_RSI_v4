@@ -44,7 +44,7 @@ export function bind(g:Game, id?:string){
 }
 
 // blind 在接入后盲玩一次，仅 make --blind 开启。选择和提示词都随方法记录固定，后台制作与续作照此执行。
-export function create(root:string,link:string,actor:Actor,opts:{id?:string,localOnly?:boolean,card?:string,blind?:boolean,iap?:boolean,queue?:string}={}){
+export function create(root:string,link:string,actor:Actor,opts:{id?:string,localOnly?:boolean,card?:string,blind?:boolean,iap?:boolean,queue?:string,merged?:boolean}={}){
   const video=localVideo(link), url=video?'':reviewLink(link)
   mkdirSync(root,{recursive:true})
   const at=now(), gameId=opts.id??nextGameId(root,new Date(at))
@@ -54,7 +54,7 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,loca
   const temp=mkdtempSync(join(root,'.new-'))
   try{
     const g:Game={schemaVersion:1,gameId,title:gameId,url,localOnly:opts.localOnly,createdAt:at,updatedAt:at,status:'creating',
-      run:beginRun(temp,actor,{blind:opts.blind})}
+      run:beginRun(temp,actor,{blind:opts.blind,merged:opts.merged})}
     if(video){
       copyFileSync(link,join(temp,video),constants.COPYFILE_FICLONE)
       g.video=video
@@ -62,6 +62,7 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,loca
     if(opts.localOnly===true)g.pendingLocalMake=g.run.runId
     if(opts.card)registerLaunch(temp,g,opts.card)
     if(opts.iap)g.iap=true
+    if(opts.merged)g.merged=true
     if(opts.queue)g.queue=opts.queue
     logState(temp,g,'started')
     renameSync(temp,dir)
@@ -71,12 +72,14 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,loca
 
 // The only source of session prompts, sent verbatim. Round one sees the creative
 // prompt and the review. Integration opens to the original session only over the sealed,
-// intact prototype, and the foundation only with it.
+// intact prototype, and the foundation only with it. A merged production has one prompt
+// for both, so its round one also gets what would have come with integration.
 // A forged ledger or a reopened round one is refused.
 export function instructions(dir:string,g:Game){
   const method=readMethod(dir,g.run.methodId)
   const {actor}=method
   const phase=g.run.phase
+  const extra=()=>launchInstruction(dir,g)+(g.iap?iapInstruction:'')
   if(phase==='done')throw new Error('当前制作已交付')
   if(phase==='create'){
     if(g.prototype || g.current)throw new Error('原型已封存，首轮不能重开')
@@ -85,14 +88,14 @@ export function instructions(dir:string,g:Game){
     const prompt=g.video
       ? method.create.replace(/^.*\{\{review_url\}\}.*$/m,'参考当前目录下的 '+g.video+' 视频。')
       : method.create.replace('{{review_url}}',()=>g.url)
-    return {phase,work:workPath(dir,g),prompt,actor}
+    return {phase,work:workPath(dir,g),prompt:g.merged?prompt+extra():prompt,actor}
   }
   if(!g.prototype)throw new Error('原型尚未封存，不开放后续要求')
   if(!g.threadId)throw new Error('缺少原会话，停止制作')
   assertDigest(join(dir,'prototype'),g.prototype.digest)
   const work=workPath(dir,g)
   if(!lstatSync(work,{throwIfNoEntry:false})?.isDirectory())throw new Error('工作副本缺失，停止制作')
-  return {phase,work,prompt:method.integrate+launchInstruction(dir,g)+(g.iap?iapInstruction:''),actor}
+  return {phase,work,prompt:(method.integrate??'')+extra(),actor}
 }
 const iapInstruction='\n\n本作开启内购。按 loopit/INTEGRATION.md 的“内购（按需）”接入商店，至少上架一件永久商品，卖什么由你按玩法决定。免费玩家也要能完整玩到核心循环。用 pnpm -s qa shop 跑通取消、购买、生效和重进。'
 // 商品会随正式发布真实上架，只有明确要求内购的作品才能带。
@@ -113,9 +116,12 @@ export function fail(dir:string,g:Game,e:unknown,blocked=false,stopped=false){
 // Round one is free to build and play its game however it likes. The seal only
 // keeps what it left: at least one source file and no loopit/, the folder the
 // foundation is installed into. Starting the game is round two's job.
-function checkPrototype(folder:string){
+// A merged round one started from the foundation, so there loopit/ is the game itself.
+function checkPrototype(folder:string,merged?:boolean){
   if(!readdirSync(folder).length)throw new Error('首轮工作区没有可封存的源文件')
-  if(existsSync(join(folder,'loopit')))throw new Error('原型包含预留的 loopit/，请移开该目录')
+  const loopit=lstatSync(join(folder,'loopit'),{throwIfNoEntry:false})
+  if(merged && !loopit?.isDirectory())throw new Error('首轮工作区缺少 loopit/，没有可验收的游戏')
+  if(!merged && loopit)throw new Error('原型包含预留的 loopit/，请移开该目录')
 }
 
 export function savePrototype(dir:string,g:Game) {
@@ -127,7 +133,7 @@ export function savePrototype(dir:string,g:Game) {
     // The input copy in the draft is not a prototype asset. The private original is outside the source tree.
     if(g.video)rmSync(join(draft,g.video),{force:true})
     copySource(draft,tmp)
-    checkPrototype(tmp)
+    checkPrototype(tmp,g.merged)
     const digest=digestSource(tmp)
     // A process the session left running may still be writing. Seal a settled draft only.
     assertDigest(draft,digest)
@@ -160,14 +166,27 @@ function copyPrototype(dir:string,g:Game,prepare:(folder:string)=>void){
   }finally{rmSync(tmp,{recursive:true,force:true})}
 }
 
+// The untouched foundation plus this game's experiment files, as every session receives it.
+export function addFoundation(dir:string,g:Game,folder:string){
+  installBase(folder)
+  assertDigest(join(folder,'loopit'),foundationDigest())
+  installLaunch(dir,g,join(folder,'loopit'))
+}
+// 一步到位的草稿一建好就有底座。和重新装的一份相同，才说明还没有会话动过它。
+export function untouchedFoundation(dir:string,g:Game,work:string){
+  const temp=mkdtempSync(join(tmpdir(),'Content_RSI_v4-base-'))
+  try{
+    addFoundation(dir,g,temp)
+    return digestSource(join(temp,'loopit'))===digestSource(join(work,'loopit'))
+  }finally{rmSync(temp,{recursive:true,force:true})}
+}
+
 export function integrate(dir:string,g:Game) {
   if(!g.prototype || g.run.phase!=='create' || g.current)throw new Error('仅可接入已封存的新作原型')
   bind(g,g.threadId)
   if(!knownFoundation(readMethod(dir,g.run.methodId).foundationHash))throw new Error('1214 底座已变化，请核对原任务')
   copyPrototype(dir,g,folder=>{
-    installBase(folder)
-    assertDigest(join(folder,'loopit'),foundationDigest())
-    installLaunch(dir,g,join(folder,'loopit'))
+    if(!g.merged)addFoundation(dir,g,folder)
   })
   g.run.phase='integrate'
   g.status='integrating'

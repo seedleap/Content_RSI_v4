@@ -21,7 +21,8 @@ function location(dir:string,g:Game,parent=drafts()) {
 // 更新前开的草稿在系统临时目录，在途作品照原位置续作。
 const known=(dir:string,g:Game,work?:string)=>work===location(dir,g) || work===location(dir,g,tmpdir())
 
-export function openDraft(dir:string,g:Game){
+// prepare 在记入档案之前放好开工前就要有的文件，中途失败时整个草稿作废。
+export function openDraft(dir:string,g:Game,prepare?:(work:string)=>void){
   if(g.draft || g.prototype || g.run.phase!=='create')throw new Error('首轮工作区不能重复创建')
   mkdirSync(drafts(),{recursive:true,mode:0o700})
   const work=location(dir,g)
@@ -29,6 +30,7 @@ export function openDraft(dir:string,g:Game){
   try {
     mkdirSync(work,{mode:0o700})
     if(g.video)copyFileSync(join(dir,g.video),join(work,g.video),constants.COPYFILE_FICLONE)
+    prepare?.(work)
   } catch(e) {
     rmSync(dirname(work),{recursive:true,force:true})
     throw e

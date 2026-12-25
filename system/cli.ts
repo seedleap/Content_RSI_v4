@@ -25,9 +25,11 @@ import { login, loginPage } from './review/login.ts'
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
-  make <公开测评链接或本地视频路径> [--local-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap] [--detach]
-       有首发实验时传 --card，接入轮才注入对应实验配置。
-       --iap 开启内购，接入轮要求做商店。商品随正式发布真实上架。不传时不接内购。
+  make <公开测评链接或本地视频路径> [--local-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap] [--merged] [--detach]
+       有首发实验时传 --card，接入轮（--merged 时为首轮）才注入对应实验配置。
+       --iap 开启内购，同一轮要求做商店。商品随正式发布真实上架。不传时不接内购。
+       默认分两轮：先做原型，封存后接入底座。--merged 一步到位，首轮直接在底座上做完，不再单独接入。
+       两种方式的验收、返修和发布相同。选择在建档时固定，resume 沿用。
        每次新建一款游戏，验收后默认公开发布到测试号和正式号。
        默认不盲玩。--blind 在接入后另开新会话盲玩一次，报告交原会话自行决定是否优化。
        --no-blind 显式跳过，与默认相同。选择在建档时固定，后台制作和 resume 都沿用。
@@ -117,7 +119,7 @@ function blindOf(dir:string, g:Game) {
 function summary(dir:string, g:Game) {
   const {gameId,status,current,problem,threadId} = g
   const play = current ? 'npm run -s v4 -- play '+gameId : undefined
-  const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,iap:g.iap,
+  const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,iap:g.iap,merged:g.merged,
     problem,play,resume:hint(dir,g),acceptance:acceptance(g),blind:blindOf(dir,g),...launchPaths(dir,g)}
   try {
     const staging = latest(dir,'staging'), prod = latest(dir,'prod')
@@ -234,7 +236,7 @@ async function probe(value:string, args:string[]) {
 async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
     'local-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},iap:{type:'boolean'},detach:{type:'boolean'},
-    blind:{type:'boolean'},'no-blind':{type:'boolean'},
+    blind:{type:'boolean'},'no-blind':{type:'boolean'},merged:{type:'boolean'},
     // 只由批量队列传入，记下这款属于哪个条目。
     queue:{type:'string'},
   }})
@@ -249,7 +251,7 @@ async function make(value:string, args:string[]) {
   installedRoomCheck()
   if(values.card!==undefined && !values.card.trim())throw new Error('缺少实验草稿路径')
   if(url)await watchable(url)
-  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,card:values.card,iap:values.iap,blind:values.blind===true,queue:values.queue})
+  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,card:values.card,iap:values.iap,blind:values.blind===true,merged:values.merged,queue:values.queue})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
   if (values.detach) return detach(dir,'make')

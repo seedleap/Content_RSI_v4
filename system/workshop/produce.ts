@@ -2,7 +2,7 @@
 // Every turn, writing or blind, is an Opus session. Only the cover is drawn by Codex.
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { bind, check, fail, instructions, integrate, savePrototype, type Verifier } from './game.ts'
+import { addFoundation, bind, check, fail, instructions, integrate, savePrototype, type Verifier } from './game.ts'
 import { digestSource } from './files.ts'
 import { type Game, logState, readMethod } from './ledger.ts'
 import { type Report, environmentFailure, safeLine } from './runtime.ts'
@@ -21,6 +21,8 @@ export type Turn='create'|'integrate'|'reply'|'repair'
 // A turn counts as finished only once its report is on disk. It is written after the ledger.
 export const finished=(dir:string,g:Game,label:Turn)=>
   lstatSync(join(dir,'runs',g.run.runId,label+'.md'),{throwIfNoEntry:false})?.isFile()===true
+// 游戏已在底座上做完。一步到位的作品没有接入回合，首轮交付就算。
+export const integrated=(dir:string,g:Game)=>finished(dir,g,g.merged?'create':'integrate')
 // What is left of the blind step of a production that has one: the blind session, the
 // original session's reply, or nothing. Productions created without it never get one.
 export function blindStep(dir:string,g:Game):'blind'|'reply'|undefined{
@@ -47,6 +49,8 @@ function repairReason(dir:string,g:Game){
 }
 
 // One author, one isolated prototype, one integration. Only a failed check gets a repair.
+// A merged production does both in round one: its draft already holds the foundation, the
+// seal keeps that first delivery and the integration turn is skipped.
 // instructions() decides what each turn may see: round one before the seal, the foundation
 // only with the integration prompt.
 export async function runTurns(dir:string,g:Game,signal:AbortSignal,log:Report,engine=invoke,verifier?:Verifier,launch?:Launch){
@@ -92,7 +96,7 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
     const {work,prompt,phase,actor}=instructions(dir,g)
     if(label===resumed&&!g.threadId)throw new Error('缺少原会话，无法续作')
     const request=override??prompt
-    const response=await engine({cwd:work,actor,phase,thread:g.threadId,resumed:label===resumed,
+    const response=await engine({cwd:work,actor,phase,thread:g.threadId,resumed:label===resumed,merged:g.merged,
       review:g.video ? undefined : {url:g.url,record:viewing},
       prompt:label===resumed?continuation(request):request,
       signal,log:record,onThread:id=>{
@@ -146,7 +150,7 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
   try{
     if(g.run.phase==='create'){
       if(!g.prototype){
-        if(!g.draft)openDraft(dir,g)
+        if(!g.draft)openDraft(dir,g,g.merged?work=>addFoundation(dir,g,work):undefined)
         if(!finished(dir,g,'create')){
           if(!g.video)appendFileSync(viewing,'',{mode:0o600})
           await turn('create')
@@ -157,7 +161,7 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
       }
       integrate(dir,g)
     }
-    if(!finished(dir,g,'integrate'))await turn('integrate')
+    if(!integrated(dir,g))await turn('integrate')
     if(!g.run.repairs)await blind()
   }catch(e){
     fail(dir,g,e,true,signal.aborted)
@@ -191,7 +195,7 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
 // 只复验接入或返修已完成的副本。未完成的回合只能由 resume 接回原会话，盲玩也一样。
 export async function resumeCheck(dir:string,g:Game,signal:AbortSignal,log:Report,engine=invoke,verifier?:Verifier){
   if(g.current || g.status==='ready' || g.run.phase!=='integrate' || !g.prototype || !g.threadId ||
-    !finished(dir,g,'integrate') || !lstatSync(join(dir,'work','loopit'),{throwIfNoEntry:false})?.isDirectory())
+    !integrated(dir,g) || !lstatSync(join(dir,'work','loopit'),{throwIfNoEntry:false})?.isDirectory())
     throw new Error('只有接入回合已完成、尚未签收的作品可以复验')
   supported(readMethod(dir,g.run.methodId).actor)
   if(g.run.repairs && !finished(dir,g,'repair'))throw new Error('返修尚未完成，请用 resume 续作')

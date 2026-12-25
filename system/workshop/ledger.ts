@@ -6,8 +6,9 @@ import { foundationDigest } from './foundation.ts'
 
 export type Actor = { model:string, effort:string }
 // blind 是接入后盲玩的原句提示词。建档时启用才有，续作不补做。
+// 一步到位的作品只有 create，内容是 merged.md 的完整提示词，没有接入回合也就没有 integrate。
 type Method = {
-  actor:Actor, create:string, integrate:string, foundationHash:string, checksHash:string,
+  actor:Actor, create:string, integrate?:string, foundationHash:string, checksHash:string,
   blind?:string
 }
 // 本作制作中的盲玩结果。played 时报告在 runs/<runId>/blind.md，原会话的答复在 reply.md。
@@ -31,6 +32,8 @@ export type Game = {
   launchTrial?:{runId:string,hash:string,clientHashes:Record<string,string>},
   // 建档时用 --iap 要求接入内购。没有这个标记的新作不允许自带商品表。
   iap?:true,
+  // 建档时用 --merged 选择一步到位：首轮直接在底座上做完，不再单独接入。没有这个标记的走两轮。
+  merged?:true,
   // 由批量队列派发时的队列条目。签收后由队列安排发布，制作进程自己不发。
   queue?:string,
   blind?:BlindRecord
@@ -59,10 +62,10 @@ export function heldReason(g:Game){
   if(e?.core==='verified')return
   return '首个核心操作未经工坊回放证实，未自动公开。人工试玩确认后运行 publish。'+(e?.problem??'缺少验收证据')
 }
-export function beginRun(dir:string, actor:Actor, opts:{blind?:boolean}={}):Game['run'] {
+export function beginRun(dir:string, actor:Actor, opts:{blind?:boolean,merged?:boolean}={}):Game['run'] {
   const prompt=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8')
   const method:Method={
-    actor,create:prompt('create'),integrate:prompt('integrate').trim(),
+    actor,...(opts.merged ? {create:prompt('merged').trim()} : {create:prompt('create'),integrate:prompt('integrate').trim()}),
     foundationHash:foundationDigest(),checksHash:checkHash(),
     ...(opts.blind ? {blind:prompt('blind').trim()} : {}),
   }
