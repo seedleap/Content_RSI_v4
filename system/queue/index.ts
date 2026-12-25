@@ -9,6 +9,7 @@ import { recoverLock, withLock } from '../workshop/files.ts'
 import { localVideo, reviewLink } from '../workshop/game.ts'
 import { writer } from '../workshop/progress.ts'
 import type { Report } from '../workshop/runtime.ts'
+import { readTag } from '../recommend/tag.ts'
 import { gauge } from './gauge.ts'
 import { ceiling } from './ramp.ts'
 import { createRunner, day, serve, strainOf } from './run.ts'
@@ -27,7 +28,7 @@ function number(name:string, value:string|undefined, min:number, max:number) {
 // 先核对全部输入再入队。有一条不对就一条也不加，改好后可以整份重来。
 function add(store:Store, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{file:{type:'string'},
-    'local-only':{type:'boolean'},blind:{type:'boolean'},iap:{type:'boolean'},'no-iap':{type:'boolean'}}})
+    'local-only':{type:'boolean'},blind:{type:'boolean'},iap:{type:'boolean'},'no-iap':{type:'boolean'},'no-tag':{type:'boolean'}}})
   if (values.iap && values['no-iap']) throw new Error('--iap 与 --no-iap 只能选一个')
   const from = process.env.INIT_CWD || process.cwd()
   const listed = values.file===undefined ? [] : readFileSync(resolve(from,values.file),'utf8').split(/\r?\n/)
@@ -42,7 +43,8 @@ function add(store:Store, args:string[]) {
     } catch (e) { wrong.push(raw.slice(0,120)+'：'+(e as Error).message); return [] }
   })
   if (wrong.length) throw new Error('有 '+wrong.length+' 条输入不可用，全部未加入。'+wrong.slice(0,5).join('；'))
-  const options:Options = {...(values['local-only'] ? {localOnly:true} : {}),...(values.blind ? {blind:true} : {}),...(values['no-iap'] ? {} : {iap:true})}
+  const options:Options = {...(values['local-only'] ? {localOnly:true} : {}),...(values.blind ? {blind:true} : {}),...(values['no-iap'] ? {} : {iap:true}),
+    ...(values['no-tag'] ? {noTag:true} : {})}
   // 重复执行同一条 add 不会重做，还没做完的相同输入跳过。
   const pending = new Set(store.list().filter(unfinished).map(item => item.input))
   const added:string[] = [], skipped:string[] = [], at = new Date().toISOString()
@@ -59,6 +61,11 @@ function report(library:string, store:Store) {
   const items = store.list(), config = store.config(), memory = store.memory(), g = gauge(), now = Date.now()
   const of = (...states:Item['state'][]) => items.filter(i => states.includes(i.state))
   const pid = writer(store.dir)
+  // 已公开但标签没有登记完的单列，不算待处理的条目，也不影响派发。
+  const untagged = of('live').flatMap(i => {
+    const tag = i.gameId && readTag(join(library,i.gameId))
+    return tag && tag.status!=='synced' ? [{item:i.id,gameId:i.gameId,status:tag.status,problem:tag.problem,next:command+'tag '+i.gameId}] : []
+  })
   const counts:Record<string,number> = {}
   for (const i of items) counts[i.state] = (counts[i.state] ?? 0)+1
   return {
@@ -68,6 +75,7 @@ function report(library:string, store:Store) {
     making:of('starting','making').map(i => ({item:i.id,gameId:i.gameId,pid:i.gameId && writer(join(library,i.gameId)) || undefined,minutes:Math.round((now-(i.startedAt ?? now))/60000),usage:i.usage})),
     attention:of('held','failed').map(i => ({item:i.id,gameId:i.gameId,state:i.state,problem:i.problem,input:i.gameId ? undefined : i.input,
       next:i.state==='held' && !i.publish ? command+'play '+i.gameId : i.state==='held' ? command+'status '+i.gameId : command+'queue retry '+i.id})),
+    ...(untagged.length ? {untagged} : {}),
     changes:memory?.ramp.history.slice(-5),
     ...(pid || !items.some(unfinished) ? {} : {next:command+'queue run --detach'}),
   }

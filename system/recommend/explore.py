@@ -12,12 +12,19 @@ def digest(items):
     return hashlib.sha256(json.dumps(items, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def admin_client(tool, config, diagnostic):
-    # The installed client exposes its transport as a constructor argument.
-    # Keep its authentication, redirect policy, timeouts and response handling.
+def load_tool(script):
+    spec = importlib.util.spec_from_file_location("explore_pid_queue", script)
+    tool = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = tool
+    spec.loader.exec_module(tool)
+    return tool, Path(os.environ.get("CONTENT_RSI_V4_EXPLORE_CONFIG") or tool.DEFAULT_ADMIN_CONFIG_PATH)
+
+
+def http_call(tool, diagnostic):
+    """The installed transport with our client name. Notes why the site refused a request."""
     transport = getattr(tool, "_default_http_call", None)
     if transport is None:
-        return tool.AdminExploreClient(config_path=config)
+        return None
     version = json.loads((Path(__file__).resolve().parents[2] / "package.json").read_text())["version"]
 
     def request(method, url, headers, payload, timeout):
@@ -35,19 +42,24 @@ def admin_client(tool, config, diagnostic):
                     pass
         return result
 
+    return request
+
+
+def admin_client(tool, config, diagnostic):
+    # The installed client exposes its transport as a constructor argument.
+    # Keep its authentication, redirect policy, timeouts and response handling.
+    request = http_call(tool, diagnostic)
+    if request is None:
+        return tool.AdminExploreClient(config_path=config)
     return tool.AdminExploreClient(config_path=config, http_call=request)
 
 
 def main():
     script, project, vv, *expected = sys.argv[1:]
-    spec = importlib.util.spec_from_file_location("explore_pid_queue", script)
-    tool = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = tool
-    spec.loader.exec_module(tool)
+    tool, config = load_tool(script)
     staging = tool.load_ops_catalog()["stagingPids"]
     head = tool.validate_explore_items([{"pid": project, "vv": int(vv)}], staging_pids=staging)
     pid = head[0]["pid"]
-    config = Path(os.environ.get("CONTENT_RSI_V4_EXPLORE_CONFIG") or tool.DEFAULT_ADMIN_CONFIG_PATH)
     diagnostic = {}
     client = admin_client(tool, config, diagnostic)
 

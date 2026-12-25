@@ -15,6 +15,7 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 - 不自行看测评，不读登录凭据或 `method/`，不转述提示词和底座，不补充制作要求，不改作品、不接管返修。用户附加的创作想法不传入制作，如实告知。
 - 不重跑 `make` 续作，不删除作品记录、回执或账号绑定。
 - `publish` 和非本地作品的 `resume` 会实际提交，`recommend <编号> --apply` 会改真实推荐名单，`cover` 会更换本机固定的封面。推荐结果未确认时只用 `recommend <编号> --status` 核对。
+- `tag <编号>` 会写真实的标签名单，只在用户要求补交时运行。标签队列的总开关 `tag --on` 和 `tag --off` 只按用户明确要求更改。
 - 当前工作目录在 `games/<编号>/` 下，或已是被派发的制作、接入、返修或封面会话时，不使用本 Skill。
 
 ## 按意图选择
@@ -29,6 +30,8 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 | 用户要求盲玩 | 追加 `--blind`。默认不盲玩，用户明确说不要时可追加 `--no-blind`，两者不能同用。选择在建档时固定，之后不能更改 |
 | 已有明确的首发实验草稿 | 先 `python3 system/feedback.py plan --first --card '<草稿路径>'` 只读预检，再追加 `--card '<草稿路径>'`。未指定时沿用普通首发 |
 | 用户明确不要商店、内购或付费商品 | 追加 `--no-iap`。默认开启内购，商品会随正式发布真实上架，用户没提时不用加选项。想先确认商品和价格再公开就加 `--local-only` |
+| 用户要求这款或这批不打标签、不进标签队列 | 追加 `--no-tag`，`make`、`publish` 和 `queue add` 都可用。自动登记默认关闭，可用 `npm run -s v4 -- tag` 查看 |
+| 用户要求给已公开的作品补交标签 | `npm run -s v4 -- tag <编号>`，先查在不在名单用 `npm run -s v4 -- tag <编号> --status` |
 | 先讲计划 | 只说明下文流程和将执行的命令，不运行任何命令，等用户确认 |
 | 中断、失败或续办 | 按下文「按原编号续办」处理 |
 | 只想知道一条链接能否完整观看 | `npm run -s v4 -- probe '<单条公开 HTTPS 视频链接>'`。从头播放到结尾，耗时约等于视频全长。只报告 `playable`、标题、全长或 `problem`，不接着制作。`make` 自带快速试看，不必先跑 |
@@ -67,14 +70,15 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 - **验收范围**　分列 `acceptance.tool`（工坊实测）、`acceptance.self`（会话自报）和 `acceptance.unverified`（未验证）。`acceptance.evidence.core` 为 `verified` 才算证实首个核心操作。
 - **盲玩**　仅开启盲玩的作品有，没有 `blind` 字段时不用提。`blind.status`（`played` 已盲玩，`skipped` 游戏未能打开而未盲玩）、`blind.changed`（原会话是否据报告改动了作品）和 `blind.report` 报告路径。盲玩是试玩反馈，不计入验收范围。
 - **两端回执**　`releases.staging` 与 `releases.prod` 的状态、项目号和失败原因。已公开时附分享链接，有封面时附 `cover.file`。
+- **标签队列**　有 `tag` 字段时报告 `tag.status`：`synced` 已登记，`off` 本作已关闭。其他状态表示作品已公开但标签没有登记完，说明 `tag.problem` 并给出 `tag.next` 的补交命令，不当作发布失败，由用户决定是否补交。没有该字段时不用提。
 
 默认模式下首个核心操作未证实时，作品停在本地 `ready` 并以退出码 1 结束。如实说明未公开，人工试玩确认首个核心操作后再运行 `npm run -s v4 -- publish <编号>`。
 
 ## 批量队列
 
-1. **加入**　`npm run -s v4 -- queue add '<链接或视频>' '<链接或视频>'`，条目多时用 `npm run -s v4 -- queue add --file '<清单路径>'`，每行一条。按意图追加 `--local-only`、`--blind` 或 `--no-iap`，对这次加入的全部条目生效。队列暂不支持 `--merged`，用户要求一步到位时逐条 `make`。没有 `--local-only` 时，验收通过后会自动双号公开，默认开启的内购商品一并真实上架。
+1. **加入**　`npm run -s v4 -- queue add '<链接或视频>' '<链接或视频>'`，条目多时用 `npm run -s v4 -- queue add --file '<清单路径>'`，每行一条。按意图追加 `--local-only`、`--blind`、`--no-iap` 或 `--no-tag`，对这次加入的全部条目生效。队列暂不支持 `--merged`，用户要求一步到位时逐条 `make`。没有 `--local-only` 时，验收通过后会自动双号公开，默认开启的内购商品一并真实上架。
 2. **运行**　返回里有 `next` 时执行 `npm run -s v4 -- queue run --detach`。同时款数由机器决定，从 3 款起步，最多 30 款。用户指定时用 `--max`、`--daily`（每天最多发布的款数）、`--memory` 和 `--load` 调整。
-3. **报告**　告诉用户加入的条目数和跳过的重复输入，然后结束，不逐款等待。用户询问时运行一次 `npm run -s v4 -- queue status`，报告 `counts`、`making`、`paused` 和 `attention`，后者附原因和 `next`。
+3. **报告**　告诉用户加入的条目数和跳过的重复输入，然后结束，不逐款等待。用户询问时运行一次 `npm run -s v4 -- queue status`，报告 `counts`、`making`、`paused` 和 `attention`，后者附原因和 `next`。有 `untagged` 时说明这些作品已公开、标签待补交，同样附原因和 `next`。
 4. **处理**　`paused` 有值时先说明 `reason`，用户确认已处理后再执行 `npm run -s v4 -- queue run --detach`。电脑重启后同样执行这条接着跑。重试条目用 `npm run -s v4 -- queue retry <条目>`，移出用 `npm run -s v4 -- queue drop <条目>`，用户要求暂停时用 `npm run -s v4 -- queue pause`。
 
 队列里的作品由队列续办和发布，不另起 `make` 或 `resume`。

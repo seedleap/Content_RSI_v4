@@ -114,10 +114,10 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     save(item,{state:'starting',startedAt:deps.now(),nextAt:undefined,problem:undefined})
     note(item,resuming ? '续办' : '开始制作')
     // 内购的选择在加入队列时已定，两种都写明，不随 make 的默认值改变。
-    const {localOnly,blind,iap} = item.options
+    const {localOnly,blind,iap,noTag} = item.options
     const reply = await deps.call(resuming ? ['resume',item.gameId!,'--detach'] :
       ['make',item.input,'--id',item.gameId!,'--queue',item.id,'--detach',
-        ...(localOnly ? ['--local-only'] : []),...(blind ? ['--blind'] : []),iap ? '--iap' : '--no-iap'],item.id+'-start')
+        ...(localOnly ? ['--local-only'] : []),...(blind ? ['--blind'] : []),iap ? '--iap' : '--no-iap',...(noTag ? ['--no-tag'] : [])],item.id+'-start')
     if (reply.stopped) return
     if (ours(item)) return save(item,{state:'making'})
     if (existsSync(dirOf(item))) {
@@ -169,7 +169,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     if (!s) return
     if (s.publication==='live') {
       memory.fails.publish = 0
-      note(item,'双号已公开')
+      note(item,'双号已公开'+(s.tag?.next ? '，标签队列待补交：'+(s.tag.problem ?? '登记中断') : ''))
       return save(item,{state:'live',problem:undefined})
     }
     const problem = safeLine(reason || s.problem || '发布未完成')

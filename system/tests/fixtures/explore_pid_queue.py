@@ -1,4 +1,6 @@
-"""Test double for the installed explore_pid_queue.py. The list lives in $LOOPIT_OPS_DATA_DIR/queue.json."""
+"""Test double for the installed explore_pid_queue.py. The list lives in $LOOPIT_OPS_DATA_DIR/queue.json.
+The same fake site serves the source list used by tag.py from sources.json."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -33,8 +35,51 @@ def validate_explore_items(items, allow_empty=False, staging_pids=()):
     return rows
 
 
+def sources(method, path, headers, payload):
+    """产线来源名单，按接口说明应答。sources-mode 每行是下一次请求的意外，用完后恢复正常。"""
+    assert headers["Authorization"] == "Bearer " + SECRET
+    with open(ROOT / "sources.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        file, plan = ROOT / "sources.json", ROOT / "sources-mode"
+        steps = plan.read_text().split("\n") if plan.exists() else []
+        step = steps.pop(0) if steps and steps != [""] else ""
+        plan.write_text("\n".join(steps))
+        with open(ROOT / "calls", "a") as log:
+            log.write("%s %s%s\n" % (method, path, " " + step if step else ""))
+        if step.isdigit():
+            return int(step), {}, json.dumps({"detail": SECRET})
+        if step == "down":
+            raise ConnectionError("connection reset " + SECRET)
+        if step == "odd":
+            return 200, {}, json.dumps({"rows": [SECRET]})
+        state = json.loads(file.read_text())
+        if step == "rival":
+            state.update(version=str(int(state["version"]) + 1), pids=state["pids"] + ["rival-" + state["version"]])
+            file.write_text(json.dumps(state))
+        if method == "GET":
+            body = {"generation_source": "video", **state}
+            return 200, {}, json.dumps({"data": body} if step == "wrapped" else body)
+        assert method == "POST" and headers["Content-Type"] == "application/json"
+        state["pids"] = state["pids"] or []
+        if payload["expected_version"] != state["version"]:
+            return 409, {}, json.dumps({"detail": SECRET})
+        if path.endswith("/retry"):
+            state["synced"] = step != "unsynced"
+        else:
+            pids = payload["pids"]
+            if set(pids) & set(state["pids"]) or len(state["pids"]) + len(pids) > 5000:
+                return 400, {}, json.dumps({"detail": SECRET})
+            state.update(version=str(int(state["version"]) + 1), pids=state["pids"] + pids, synced=step != "unsynced")
+        file.write_text(json.dumps(state))
+        if step == "lost":
+            raise ConnectionError("connection reset " + SECRET)
+        return 200, {}, json.dumps({**state, "superseded": False})
+
+
 def _default_http_call(method, url, headers, payload, timeout):
     assert headers["User-Agent"].startswith("Content-RSI-V4/")
+    if url.startswith("https://admin.invalid/sources/"):
+        return sources(method, url.removeprefix("https://admin.invalid"), headers, payload)
     with open(ROOT / "calls", "a") as log:
         log.write(method + "\n")
     current = mode()
