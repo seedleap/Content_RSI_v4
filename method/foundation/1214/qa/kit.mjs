@@ -90,7 +90,8 @@ async function serve() {
   const link = action => new Promise((resolve, reject) => {
     const done = error => { clearTimeout(timer); child.off('message', ack); error ? reject(error) : resolve() }
     const ack = message => { if (message?.link === action) done() }
-    const timer = setTimeout(() => done(new Error('本机断网开关没有响应，请保留底座的 server/dev.mjs')), 4000)
+    // 本机房间刚启动时可能正忙，多等一会儿再判定开关失效。
+    const timer = setTimeout(() => done(new Error('本机断网开关 15 秒内没有响应，请保留底座的 server/dev.mjs')), 15000)
     child.on('message', ack)
     child.send(action, error => { if (error) done(error) })
   })
