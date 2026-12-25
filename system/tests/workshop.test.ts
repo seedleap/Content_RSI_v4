@@ -572,6 +572,15 @@ test('a changed foundation file is restored before the checks and costs no repai
   assert.match(prompts[2],/工坊已把 src\/events\.ts 恢复为 1214 原版.*build failed/)
   assert.equal(readFileSync(join(dir,'current','src/events.ts'),'utf8'),original)
 })
+test('分步制作首轮把完整测试留到后面，接入轮等自测结果再交付，一步到位两段都不带',()=>{
+  const text=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8').replaceAll('\r\n','\n')
+  const later='按竖屏手机触屏来做，小屏也要看得清、点得到。不做二维码、启动脚本和压力测试，其他完整测试留到后面。'
+  const wait='回复一结束就算交付，后台还在跑的检查不会再等。改完最后一处后完整自测一遍，等结果都出来再收尾。'
+  assert.ok(text('create').endsWith('\n\n'+later+'\n'))
+  assert.ok(text('integrate').split('# 交付\n')[1].split('\n# ')[0].includes('\n\n'+wait+'\n\n'))
+  assert.deepEqual([text('create').includes(wait),text('integrate').includes(later)],[false,false])
+  assert.deepEqual([later,wait].map(part=>text('merged').includes(part)),[false,false])
+})
 test('a merged round one carries the shop request, the two-round one keeps it for integration',t=>{
   const {root}=setup(t)
   const ask=/本作开启内购/
