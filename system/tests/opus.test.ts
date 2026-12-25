@@ -87,7 +87,7 @@ test('a private movie survives resume without its original, viewer or reference 
   assert.equal(a.source,'example bytes')
   assert.equal(b.source,a.source)
   assert.match(a.prompt,/reference\.mov/)
-  assert.ok(a.prompt.includes('做一个能让我玩三个小时的游戏'))
+  assert.ok(a.prompt.includes('做一个能让我玩一个小时的游戏'))
   assert.ok(a.prompt.includes('加上商业化入口，商品形式不限，根据游戏内容进行设计，点击即生效、充满惊喜，变化让同屏所有人一眼看见。'))
   assert.doesNotMatch(a.prompt,/\{\{review_url\}\}|底座|loopit|https?:/i)
   assert.equal(c.source,null)
