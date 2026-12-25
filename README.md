@@ -221,6 +221,8 @@ chmod 600 .Content_RSI_v4/trial-kit/*.ts
 
 只有历史归档、没有正式回执的旧作不能用这个入口预检、改版或发布。查数时用 `--project` 指定正式项目 ID，更新走原发布渠道，参阅[旧作适配](.agents/skills/loopit-content-iteration/references/06-旧作与实验埋点.md)。
 
+旧作实验使用工坊配套的 `trial-runtime` 并声明平台运行库时，新生成的客户端在分配成功后独立上报发布版本。验收构建和上传构建都会检查标记。试玩时在模拟 SDK 端核对无结果访次，详见[改版验收](.agents/skills/loopit-content-iteration/references/05-改版与发布.md)。
+
 `$GAME` 为已有作品编号，`$DRAFT` 为作品库外或私有作品档案中的[实验卡示例](.agents/skills/loopit-content-iteration/assets/实验卡.json)。标准底座的实验改版使用本机的[私有分流客户端](#私有分流客户端)，普通更新无需此依赖。草稿预检允许只登记样本计划。生成实验代码前用带时区的截止整点 `endsAt` 或时长 `maxDays` 确定干预期限。`maxUnits` 是分析样本上限，不能跨设备关闭分流。选一条准备命令即可。
 
 ```sh

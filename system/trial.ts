@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path'
 import { check, checkBundle } from './release/loopit.ts'
 import { copySource, readJSON, repo, sha, writeJSON } from './workshop/files.ts'
 import { upgradeEvents } from './workshop/foundation.ts'
+import { hasRuntime, withTrialMarker } from './trial-marker.ts'
 import type { Game } from './workshop/ledger.ts'
 import type { Receipt } from './release/index.ts'
 
@@ -195,7 +196,9 @@ export function prepareCard(r:ClientPins,card:Card,work:string,revision=false){
     }
   }
   for(const [name,body] of bodies){
-    const generated=useSupport(clientFile(name,body)+(name==='trial-client.ts' && registration ? '\n'+registration : ''),r)
+    let generated=useSupport(clientFile(name,body)+(name==='trial-client.ts' && registration ? '\n'+registration : ''),r)
+    if(name==='trial-client.ts' && r.clientHashes[supportDir+'/events.ts'] && hasRuntime(work))
+      generated=withTrialMarker(generated)
     writeFileSync(join(work,'src',name),generated,{flag:'wx'})
     r.clientHashes[name]=sha(generated)
   }

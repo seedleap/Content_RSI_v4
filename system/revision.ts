@@ -9,7 +9,8 @@ import { latest, type Receipt } from './release/index.ts'
 import { check, checkBundle } from './release/loopit.ts'
 import { readPin } from './release/pin.ts'
 import { readListing } from './release/listing.ts'
-import { publicationRev } from './release/revs.ts'
+import { publicationRev, releaseTags, type ReleaseTags } from './release/revs.ts'
+import { checkTrialMarker, hasTrialMarker } from './trial-marker.ts'
 import { verify } from './workshop/check.ts'
 import { assertDigest, copySource, digestSource, readJSON, sha, writeJSON } from './workshop/files.ts'
 import { logState, readGame, type Evidence, type Game, type Snapshot } from './workshop/ledger.ts'
@@ -99,7 +100,7 @@ function match(r:State,g:Game,dir:string,finished=false){
     if(finished || base)check(x.status==='live' && x.step==='release-status' && x.taskId,'缺少公开回执')
   }
 }
-async function validateLegacyBuild(path:string,signal:AbortSignal,log:Report):Promise<Evidence>{
+async function validateLegacyBuild(path:string,signal:AbortSignal,log:Report,tags?:ReleaseTags):Promise<Evidence>{
   const pkg=readJSON<{scripts?:Record<string,string>}>(join(path,'package.json'))
   const custom=!!pkg.scripts?.['check:iteration']
   check((custom || pkg.scripts?.build) && existsSync(join(path,'pnpm-lock.yaml')),'需要原项目 pnpm 锁与 build 或 check:iteration')
@@ -113,9 +114,10 @@ async function validateLegacyBuild(path:string,signal:AbortSignal,log:Report):Pr
         if(!line.trim())return
         tail.push(safeLine(line))
         if(tail.length>8)tail.shift()
-      },{env:{...cleanEnv(),CI:'true'},timeout:600000})
+      },{env:{...cleanEnv(),...(args[0]==='install'?{}:tags),CI:'true'},timeout:600000})
     }catch(e){throw new Error('pnpm '+args[0]+' 未完成。'+String(e)+' '+tail.join(' '))}
   }
+  if(tags)checkTrialMarker(path,tags)
   return {core:'verified',action:'legacy-build',steps:steps.length}
 }
 async function validate(path:string,signal:AbortSignal,log:Report,signed:string){
@@ -252,7 +254,8 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
       copySource(work,temp)
       const useLegacy=!r.staging && deps.verify===validate &&
         !existsSync(join(cur,'scripts/check-workshop.mjs')) && !existsSync(join(temp,'scripts/check-workshop.mjs'))
-      r.evidence=useLegacy ? await validateLegacyBuild(temp,signal,log) :
+      const tags=c && useLegacy && hasTrialMarker(temp) ? releaseTags(digest,r.id) : undefined
+      r.evidence=useLegacy ? await validateLegacyBuild(temp,signal,log,tags) :
         await deps.verify(temp,signal,log,signedReference(dir,cur,r,digest))
       if(c)checkBundle(temp,experiments(c).flatMap(x=>[x.epoch,x.revision]))
       if(r.evidence.core!=='verified')log(r.evidence.problem)
