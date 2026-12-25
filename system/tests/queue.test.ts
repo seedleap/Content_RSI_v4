@@ -509,7 +509,7 @@ test('turn lengths, timeouts and the peak use of each game are kept, and finishe
     f.end(n,{...signed,localOnly:true})
   }
   await f.ticks(2)
-  assert.deepEqual(f.item(1).turns,{create:40,integrate:60})
+  assert.deepEqual([f.item(1).turns,f.item(1).late],[{create:40,integrate:60},0])
   assert.deepEqual(f.runner.memory.ramp.first,[100,100,100])
   // 三款的峰值都是 2.6 GB，加两成按 3.1 GB 留。
   f.machine.freeGB = 35.1

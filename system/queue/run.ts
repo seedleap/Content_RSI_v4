@@ -159,8 +159,8 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     const s = await status(item)
     if (!s || writer(dir)!==undefined) return
     const {turns,late,pace} = timings(dir)
-    save(item,{turns})
     overran(item,late)
+    save(item,{turns,late})
     // 重启打断的不算作品的失败，不占续办次数。返修后仍未通过的不自动再返修，等人决定。
     if (!s.current) return s.resume && !needsDecision(dir,readGame(dir)) ? again(item,left?.problem ?? s.problem,!!left && !left.endedAt && Date.parse(left.startedAt)<bootedAt())
       : fail(item,safeLine(s.problem ?? left?.problem ?? '制作没有完成'))
