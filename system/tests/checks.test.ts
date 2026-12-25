@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { audit, verify } from '../workshop/check.ts'
+import { audit, verify, verifyShop } from '../workshop/check.ts'
 import { installBase, pinnedFiles, restorePinned } from '../workshop/foundation.ts'
 import { repo, sha } from '../workshop/files.ts'
 import { RoomCheckError, installedRoomCheck, roomIssues, verifyRoom } from '../workshop/roomCheck.ts'
@@ -291,4 +291,18 @@ test('only local tool and resource failures are classified as environment proble
   assert.ok(!environmentFailure(new Error('error TS2304: Cannot find name')))
   assert.deepEqual(roomIssues('TWO-PLAYER CHECK PASSED'), [])
   assert.equal(roomIssues('DB pressure gate failed')[0].code, 'db_pressure_failed')
+})
+
+test('a shop is only signed off when its own run says it passed', async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'Content_RSI_v4-shop-gate-'))
+  t.after(() => rmSync(cwd, {recursive:true, force:true}))
+  mkdirSync(join(cwd, 'qa'))
+  const gate = (line:string, code=0) => {
+    writeFileSync(join(cwd, 'qa/run.mjs'), `console.log(${JSON.stringify(line)}); process.exitCode = ${code}`)
+    return verifyShop(cwd, new AbortController().signal, () => {})
+  }
+  await gate('shop 通过（9 秒）')
+  await assert.rejects(gate('shop 跳过：不想测'), /内购自测未通过.*跳过/)
+  await assert.rejects(gate('shop 未通过：花费按钮被禁用', 1), /内购自测未通过.*花费按钮被禁用/)
+  await assert.rejects(gate('', 1), /退出 1/)
 })
