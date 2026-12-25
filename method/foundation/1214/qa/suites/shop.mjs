@@ -1,5 +1,37 @@
 // 商店到权益生效。在本机模拟平台上购买，不产生真实订单，跑的是本作真实的后端入口、平台客户端和房间。
-// 只依赖购买按钮的标记：data-lp-buy 为商品编号，data-lp-state 为 useCommerce 给出的状态。
+// 只依赖按钮的标记：data-lp-buy 为商品编号，data-lp-state 为 useCommerce 给出的状态，
+// data-lp-short 标在余额不够的花费按钮上，值为补充它的商品编号。
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { consumed } from '../../scripts/commerce.mjs'
+import { root } from '../kit.mjs'
+
+// 新玩家余额不够时，逐个点花费按钮，都要直接弹出收银台。禁用或只给提示都不算通过。
+async function shortage(kit, onSale, open, results) {
+  const page = await kit.phone(), marks = page.locator('[data-lp-short]').filter({ visible: true })
+  for (const show of kit.hooks.short?.length ? kit.hooks.short : [open]) {
+    const enter = async () => {
+      await page.goto('about:blank')
+      await kit.enter(page)
+      await show(page, kit)
+      return kit.until(() => marks.count(), '余额不够时没有看到带 data-lp-short 的花费按钮，用法见 guides/commerce.md', 10000)
+    }
+    const total = await enter()
+    for (let i = 0; i < total; i++) {
+      if (await marks.count() !== total) await enter()
+      const spend = marks.nth(i), id = await spend.getAttribute('data-lp-short')
+      kit.assert.ok(onSale.some(p => p.product_id === id), 'data-lp-short 要写已上架的商品编号，现在是 ' + id)
+      await kit.until(() => spend.isEnabled(), '余额不够时花费按钮被禁用，买不到 ' + id, 5000)
+      await spend.scrollIntoViewIfNeeded()
+      const before = (await results(page)).length
+      await kit.tap(page, spend)
+      await kit.until(() => page.locator('[data-local-checkout="' + id + '"]').count(), '余额不够时点花费按钮，没有弹出 ' + id + ' 的收银台', 10000)
+      await kit.tap(page, '[data-local-pay="closed"]')
+      await kit.until(async () => (await results(page)).length > before, '缺币购买的结果没有返回', 10000)
+    }
+  }
+}
+
 export default async function shop(kit) {
   const catalog = await (await fetch(new URL('commerce.json', kit.url))).json()
   const consumes = async page => (await page.locator('[data-lp-buy][data-lp-consumable]').evaluateAll(list => list.map(el => el.dataset.lpBuy)))
@@ -21,6 +53,12 @@ export default async function shop(kit) {
   }
   const results = async page => (await kit.events(page, 'gameplay_purchase_result')).map(e => e.data.outcome)
   const settled = (page, count) => kit.until(async () => (await results(page)).length === count, '购买结果没有返回，或没有经 useCommerce 购买', 20000)
+
+  const spent = consumed(readFileSync(join(root, 'backend/src/extend.ts'), 'utf8'))
+  if (onSale.some(p => spent.includes(p.reward.params.asset_id))) {
+    if (kit.hooks.skip?.short) kit.note('没有核对缺币购买：' + kit.hooks.skip.short)
+    else await shortage(kit, onSale, open, results)
+  }
 
   const a = await kit.enter(await kit.phone())
   await open(a)

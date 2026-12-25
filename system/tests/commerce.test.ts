@@ -236,6 +236,15 @@ test('a purchase settles before it is reported, permanent goods sell once and co
   assert.equal(shop.snapshot().status, 'ready')
 })
 
+test('a spend button can buy before the shop was ever opened, and a double tap opens one order', async () => {
+  const {shop, buys} = shopWith(['closed', 'delivered'])
+  const [first, second] = [shop.buy('coin_pouch'), shop.buy('coin_pouch')]
+  assert.equal(await second, 'busy')
+  assert.equal(await first, 'cancelled')
+  assert.equal(await shop.buy('coin_pouch'), 'delivered')
+  assert.equal(buys(), 2)
+})
+
 test('an unresolved purchase never opens a second order for the same product', async () => {
   const {shop, deliver, buys} = shopWith(['pending', 'delivered', 'needs_repair'])
   await shop.open()
@@ -321,6 +330,7 @@ test('the starter follows the documented steps, and the build check names what i
     ['src/view.ts', 'purchasesOf(state', 'mine(state', /purchasesOf/],
     ['src/view.ts', '../server/shared/purchases', './commerce', /单独加载/],
     ['backend/src/extend.ts', '= createCommerce(', '= make(', /createCommerce/],
+    ['backend/src/extend.ts', "consume: ['coin_ticket']", 'consume: spent', /直接写成数组/],
     ['public/commerce.json', 'shop@r1.png', 'none.png', /图片不存在/],
     ['public/commerce.json', '"amount": 1\n        }\n      }\n    }\n  ]', '"amount": 500\n        }\n      }\n    }\n  ]', /份数过多/],
   ]

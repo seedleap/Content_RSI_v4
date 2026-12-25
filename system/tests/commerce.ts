@@ -197,5 +197,8 @@ export function enableCommerce(cwd:string) {
   edit('src/Game.tsx', "  const score = game.room.me?.score ?? 0\n", "  const score = game.room.me?.score ?? 0\n  const commerce = useCommerce(game, game.view?.purchases)\n")
   edit('src/Game.tsx', '}}>{score}</button></>', `}}>{score}</button>
     <output data-probe-coins>{game.view?.coins ?? 0}</output><output data-probe-crowns>{game.view?.crowns.length ?? 0}</output>
-    <div data-lp-hud><Shop commerce={commerce} /></div></>`)
+    <div data-lp-hud><Shop commerce={commerce} />
+      <button data-probe-spend data-lp-short={(game.view?.coins ?? 0) < 300 ? 'coin_pouch' : undefined} disabled={!commerce.canBuy}
+        className="absolute bottom-0 left-0 rounded-full bg-black/70 px-4 py-3 text-sm text-white"
+        onClick={() => { if ((game.view?.coins ?? 0) < 300) void commerce.buy('coin_pouch') }}>300</button></div></>`)
 }

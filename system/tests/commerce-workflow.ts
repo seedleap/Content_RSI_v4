@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileS
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { verifyShop } from '../workshop/check.ts'
 import { installBase } from '../workshop/foundation.ts'
 import { cleanEnv } from '../workshop/runtime.ts'
 import { enableCommerce } from './commerce.ts'
@@ -18,7 +19,13 @@ try {
   installBase(work)
   writeProbe(cwd)
   enableCommerce(cwd)
+  // 花费按钮在商店外。PROBE_SHORT 把它改成线上出过的两种坏法：余额不够时禁用，或点了没有付款。
   writeFileSync(join(cwd, 'qa/game.mjs'), `export default {
+  short: [page => page.evaluate(broken => {
+    const spend = document.querySelector('[data-lp-short]')
+    if (broken === 'disabled') spend.disabled = true
+    if (broken === 'silent') spend.replaceWith(spend.cloneNode(true))
+  }, process.env.PROBE_SHORT)],
   ledger: page => page.locator('[data-probe-coins]').innerText(),
   screens: [{ name: 'shop', open: async (page, kit) => {
     await kit.tap(page, '[data-lp-shop]')
@@ -35,8 +42,13 @@ try {
   // 模拟平台只活在开发服里。
   assert.doesNotMatch(script, /local_dock|loopit\.local\.uid/)
   assert.ok(!existsSync(join(cwd, 'dist/dock-binding.json')))
-  const reports = await Promise.all(['shop', 'core', 'room', 'layout'].map(name =>
+  const reports = await Promise.all(['core', 'room', 'layout'].map(name =>
     start(process.execPath, ['qa/run.mjs', name], {cwd, env, timeout:110000}).then(r => r.stdout, e => assert.fail(e.stdout + e.stderr))))
   for (const report of reports) console.log(report.split('\n')[0])
-  console.log('内购样例通过：构建和接线检查，本机模拟平台上取消、购买、房间生效、同房隔离、消耗品入档和重进')
+  // 两种坏法共用 shop 的日志文件，与签收依次跑。
+  for (const [broken, expected] of [['disabled', /花费按钮被禁用，买不到 coin_pouch/], ['silent', /没有弹出 coin_pouch 的收银台/]] as const)
+    await assert.rejects(start(process.execPath, ['qa/run.mjs', 'shop'], {cwd, env:{...env, PROBE_SHORT:broken}, timeout:110000}),
+      (e:{stdout:string}) => expected.test(e.stdout))
+  await verifyShop(cwd, new AbortController().signal, console.log)
+  console.log('内购样例通过：构建和接线检查，本机模拟平台上缺币直接购买、取消、购买、房间生效、同房隔离、消耗品入档和重进')
 } finally { rmSync(work, {recursive:true, force:true}) }

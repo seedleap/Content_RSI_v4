@@ -26,7 +26,7 @@ export const pinnedFiles = [
   'backend/src/handler.ts','backend/dock.indexes.json','scripts/check-workshop.mjs',
   // 内购。没开启的作品不引用这些文件，成品不变。
   'src/dock/index.ts','src/dock/bootstrap.ts','src/commerce.ts','server/commerce.ts','server/shared/purchases.ts','server/localDock.mjs',
-  'backend/src/commerce.ts','scripts/commerce.mjs',
+  'backend/src/commerce.ts','scripts/commerce.mjs','qa/suites/shop.mjs',
 ]
 // 固定文件会引用、但内容归作品的文件。旧底座的副本里没有，验收前补上底座默认版，已有的不动。
 const ownedFiles = ['backend/src/extend.ts']
