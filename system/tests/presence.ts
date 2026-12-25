@@ -299,6 +299,17 @@ async function scene(page:Page, own:string, actors:Actor[]) {
   }, {own,actors}, {timeout:8000})
 }
 
+// 昵称在角色脚下，留在屏幕内，不碰右上 200×68 的官方胶囊。
+async function below(page:Page, id:string, {x,y}:Actor) {
+  await page.waitForFunction(({id,x,y}) => {
+    const label = document.querySelector('[data-lp-head="'+id+'"]')!.getBoundingClientRect()
+    const body = document.querySelector('[data-actor="'+id+'"]')!.getBoundingClientRect()
+    return Math.abs(body.left + body.width / 2 - x * innerWidth) < 2 && Math.abs(body.top - y * innerHeight) < 2 &&
+      label.width > 0 && label.top >= body.bottom && label.left >= 0 && label.right <= innerWidth &&
+      (label.right <= innerWidth - 200 || label.top >= 68)
+  }, {id,x,y}, {timeout:8000})
+}
+
 async function move(page:Page, actor:Actor) {
   const {width,height} = page.viewportSize()!
   await page.touchscreen.tap(Math.round(actor.x * width), Math.round(actor.y * height))
@@ -370,6 +381,13 @@ export async function checkSharedScene(cwd:string, home:string) {
       await a.locator('[data-probe-tap]').tap()
       await score(a,2)
       await score(b,1)
+      // 走到右上角，昵称让开官方胶囊并改到脚下。走到左上角，头顶放不下也改到脚下。走回来恢复在头顶。
+      for (const [x,y] of [[.9,.06],[.25,.05]]) {
+        one.x = x
+        one.y = y
+        await move(a,one)
+        await below(a,first,one)
+      }
       one.x = .38
       one.y = .32
       await move(a,one)

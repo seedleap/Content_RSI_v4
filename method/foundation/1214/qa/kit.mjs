@@ -11,9 +11,9 @@ export const root = dirname(dirname(fileURLToPath(import.meta.url)))
 // 封存和签收都不收 .screenshots，截图、拼图和日志只留在工作副本。
 export const out = join(root, '.screenshots', 'qa')
 export const languages = ['en-US', 'zh-CN', 'pt-BR', 'es-ES', 'id-ID']
-// 默认手机与工坊验收用同一个视口。三档尺寸只用于 layout 的布局核对。
+// 默认手机与工坊验收用同一个视口。四档尺寸只用于 layout 的布局核对。
 export const acceptance = [400, 580]
-export const sizes = [[400, 580], [390, 844], [430, 932]]
+export const sizes = [[400, 580], [360, 640], [390, 844], [430, 932]]
 // 改完个别语言后复查时，用 LP_QA_LANGUAGES=en-US,pt-BR 只跑其中几种。
 export function chosenLanguages(value = process.env.LP_QA_LANGUAGES) {
   const picked = (value ?? '').split(',').map(s => s.trim()).filter(Boolean)
@@ -264,7 +264,8 @@ export async function open(name, hooks = {}) {
       await page.screenshot({ path: file, type: 'jpeg', quality: 80 })
       return relative(root, file)
     },
-    // 把多张截图拼成一张对照图。cells 为 { label, image, issue? }，有问题的格子标题标红。
+    // 把多张截图拼成一张对照图。cells 为 { label, image, issue?, capsule? }，有问题的格子标题标红。
+    // capsule 是官方胶囊在截图里的位置，按宽高比例给出，画成虚线框。
     async sheet(label, cells, columns) {
       const count = sheetColumns(cells.length, columns)
       const page = await browser.newPage({ viewport: { width: count * 320 + 8, height: 600 } })
@@ -272,10 +273,13 @@ export async function open(name, hooks = {}) {
         await page.setContent('<style>body{margin:4px;background:#111;font:12px/1.5 system-ui,sans-serif;color:#fff}' +
           'main{display:grid;grid-template-columns:repeat(' + count + ',320px);align-items:start}figure{margin:0}' +
           'figcaption{padding:1px 4px;background:#000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
-          'figcaption.bad{background:#b00020}img{display:block;width:320px}</style><main>' +
+          'figcaption.bad{background:#b00020}img{display:block;width:320px}div{position:relative;overflow:hidden}' +
+          'i{position:absolute;box-sizing:border-box;border:2px dashed #ff2bd6;background:#ff2bd626;color:#fff;' +
+          'font:700 11px/1.3 system-ui,sans-serif;text-shadow:0 0 3px #000,0 0 3px #000;padding:1px 4px}</style><main>' +
           cells.map(cell => '<figure><figcaption' + (cell.issue ? ' class="bad"' : '') + '>' +
-            escape(cell.label + (cell.issue ? ' · ' + cell.issue : '')) + '</figcaption><img src="data:image/jpeg;base64,' +
-            cell.image.toString('base64') + '"></figure>').join('') + '</main>')
+            escape(cell.label + (cell.issue ? ' · ' + cell.issue : '')) + '</figcaption><div><img src="data:image/jpeg;base64,' +
+            cell.image.toString('base64') + '">' + (cell.capsule ? '<i style="' + Object.entries(cell.capsule)
+              .map(([side, part]) => side + ':' + part * 100 + '%').join(';') + '">官方胶囊</i>' : '') + '</div></figure>').join('') + '</main>')
         await page.waitForFunction(() => [...document.images].every(image => image.complete))
         const file = join(out, label + '.jpg')
         await page.locator('main').screenshot({ path: file, type: 'jpeg', quality: 78 })

@@ -10,6 +10,7 @@ const spawn = (seat: number): Pose => ({
 
 export function SharedScene({ game }: { game: Session }) {
   const local = useRef<Pose>()
+  const scene = useRef<HTMLDivElement>(null)
   const [route] = useState(createRoute<Pose>)
   useEffect(() => game.onInputReset(route.cancel), [game.onInputReset, route])
   // 试玩站在哪，首次入座就从哪开始。随机错开，避免同时进来的人叠在一起。
@@ -40,6 +41,7 @@ export function SharedScene({ game }: { game: Session }) {
       })
       publishPose(own)
       for (const id of displayed.keys()) if (!actors.current.has(id)) displayed.delete(id)
+      const tall = 46 / (scene.current?.clientHeight || Infinity)
       const heads = room.players.map(p => {
         // 底座已按对方的节奏回放位置，直接画，不再叠加缓动。
         const pose = p.sessionId === me.sessionId ? own : poses?.get(p.sessionId) ?? spawn(p.seat)
@@ -51,7 +53,7 @@ export function SharedScene({ game }: { game: Session }) {
           actor.style.top = y * 100 + '%'
           displayed.set(p.sessionId, { ...pose })
         }
-        return { sessionId: p.sessionId, x, y }
+        return { sessionId: p.sessionId, x, y, foot: y + tall }
       })
       presence.draw(room, heads)
     }
@@ -66,7 +68,7 @@ export function SharedScene({ game }: { game: Session }) {
   // 未入座时只画本地角色，后台预加载时也先画好。首次读档期间可继续移动，转正式后接着走。
   const preloading = game.preview && game.paused
   const players = showPlayers ? game.room.players : game.canMove || preloading ? [{sessionId: undefined}] : []
-  return <div style={{position:'absolute',inset:0}} onPointerDown={e => {
+  return <div ref={scene} style={{position:'absolute',inset:0}} onPointerDown={e => {
     if (!game.canMove) return
     const r = e.currentTarget.getBoundingClientRect()
     const target = {

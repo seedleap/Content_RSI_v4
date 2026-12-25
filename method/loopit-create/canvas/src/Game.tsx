@@ -49,7 +49,7 @@ export function Game({game}:{game:Session}) {
         const pose=own ? me : snap?.poses?.get(p.sessionId)
         if(!pose)continue
         if(!own)paint(ctx,pose.x*width,pose.y*height,false)
-        heads.push({sessionId:p.sessionId,x:pose.x,y:pose.y-24/height})
+        heads.push({sessionId:p.sessionId,x:pose.x,y:pose.y-24/height,foot:pose.y+24/height})
       }
       g.presence.draw(snap?.room,heads)
       if(!g.paused){
