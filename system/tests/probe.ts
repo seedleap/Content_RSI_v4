@@ -247,7 +247,7 @@ export function Game({ game }: { game: Session }) {
   }, [score, game])
   return <><SharedScene game={game} /><button data-probe-tap data-lp-core="tap"
     data-probe-total={game.room.players.reduce((n, p) => n + p.score, 0)}
-    style={{position:"relative", minWidth:44, minHeight:44}}
+    style={{position:"absolute", top:"calc(var(--safe-top) + 8px)", left:8, minWidth:44, minHeight:44}}
     disabled={!game.canAct} onClick={() => { game.send('tap') }}>{score}</button></>
 }
 `)
