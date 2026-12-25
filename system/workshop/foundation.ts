@@ -1,15 +1,15 @@
 import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { copySource, digestSource, repo, sha } from './files.ts'
-import { hasPublishedFoundation } from './publishedFoundation.ts'
 
-const base = join(repo,'method/foundation/1214')
+export const base = join(repo,'method/foundation/1214')
 
 export function checkFoundation(dir:string) {
   for (const name of ['INTEGRATION.md','server/rules.ts','server/dev.mjs',
     'src/continuity.ts','src/prejoinPractice.ts','src/RoomNotice.tsx','src/startupTiming.ts',
     'server/presence.ts','server/shared/pose.ts','src/presence.ts',
-    'server/cloudSave.ts','backend/src/handler.ts','backend/dock.indexes.json']) {
+    'server/cloudSave.ts','server/commerce.ts','src/commerce.ts','src/dock/index.ts',
+    'backend/src/handler.ts','backend/src/extend.ts','backend/src/commerce.ts','backend/dock.indexes.json']) {
     if (!lstatSync(join(dir,name),{throwIfNoEntry:false})?.isFile()) throw new Error('1214 底座缺少 '+name)
   }
 }
@@ -24,73 +24,53 @@ export const pinnedFiles = [
   'server/game.ts','server/presence.ts','server/cloudSave.ts','server/cloudSave.test.ts',
   'server/dev.mjs','server/room/dock.ts','server/room/foundation.ts','server/room/persist.ts','server/shared/pose.ts',
   'backend/src/handler.ts','backend/dock.indexes.json','scripts/check-workshop.mjs',
+  // 内购。没开启的作品不引用这些文件，成品不变。
+  'src/dock/index.ts','src/dock/bootstrap.ts','src/commerce.ts','server/commerce.ts','server/shared/purchases.ts','server/localDock.mjs',
+  'backend/src/commerce.ts','scripts/commerce.mjs',
 ]
+// 固定文件会引用、但内容归作品的文件。旧底座的副本里没有，验收前补上底座默认版，已有的不动。
+const ownedFiles = ['backend/src/extend.ts']
 const fingerprint = (dir:string, name:string) => {
   const file = join(dir,name)
   return lstatSync(file,{throwIfNoEntry:false})?.isFile() ? sha(readFileSync(file)) : undefined
 }
 const changedPinned = (dir:string, reference=base) => pinnedFiles.filter(name => fingerprint(dir,name) !== fingerprint(reference,name))
-// 10f83fa（SDK retry 更新前）的完整 1214 固定文件集合。只在改版时接受已经核过
-// 正式回执和源码摘要的 current；按整套匹配，不能逐文件混用两个底座。
-const beforeSdkRetry='40ab382efd9376b9f01a8c55ee12d10ccdb4537a1dbe58789668cf04a04c85c3'
-const previousEvents='9325b62e71ff8e28e15b9bf13900ec5a7563903dd076ef320535cebac01db88f'
-const positiveOnly='77c075507ad9a0892ba2aaca535f3a012cf940cf47e8e911e5be025fa5116627'
-const pairedRoom='119d39e3a9b5f1d854648782e87e2e23543715215ba34e5b4a172d0bd6ba4f32'
-const priorEvents=[previousEvents,positiveOnly,pairedRoom]
-const older=(hash?:string)=>!!hash && priorEvents.includes(hash)
 const events='src/events.ts'
-function forward(from:string, to:string) {
-  const i=priorEvents.indexOf(fingerprint(from,events)??'')
-  const target=fingerprint(to,events)
-  return i>=0 && !!target && (target===fingerprint(base,events) || priorEvents.indexOf(target)>i)
+// 已签收作品里仍在用的通用埋点旧版。基于这些作品新建改版时，只有这一个文件换成现行版。
+const priorEvents=[
+  'a13a75b9834a5860ad160d05889be0dd386035ec3d487528cceda7b3179dfc4a',
+  '9325b62e71ff8e28e15b9bf13900ec5a7563903dd076ef320535cebac01db88f',
+  '77c075507ad9a0892ba2aaca535f3a012cf940cf47e8e911e5be025fa5116627',
+]
+const outdated=(dir:string,file=events)=>priorEvents.includes(fingerprint(dir,file)??'')
+export function upgradeEvents(work:string,file=events) {
+  if(!outdated(work,file))return false
+  copyFileSync(join(base,events),join(work,file))
+  return true
 }
-// Only the known events file can be upgraded on a previously signed full foundation.
-function revisionReference(current?:string) {
-  if(!current)return base
-  const hash=fingerprint(current,events)
-  if(!older(hash) && hash!==fingerprint(base,events))return base
-  const digest=sha(JSON.stringify(pinnedFiles.map(name=>[name,name===events?previousEvents:fingerprint(current,name)])))
-  return digest===beforeSdkRetry || changedPinned(current).every(n=>n===events) ? current : base
-}
-export function upgradeOutcomeEvents(work:string, file=events) {
-  if(older(fingerprint(work,file)))copyFileSync(join(base,events),join(work,file))
-}
-// Called only while creating a fresh revision of the verified current source.
-// Restores, imported services and already open candidates keep their exact pins.
-export function upgradeRevisionEvents(work:string,current:string) {
-  if (older(fingerprint(current,events)) && revisionReference(current)===current &&
-      !changedPinned(work,current).length) upgradeOutcomeEvents(work)
-}
-// Only selects which signed archive to compare against. Never accepts a loose events.ts replacement.
-export function previousEventSet(work:string,current:string){
-  return forward(work,current) &&
-    revisionReference(current)===current && changedPinned(work,current).every(name=>name===events)
-}
-export function assertPinned(dir:string, current?:string) {
-  const ref=revisionReference(current)
-  // Some imported releases have an independently verified service implementation.
-  // Keep the standard client, workshop and dev server pins. Never assemble a base
-  // out of individual historical files or carry the event upgrade into this path.
-  if (current && current!==base && ref===base) {
-    const diff=changedPinned(current)
-    const services=(name:string)=>name.startsWith('backend/') ||
-      (name.startsWith('server/') && name!=='server/dev.mjs')
-    if (diff.some(services) && diff.every(n=>services(n) || (n===events && older(fingerprint(current,n))))) {
-      const changed=pinnedFiles.filter(n=>!fingerprint(current,n) || fingerprint(dir,n)!==fingerprint(current,n))
-      if(changed.length)throw new Error('1214 底座缺少或改动了 '+changed.join('、')+'。请核对原签收版本')
-      if (!hasPublishedFoundation(current,dir))throw new Error('1214 底座缺少或改动了 '+diff.join('、')+'。历史签收、回拉记录或服务文件未通过核验')
-      return
-    }
+// 固定文件整套与现行底座一致，或整套与 signed 一致，不能逐个文件混用。signed 是调用方已核对摘要和
+// 正式回执的签收快照。快照用的是埋点旧版时，候选可以换成现行版。
+export function assertPinned(dir:string, signed?:string) {
+  let changed=changedPinned(dir)
+  if(signed && changed.length){
+    const upgraded=outdated(signed) && !changed.includes(events)
+    const rest=changedPinned(dir,signed).filter(name=>!(upgraded && name===events))
+    if(rest.length<changed.length)changed=rest
   }
-  const changed = changedPinned(dir,ref).filter(n=>!(n===events && ref===current && forward(ref,dir)))
+  // 现行后端入口会引用这些文件，缺了要到部署时才报错。沿用旧版整套的作品不引用。
+  else if(!changed.length){
+    const lost=ownedFiles.filter(name=>!fingerprint(dir,name))
+    if(lost.length)throw new Error('缺少 '+lost.join('、')+'，请从底座放回默认版')
+  }
   if (changed.length) throw new Error('1214 底座缺少或改动了 '+changed.join('、')+'。这些文件须与底座原版一致，本作改动请写在 Game.tsx、view.ts、rules.ts 等玩法文件中')
 }
-// 验收前由工坊把改动过的固定文件放回原版，再照常验收，不单独派发返修。
+// 验收前由工坊把改动过的固定文件放回原版，再照常验收，不单独占用返修。
 // 只沿真实目录逐级进入，原位置的软链接或目录只删除该项，不会写到副本以外。
 export function restorePinned(dir:string) {
   if (!lstatSync(dir).isDirectory()) throw new Error('工作副本不是普通目录')
   const changed = changedPinned(dir)
-  for (const name of changed) {
+  const absent = ownedFiles.filter(name=>!lstatSync(join(dir,name),{throwIfNoEntry:false}))
+  for (const name of [...changed,...absent]) {
     let folder = dir
     for (const part of dirname(name).split('/')) {
       folder = join(folder,part)
@@ -102,7 +82,7 @@ export function restorePinned(dir:string) {
     copyFileSync(join(base,name),join(dir,name))
   }
   assertPinned(dir)
-  return changed
+  return [...changed,...absent]
 }
 
 export function foundationDigest() {

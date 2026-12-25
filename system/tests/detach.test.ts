@@ -8,10 +8,11 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { repo } from '../workshop/files.ts'
 import { progress, writer } from '../workshop/progress.ts'
+import { fakeHub } from './fake-hub.ts'
 import { fakeReview } from './fake-review.ts'
 
 // make/resume --detach 和 wait。会话是替身：每个回合停在闸门前，测试放行后才结束，
-// 以此模拟长时间的制作。盲玩需要 pnpm，沙盒里没有，续作会在那里按本机环境问题停下。
+// 以此模拟长时间的制作。盲玩需要 pnpm，沙盒里没有，开启盲玩的作品续作会在那里按本机环境问题停下。
 const id='game_1217_0001'
 const url='https://example.org/review'
 const cliFile=join(repo,'system/cli.ts')
@@ -25,25 +26,20 @@ function sandbox(t:TestContext) {
   const review=fakeReview(profile,join(home,'probe.json'))
   const env:Record<string,string>={HOME:home,PATH:home,TMPDIR:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
     CONTENT_RSI_V4_REVIEW_PROFILE:profile}
-  writeFileSync(join(home,'codex'),`#!${process.execPath}
-const fs = require('node:fs'), args = process.argv.slice(2)
-// 不支持压缩：工坊记一笔后照常接入。
-if (args[0]==='app-server') process.exit(0)
-fs.readFileSync(0,'utf8')
-fs.appendFileSync(__dirname+'/calls',(args.includes('resume')?'resume':'new')+'\\n')
-const turn = fs.readFileSync(__dirname+'/calls','utf8').trim().split('\\n').length
-console.log(JSON.stringify({type:'thread.started',thread_id:'11111111-2222-3333-4444-555555555555'}))
-const viewer=(args.find(a=>a.startsWith('mcp_servers.content_rsi_review.env='))||'').match(/CONTENT_RSI_V4_REVIEW_RECORD=("[^"]*")/)
-if (viewer) fs.appendFileSync(JSON.parse(viewer[1]),JSON.stringify({tool:'review_watch',frames:6,from:0,to:60,duration:60})+'\\n')
-const gate = __dirname+'/go-'+turn
+  fakeHub(home,`
+fs.appendFileSync(home+'/calls',args[0]+'\\n')
+const turn = fs.readFileSync(home+'/calls','utf8').trim().split('\\n').length
+const id='11111111-2222-3333-4444-555555555555'
+started(id)
+look(6)
+const gate = home+'/go-'+turn
 ;(function hold() {
   if (!fs.existsSync(gate)) return setTimeout(hold,40)
   if (fs.readFileSync(gate,'utf8')==='drop') process.exit(3)
   if (!fs.existsSync('loopit')) fs.writeFileSync('index.html','<p>game</p>')
-  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'done'}}))
-  console.log(JSON.stringify({type:'turn.completed'}))
+  finished(id,'done')
 })()
-`,{mode:0o700})
+`)
   const pids:number[]=[]
   t.after(()=>{
     for (const pid of pids) try { process.kill(pid,'SIGKILL') } catch { /* 已退出 */ }
@@ -82,7 +78,7 @@ const gate = __dirname+'/go-'+turn
 test('make --detach hands the production to a background process that outlives its caller, and wait returns each milestone once', {skip:process.platform==='win32'}, async t=>{
   const {home,game,env,cli,json,waiting,release,gone,track}=sandbox(t)
   // The caller is its own process group, like a tool call that is cleaned up when it returns.
-  const caller=spawn(process.execPath,['--experimental-strip-types',cliFile,'make',url,'--local-only','--id',id,'--detach'],
+  const caller=spawn(process.execPath,['--experimental-strip-types',cliFile,'make',url,'--local-only','--blind','--id',id,'--detach'],
     {cwd:home,env,detached:true,stdio:['ignore','pipe','pipe']})
   let printed=''
   caller.stdout.on('data',chunk=>{printed+=chunk})
@@ -132,7 +128,7 @@ test('make --detach hands the production to a background process that outlives i
   const two=await failed.done
   assert.equal(two.running,false)
   assert.deepEqual(two.milestones.map((m:{action:string})=>m.action),['blocked'])
-  assert.match(two.milestones[0].problem,/codex 退出 3/)
+  assert.match(two.milestones[0].problem,/Claude 回合未完成 .*退出 3/)
   assert.equal(two.result.status,'blocked')
   assert.equal(two.result.resume,'npm run -s v4 -- resume '+id)
   await gone(pid)
@@ -149,6 +145,7 @@ test('make --detach hands the production to a background process that outlives i
   cli(1,'wait','..')
 
   // resume --detach continues in the background the same way and appends to the same numbering.
+  // It needs no option of its own: the blind play chosen at make still comes after the integration.
   const again=json(0,'resume',id,'--detach')
   assert.equal(again.running,true)
   assert.equal(again.seq,two.seq)
@@ -156,18 +153,51 @@ test('make --detach hands the production to a background process that outlives i
   const actions:string[]=[]
   let cursor=two.seq, last
   release(3)
-  release(4)
   do {
     last=await waiting(cursor).done
     actions.push(...last.milestones.map((m:{action:string})=>m.action))
     cursor=last.seq
   } while (last.running)
-  assert.deepEqual(actions,['multiplayer','integrate','blocked'])
+  assert.deepEqual(actions,['integrate','blocked'])
   assert.match(last.result.problem,/盲玩所需的本机环境异常/)
-  assert.deepEqual(readFileSync(join(home,'calls'),'utf8').trim().split('\n'),['new','resume','resume','resume'])
+  assert.deepEqual(readFileSync(join(home,'calls'),'utf8').trim().split('\n'),['run','reply','reply'])
   await gone(again.pid)
   assert.equal(progress(game).seq,cursor)
 })
+
+// 默认和 --no-blind 建档的作品，后台制作和后台续作都从接入直接进入验收。替身成品缺少交付文件，返修一次后停下。
+for (const choice of [[],['--no-blind']]) {
+  test('a background production made with '+(choice[0] ?? 'no blind option')+' is never played blind, also after a background resume', {skip:process.platform==='win32'}, async t=>{
+    const {home,game,json,waiting,release,gone,track}=sandbox(t)
+    release(1)
+    release(2,'drop')
+    const first=json(0,'make',url,'--local-only',...choice,'--id',id,'--detach')
+    track(first.pid)
+    const follow=async (cursor:number)=>{
+      const actions:string[]=[]
+      for (;;) {
+        const seen=await waiting(cursor).done
+        actions.push(...seen.milestones.map((m:{action:string})=>m.action))
+        cursor=seen.seq
+        if (!seen.running) return {actions,seen}
+      }
+    }
+    const dropped=await follow(first.seq)
+    assert.deepEqual(dropped.actions,['prototype','blocked'])
+    assert.ok(!('blind' in JSON.parse(readFileSync(join(game,'method.json'),'utf8'))))
+    await gone(first.pid)
+    release(3)
+    release(4)
+    const again=json(0,'resume',id,'--detach')
+    track(again.pid)
+    const {actions,seen}=await follow(again.seq)
+    assert.deepEqual(actions,['integrate','repair-started','repair','failed'])
+    assert.equal(seen.result.blind,undefined)
+    assert.doesNotMatch(readFileSync(join(game,'runs.jsonl'),'utf8'),/"action":"blind/)
+    assert.deepEqual(readFileSync(join(home,'calls'),'utf8').trim().split('\n'),['run','reply','reply','reply'])
+    await gone(again.pid)
+  })
+}
 
 test('a detached production stops on SIGTERM as an interruption, and a quick refusal is reported by --detach itself', {skip:process.platform==='win32'}, async t=>{
   const {home,game,env,json,waiting,gone,track}=sandbox(t)
@@ -204,7 +234,7 @@ test('a detached production stops on SIGTERM as an interruption, and a quick ref
   assert.match(json(0,'wait',id,'--after',String(after.seq)).background.problem,/后台进程异常退出/)
 })
 
-test('milestones are numbered by ledger line, skip routine rows and fold a failed check into its repair',t=>{
+test('milestones are numbered by ledger line, skip routine rows and fold a first failed check into its repair',t=>{
   const dir=realpathSync(mkdtempSync(join(tmpdir(),'v4-progress-')))
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
   assert.deepEqual(progress(dir),{seq:0,milestones:[]})
@@ -219,13 +249,9 @@ test('milestones are numbered by ledger line, skip routine rows and fold a faile
   assert.equal(all.seq,rows.length)
   assert.deepEqual(all.milestones.map(m=>[m.seq,m.action]),[[5,'prototype'],[8,'multiplayer'],[11,'integrate'],[13,'blind'],[14,'blind-reply'],
     [17,'repair-started'],[18,'repair'],[21,'accepted']])
-  assert.deepEqual(all.milestones[5],{seq:17,action:'repair-started',text:'验收未通过，交原会话返修',at:'2026-12-19T00:00:00.000Z',minutes:2,
+  assert.deepEqual(all.milestones[5],{seq:17,action:'repair-started',text:'首次验收未通过，交原会话返修',at:'2026-12-19T00:00:00.000Z',minutes:2,
     problem:'首个核心操作回放未通过'})
   assert.deepEqual(progress(dir,14).milestones.map(m=>m.action),['repair-started','repair','accepted'])
-  // Later repairs say which one they are.
-  writeFileSync(join(dir,'runs.jsonl'),[...rows.slice(0,16),row('repair-started',{repairs:2,problem:'x'}),row('repair',{repairs:2})].join('\n')+'\n')
-  assert.deepEqual(progress(dir,14).milestones.map(m=>m.text),['验收未通过，交原会话返修（第 2 次返修）','返修完成，开始复验（第 2 次返修）'])
-  writeFileSync(join(dir,'runs.jsonl'),rows.join('\n')+'\n')
   // Seen alone, the failed check is reported as it stands.
   assert.deepEqual(progress(dir,15).milestones.map(m=>m.action),['repair-started','repair','accepted'])
   writeFileSync(join(dir,'runs.jsonl'),rows.slice(0,16).join('\n')+'\n')

@@ -1,6 +1,7 @@
 // Optional end-to-end check. Installs the actual foundation in a temporary
 // directory and adds a tiny input, so the untouched template cannot pass.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -36,22 +37,36 @@ function mockCover(args:string[], prompt:string) {
 const blindThread = '33333333-3333-3333-3333-333333333333'
 export const blindReport = '1. 首屏只有一个数字按钮，不知道它的作用，建议加一句提示。\n2. 按钮偏小，建议放大。'
 async function mockBlind(args:string[], prompt:string, url:string, turns:string) {
-  assert.equal(args[args.indexOf('--sandbox') + 1], 'danger-full-access')
-  assert.ok(!args.includes('resume'), '盲玩必须新开会话')
-  assert.ok(!args.some(a => a.startsWith('mcp_servers.content_rsi_')), '盲玩会话不应看测评')
+  assert.equal(args[0],'run', '盲玩必须新开会话')
   assert.equal(prompt, readFileSync(join(repo, 'method/prompts/blind.md'), 'utf8').trim())
   assert.deepEqual(readdirSync(process.cwd()), [])
   const page = await fetch(url)
   assert.equal(page.status, 200)
   assert.match(await page.text(), /<title>Loopit Playable Project<\/title>/)
   appendFileSync(turns, 'blind\n')
-  console.log(JSON.stringify({type:'thread.started',thread_id:blindThread}))
-  completeTurn(blindReport)
+  started(blindThread)
+  completeTurn(blindReport,blindThread)
 }
 
-function completeTurn(text:string) {
+function started(sessionId:string) {
+  console.error(JSON.stringify({event:'started',sessionId,termId:'test:'+sessionId}))
+}
+function completeTurn(text:string, sessionId?:string) {
+  if(sessionId)return console.log(JSON.stringify({ok:true,status:'completed',sessionId,result:text},null,2))
   console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}))
   console.log(JSON.stringify({type:'turn.completed'}))
+}
+
+// The cover is the only turn that runs on Codex. Every other turn is mockOpus below.
+export function mockCodex() {
+  const args=process.argv.slice(2)
+  assert.equal(args[args.indexOf('-m') + 1], 'gpt-6.3-astra')
+  assert.ok(args.includes('model_reasoning_effort="max"'))
+  assert.equal(args[args.indexOf('--sandbox') + 1], 'workspace-write')
+  const drawn = mockCover(args, readFileSync(0, 'utf8'))
+  appendFileSync(join(dirname(process.argv[1]),'turns.log'), 'cover\n')
+  console.log(JSON.stringify({type:'thread.started',thread_id:drawn.thread}))
+  return completeTurn(drawn.text)
 }
 
 // The workflow fixture must resume the original thread for integration and repair.
@@ -60,52 +75,32 @@ function completeTurn(text:string) {
 // of the work is on disk: the machine dies, the connection drops or Ctrl+C reaches
 // the CLI. Only `resume` may finish the round: same thread, same workspace, and the
 // original request after a continuation note. A finished round is never sent again.
-export function mockCodex(review:string) {
+export function mockOpus(review:string,root:string) {
   const args = process.argv.slice(2)
-  // 不模拟上下文压缩：工坊记一笔后照常接入。
-  if (args[0] === 'app-server') process.exit(0)
-  const prompt = readFileSync(0, 'utf8')
-  const resume = args.indexOf('resume')
+  if(args[0]==='stop')return
+  const input=readFileSync(0,'utf8')
+  const at=input.indexOf('\n\n')
+  const instructions=input.slice(0,at),prompt=input.slice(at+2)
+  const resume = args.indexOf('--session')
   const work = process.cwd()
-  const root = dirname(process.argv[1])
-  const game = args.find(a => a.startsWith('developer_instructions='))?.match(/试玩的游戏已在本机运行：(http:\/\/\S+) 。/)?.[1]
-  if (game) return mockBlind(args, prompt, game, join(root, 'turns.log'))
-  assert.equal(args[args.indexOf('-C') + 1], '.')
-  assert.equal(args[args.indexOf('-m') + 1], 'gpt-6.3-astra')
-  assert.ok(args.includes('model_reasoning_effort="max"'))
-  assert.ok(args.includes('agents.default_subagent_model="gpt-6.3-astra"'))
-  assert.ok(args.includes('agents.default_subagent_reasoning_effort="max"'))
-  assert.ok(!args.includes(work))
+  assert.equal(args[args.indexOf('--cwd')+1],work)
+  assert.equal(args[args.indexOf('--model')+1],'claude-opus-5-6')
+  assert.equal(args[args.indexOf('--effort')+1],'xhigh')
+  assert.equal(args[0],resume>=0?'reply':'run')
+  assert.ok(instructions.endsWith('请不要查看当前工作目录以外的文件。'))
+  const game=instructions.match(/试玩地址 (http:\/\/localhost:\d+\/)/)?.[1]
+  if(game)return mockBlind(args,prompt,game,join(root,'turns.log'))
   const template = (phase:string) => readFileSync(join(repo, 'method/prompts', phase + '.md'), 'utf8')
   const thread = '11111111-1111-1111-1111-111111111111'
   const project = join(work, 'loopit')
   const component = join(project, 'src/Game.tsx')
   const turns = join(root, 'turns.log')
-  const viewer = args.find(a => a.startsWith('mcp_servers.content_rsi_review.env='))
-  if (args.some(a => a.startsWith('--image='))) {
-    assert.equal(viewer, undefined, '封面会话不应持有测评工具')
-    assert.equal(args[args.indexOf('--sandbox') + 1], 'workspace-write')
-    const drawn = mockCover(args, prompt)
-    appendFileSync(turns, 'cover\n')
-    console.log(JSON.stringify({type:'thread.started',thread_id:drawn.thread}))
-    return completeTurn(drawn.text)
-  }
-  const instructions = args.find(a => a.startsWith('developer_instructions='))
-  assert.ok(instructions, '缺少调度说明')
-  // Writing rounds run without a sandbox and pick their own tools to play the build.
-  assert.equal(args[args.indexOf('--sandbox') + 1], 'danger-full-access')
-  assert.ok(instructions.endsWith('请不要查看当前工作目录以外的文件。"'))
-  for (const key of ['PLAYWRIGHT_HEADLESS_SHELL', 'npm_config_cache', 'npm_config_store_dir'])
-    assert.equal(process.env[key], undefined, key)
   const firstRound = !instructions.includes('封存')
-  // Every writing turn, resumed or not, can look at the original review again.
-  assert.ok(viewer?.includes('CONTENT_RSI_V4_REVIEW_URL=' + JSON.stringify(review)), '制作回合应能观看测评')
-  // Stands in for the viewer: round one received frames of the review.
-  const record = viewer!.match(/CONTENT_RSI_V4_REVIEW_RECORD=("[^"]*")/)?.[1]
-  assert.ok(record, '观看工具缺少记录位置')
-  if (firstRound) appendFileSync(JSON.parse(record), JSON.stringify({tool: 'review_watch', frames: 12, from: 0, to: 60, duration: 75}) + '\n')
+  const viewer=instructions.match(/node (\.tmp\/[^ ]+review.mjs)/)?.[1]
+  assert.ok(viewer && existsSync(viewer),'制作回合应能观看测评')
+  if(firstRound)execFileSync(process.execPath,[viewer,'frame','2','1'])
   // Only a repair quotes the failed check, also when it is resumed.
-  const phase = firstRound ? 'create' : !existsSync(project) ? 'multiplayer' : prompt.includes('在原接入范围内修复以下验收问题') ? 'repair'
+  const phase = firstRound ? 'create' : prompt.includes('在原接入范围内修复以下验收问题') ? 'repair'
     : prompt.includes('试玩会话 ID：') ? 'reply' : 'integrate'
   const earlier = (existsSync(turns) ? readFileSync(turns, 'utf8').split('\n') : []).filter(l => l.split(' ')[0] === phase)
   assert.ok(earlier.every(line => line.includes(' ')), phase + ' 已完成，不应再次派发')
@@ -131,18 +126,13 @@ export function mockCodex(review:string) {
       assert.equal(readFileSync('index.html', 'utf8'), '<p>draft</p>')
     } else {
       assert.ok(resume < 0)
-      assert.deepEqual(readdirSync(work), [])
+      assert.deepEqual(readdirSync(work), ['.tmp'])
       assert.equal(prompt, template('create').replace('{{review_url}}', review))
     }
     writeFileSync('index.html', stop ? '<p>draft</p>' :
       '<button>0</button><script>document.querySelector("button").onclick=e=>e.target.innerText++</script>')
-  } else if (phase === 'multiplayer') {
-    // The same session, the prototype copy and the round's own prompt. Nothing about the platform yet.
-    assert.equal(args[resume + 1], thread)
-    assert.equal(prompt, template('multiplayer').trim())
-    assert.doesNotMatch(prompt + instructions, /loopit|1214|底座|INTEGRATION|接入/i)
-    assert.deepEqual(readdirSync(work), ['index.html'])
-    writeFileSync('lan.mjs', 'export {}')
+    // Round one already hands in a LAN game. Integration follows with no round in between.
+    if (!stop) writeFileSync('lan.mjs', 'export {}')
   } else {
     assert.equal(args[resume + 1], thread)
     assert.ok(!prompt.includes(review))
@@ -174,9 +164,9 @@ export function mockCodex(review:string) {
     }
   }
   appendFileSync(turns, phase + (stop ? ' ' + stop : '') + '\n')
-  console.log(JSON.stringify({type:'thread.started',thread_id:thread}))
+  started(thread)
   if (stop) return interrupt(join(root, 'games'), thread, stop)
-  completeTurn('Local fixture ' + phase)
+  completeTurn('Local fixture ' + phase,thread)
 }
 
 // Wait until the CLI has recorded the session, then crash it, drop the stream or press Ctrl+C.
@@ -236,45 +226,19 @@ export function Game({ game }: { game: Session }) {
     if (score === 2) game.milestone('pair')
   }, [score, game])
   return <><SharedScene game={game} /><button data-probe-tap data-lp-core="tap"
+    data-probe-total={game.room.players.reduce((n, p) => n + p.score, 0)}
     style={{position:"relative", minWidth:44, minHeight:44}}
-    disabled={!game.canAct} onClick={() => {
-      game.setName(game.room.me?.seat === 0 ? '松果🍃' : 'Orbit')
-      game.send('tap')
-    }}>{score}</button></>
+    disabled={!game.canAct} onClick={() => { game.send('tap') }}>{score}</button></>
 }
 `)
-  writeFileSync(testPath, `import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
-import { test } from 'node:test'
-import { setTimeout as delay } from 'node:timers/promises'
-import { Server } from '@colyseus/core'
-import { WebSocketTransport } from '@colyseus/ws-transport'
-import { Client } from '@colyseus/sdk'
-import { gamePlugin } from './game.js'
-import { ROOM_NAME } from './rules.js'
+  writeFileSync(testPath, `import { test } from 'node:test'
+import { openRoom, until } from './tests/kit.js'
 
 test('two clients see both server-side scores', { timeout: 15000 }, async t => {
-  const http = createServer()
-  const server = new Server({ transport: new WebSocketTransport({ server: http }), greet: false, gracefullyShutdown: false })
-  gamePlugin.registerRooms(server)
-  await server.listen(0, '127.0.0.1')
-  t.after(() => server.gracefullyShutdown(false))
-  const addr = http.address()
-  assert.ok(addr && typeof addr !== 'string')
-  const endpoint = 'ws://127.0.0.1:' + addr.port
-  const a = await new Client(endpoint).joinOrCreate(ROOM_NAME)
-  const b = await new Client(endpoint).joinById(a.roomId)
-  const waitFor = async (ok: () => boolean) => {
-    const end = Date.now() + 5000
-    while (!ok()) {
-      assert.ok(Date.now() < end, 'state did not synchronize')
-      await delay(30)
-    }
-  }
-  await waitFor(() => [a,b].every(c => c.state?.phase === 'playing' && c.state.players?.size === 2))
+  const room = await openRoom(t), [a, b] = await room.pair()
   a.send('input', 'tap')
   b.send('input', 'tap')
-  await waitFor(() => [a,b].every(c => [a,b].every(p => c.state.players.get(p.sessionId)?.score === 1)))
+  await until(() => [a,b].every(c => [a,b].every(p => c.state.players.get(p.sessionId)?.score === 1)), 'scores did not synchronize')
   await Promise.all([a.leave(), b.leave()])
 })
 `, { flag: 'wx' })

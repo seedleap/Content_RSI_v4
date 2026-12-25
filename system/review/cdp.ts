@@ -37,7 +37,7 @@ export function chromeBinary() {
 type Handler = (params:any, sessionId?:string) => void
 type Pending = {ok:(v:any)=>void, fail:(e:Error)=>void, timer:NodeJS.Timeout}
 
-// A small flat-session CDP client. In use it drives only the workshop's own Chrome,
+// A small flat-session CDP client. It drives only the workshop's own Chrome,
 // started by launch() and spoken to over a private pipe, so no other process can join.
 export class Chrome {
   private next = 1
@@ -81,7 +81,7 @@ export class Chrome {
 
   // Start Chrome on the workshop profile. Only one Chrome can hold a profile, and a second
   // one started with a debugging pipe exits with code 21 instead of handing over to the first.
-  static async launch(profile:string, opts:{headless:boolean, url?:string, timeout?:number}) {
+  static async launch(profile:string, opts:{headless:boolean, url?:string}) {
     const binary = chromeBinary()
     mkdirSync(profile, {recursive: true, mode: 0o700})
     const args = ['--remote-debugging-pipe', '--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check',
@@ -121,7 +121,7 @@ export class Chrome {
     out.on('error', () => {})
     void exited.then(() => chrome.lost())
     const started = await Promise.race([
-      chrome.send<{userAgent:string}>('Browser.getVersion', {}, undefined, opts.timeout ?? 30000).catch((e:Error) => e),
+      chrome.send<{userAgent:string}>('Browser.getVersion').catch((e:Error) => e),
       exited.then(code => code),
     ])
     if (started instanceof Error || typeof started !== 'object' || !started) {
@@ -131,20 +131,6 @@ export class Chrome {
         : '无法启动工坊浏览器' + (code === null ? '' : '（Chrome 退出码 ' + code + '）') + '：' + binary)
     }
     if (opts.headless && /HeadlessChrome\//.test(started.userAgent)) chrome.userAgent = started.userAgent.replace('HeadlessChrome/', 'Chrome/')
-    return chrome
-  }
-
-  // Tests attach an observer to the Chrome a launch started with an extra debugging port.
-  static async connect(url:string, timeout = 10000) {
-    const ws = new WebSocket(url)
-    await new Promise<void>((ok, fail) => {
-      const timer = setTimeout(() => { ws.close(); fail(new Error('连接 Chrome 超时')) }, timeout)
-      ws.addEventListener('open', () => { clearTimeout(timer); ok() }, {once: true})
-      ws.addEventListener('error', () => { clearTimeout(timer); fail(new Error('无法连接 Chrome')) }, {once: true})
-    })
-    const chrome = new Chrome(text => ws.send(text), async () => { try { ws.close() } catch { /* already closed */ } })
-    ws.addEventListener('message', ({data}) => chrome.receive(String(data)))
-    ws.addEventListener('close', () => chrome.lost(), {once: true})
     return chrome
   }
 

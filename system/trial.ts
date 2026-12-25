@@ -3,7 +3,8 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { check, checkBundle } from './release/loopit.ts'
 import { copySource, readJSON, repo, sha, writeJSON } from './workshop/files.ts'
-import { upgradeOutcomeEvents } from './workshop/foundation.ts'
+import { upgradeEvents } from './workshop/foundation.ts'
+import { hasRuntime, withTrialMarker } from './trial-marker.ts'
 import type { Game } from './workshop/ledger.ts'
 import type { Receipt } from './release/index.ts'
 
@@ -52,9 +53,9 @@ function bridge(card:Card,pins?:ClientPins) {
   return useSupport(readFileSync(join(import.meta.dirname,'experiment-client.txt'),'utf8').replace('__CONFIG__',JSON.stringify(config)),pins)
 }
 const lf=(file:string)=>readFileSync(file,'utf8').replaceAll('\r\n','\n')
-function preflight(dir:string,file:string,first=false){
+export function preflight(dir:string,file?:string,first=false){
   const p=spawnSync(process.platform==='win32'?'python':'python3',['-B','-X','utf8',join(repo,'system/feedback.py'),
-    'plan',...(first?['--first']:[basename(dir)]),'--card',file],{encoding:'utf8',env:{...process.env,CONTENT_RSI_V4_GAMES_DIR:dirname(dir)}})
+    ...(file?['plan',...(first?['--first']:[basename(dir)]),'--card',file]:['identify',basename(dir)])],{encoding:'utf8',env:{...process.env,CONTENT_RSI_V4_GAMES_DIR:dirname(dir)}})
   check(p.status===0,p.stdout?.trim() || '请核对 Python 和实验卡')
   return JSON.parse(p.stdout).binding
 }
@@ -173,8 +174,8 @@ export function checkKit(src=kitDir){
     return [name,body] as const
   })
 }
-export function prepareCard(r:ClientPins,card:Card,work:string,src=kitDir,revision=false){
-  const bodies=checkKit(src)
+export function prepareCard(r:ClientPins,card:Card,work:string,revision=false){
+  const bodies=checkKit()
   const registration=outcomeRegistration(card)
   const file=join(dirname(work),'card.json')
   writeJSON(file,card)
@@ -186,7 +187,7 @@ export function prepareCard(r:ClientPins,card:Card,work:string,src=kitDir,revisi
     const local=join(root,supportDir)
     if(!existsSync(local))mkdirSync(local)
     check(lstatSync(local).isDirectory(),'实验依赖目录冲突')
-    upgradeOutcomeEvents(work,'src/trial-runtime/events.ts')
+    upgradeEvents(work,'src/trial-runtime/events.ts')
     for(const name of support){
       const path=join(local,name),body=lf(join(repo,'method/foundation/1214/src',name))
       if(!existsSync(path))writeFileSync(path,body,{flag:'wx'})
@@ -195,7 +196,9 @@ export function prepareCard(r:ClientPins,card:Card,work:string,src=kitDir,revisi
     }
   }
   for(const [name,body] of bodies){
-    const generated=useSupport(clientFile(name,body)+(name==='trial-client.ts' && registration ? '\n'+registration : ''),r)
+    let generated=useSupport(clientFile(name,body)+(name==='trial-client.ts' && registration ? '\n'+registration : ''),r)
+    if(name==='trial-client.ts' && r.clientHashes[supportDir+'/events.ts'] && hasRuntime(work))
+      generated=withTrialMarker(generated)
     writeFileSync(join(work,'src',name),generated,{flag:'wx'})
     r.clientHashes[name]=sha(generated)
   }

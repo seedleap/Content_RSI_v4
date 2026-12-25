@@ -41,9 +41,8 @@ export async function launch(source:string, digest:string, signal:AbortSignal) {
   }
 }
 
-export async function preview(dir:string, kind:'current', signal:AbortSignal) {
-  if (kind!=='current') throw new Error('成品路径无效')
+export async function preview(dir:string, signal:AbortSignal) {
   const game=readGame(dir)
   if (!game.current || game.status!=='ready') throw new Error('还没有通过验收的成品')
-  return launch(join(dir,kind),game.current.digest,signal)
+  return launch(join(dir,'current'),game.current.digest,signal)
 }

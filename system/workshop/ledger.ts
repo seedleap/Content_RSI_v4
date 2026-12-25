@@ -5,11 +5,10 @@ import { assertDigest, copySource, readJSON, repo, sha, validGame, writeJSON } f
 import { foundationDigest } from './foundation.ts'
 
 export type Actor = { model:string, effort:string }
-// multiplayer 是第二轮本地多人的提示词，blind 是接入后盲玩的原句提示词。建档时启用才有，没有就跳过这一步。
-// foundationHash 决定能否续作和签收。checksHash 只记录建档时的验收代码，不拦续作或复验。
+// blind 是接入后盲玩的原句提示词。建档时启用才有，续作不补做。
 type Method = {
   actor:Actor, create:string, integrate:string, foundationHash:string, checksHash:string,
-  multiplayer?:string, blind?:string
+  blind?:string
 }
 // 本作制作中的盲玩结果。played 时报告在 runs/<runId>/blind.md，原会话的答复在 reply.md。
 export type BlindRecord = {runId:string, status:'played'|'skipped', thread?:string, problem?:string, changed?:boolean}
@@ -19,25 +18,36 @@ export type Evidence = {core:'verified', action:string, steps:number} | {core:'u
 // 精简前签收的证据另带双指结果，原样保留，status 按当时的范围列出。
 type Legacy = {touch?:'combo'|'single'}
 export type Game = {
-  schemaVersion:1, gameId:string, title:string, url:string,
+  schemaVersion:1, gameId:string, title:string, url:string, video?:string,
   createdAt:string, updatedAt:string, threadId?:string, draft?:string, localOnly?:boolean,
   // 仅新建本地制作时写入。首次显式双端发布后消费，后续暂停不能复用。
   pendingLocalMake?:string,
   status:'creating'|'prototype'|'integrating'|'checking'|'ready'|'failed'|'blocked'|'interrupted',
   run:{
-    runId:string, methodId:string, phase:'create'|'multiplayer'|'integrate'|'done',
-    // restored 是工作副本换回的快照，下一次返修完成后清除。
-    repairs:number, restored?:string, inputTokens:number|null, outputTokens:number|null
+    runId:string, methodId:string, phase:'create'|'integrate'|'done',
+    repairs:number, inputTokens:number|null, outputTokens:number|null
   },
   prototype?:Snapshot, current?:Snapshot, problem?:string, evidence?:Evidence & Legacy & {digest:string},
   launchTrial?:{runId:string,hash:string,clientHashes:Record<string,string>},
+  // 建档时用 --iap 要求接入内购。没有这个标记的新作不允许自带商品表。
+  iap?:true,
   blind?:BlindRecord
 }
 export const now = ()=>new Date().toISOString()
-// 验收代码的摘要，建档时记入方法记录。未签收的作品一律按当前验收核对。
+// 只记录建档时用的是哪一版验收，便于追溯。验收更新后，在途作品照常续作，按当前验收核对。
 export function checkHash(){
-  return sha(['check.ts','foundation.ts','publishedFoundation.ts','runtime.ts','touch.ts','roomCheck.ts'].map(f=>sha(readFileSync(join(import.meta.dirname,f)))).join('/'))
+  return sha(['check.ts','foundation.ts','runtime.ts','touch.ts','roomCheck.ts'].map(f=>sha(readFileSync(join(import.meta.dirname,f)))).join('/'))
 }
+// 底座更新只影响本机自测、不改变成品内容和验收标准时，在新摘要下登记仍可续作的旧摘要。
+// 底座再次变化后新摘要不在表里，旧作照常拒绝，须重新判断能否兼容。没有这样的在途作品时留空。
+const sameFoundation:Record<string,readonly string[]>={
+  // 昵称改由平台原版 RoomKit 同步。换过的都是固定文件，验收会整套补齐，旧副本里多余的 src/player.ts 不再被引用
+  '1ed65a1b3666d4a1a47686c977f3a437d28f766df7d1ecb0d496e9d7cad041c1':[
+    'bab40e3d97e96f691c218cdce4be318815a08cc2eac1c29503df499fc6b694ee', // d53e531，精简前
+  ],
+}
+export const priorFoundations=()=>sameFoundation[foundationDigest()]??[]
+export const knownFoundation=(hash:string)=>hash===foundationDigest() || priorFoundations().includes(hash)
 export function evidenceOf(g:Game){
   return g.current && g.evidence?.digest===g.current.digest ? g.evidence : undefined
 }
@@ -47,12 +57,11 @@ export function heldReason(g:Game){
   if(e?.core==='verified')return
   return '首个核心操作未经工坊回放证实，未自动公开。人工试玩确认后运行 publish。'+(e?.problem??'缺少验收证据')
 }
-export function beginRun(dir:string, actor:Actor, opts:{multiplayer?:boolean,blind?:boolean}={}):Game['run'] {
+export function beginRun(dir:string, actor:Actor, opts:{blind?:boolean}={}):Game['run'] {
   const prompt=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8')
   const method:Method={
     actor,create:prompt('create'),integrate:prompt('integrate').trim(),
     foundationHash:foundationDigest(),checksHash:checkHash(),
-    ...(opts.multiplayer ? {multiplayer:prompt('multiplayer').trim()} : {}),
     ...(opts.blind ? {blind:prompt('blind').trim()} : {}),
   }
   writeJSON(join(dir,'method.json'),method)
@@ -69,6 +78,8 @@ export function readGame(dir:string) {
   const g=readJSON<Game>(file)
   if(g.schemaVersion!==1 || basename(dir)!==g.gameId || !validGame.test(g.gameId) ||
     typeof g.run?.runId!=='string' || !/^[a-z0-9][a-z0-9_-]{0,127}$/i.test(g.run.runId)) throw new Error('游戏档案不匹配')
+  if(g.video!==undefined && (g.url!=='' || !/^reference\.(mov|mp4|webm|m4v|mkv|avi)$/.test(g.video)))
+    throw new Error('本地视频档案不匹配')
   return g
 }
 
@@ -78,6 +89,15 @@ export function logState(dir:string,g:Game,action:string) {
   const entry={at:g.updatedAt,action,status:g.status,gameId:g.gameId,threadId:g.threadId,
     ...g.run,elapsedMs:Date.parse(g.updatedAt)-Date.parse(g.createdAt),current:g.current,problem:g.problem}
   appendFileSync(join(dir,'runs.jsonl'),JSON.stringify(entry)+'\n',{mode:0o600,flush:true})
+}
+
+// 显式发布已确认双端公开后调用。只解除本次 make --local-only 留下的标记，人工暂停和交接来的旧档不动。
+export function endLocalMake(dir:string,g:Game){
+  if(g.localOnly!==true || g.pendingLocalMake!==g.run.runId || g.problem || existsSync(join(dir,'origin')))return false
+  g.localOnly=false
+  delete g.pendingLocalMake
+  logState(dir,g,'local-make-published')
+  return true
 }
 
 // A new game has exactly one accepted snapshot. A crash can leave it just before

@@ -3,33 +3,32 @@ import { closeSync, existsSync, openSync, readFileSync, statSync } from 'node:fs
 import { basename, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
-import { defaultActor, finished, resumeCheck, runTurns } from './workshop/codex.ts'
 import { gamePath, newGameId, recoverLock, repo, withLock } from './workshop/files.ts'
-import { create, reviewLink } from './workshop/game.ts'
-import { evidenceOf, heldReason, readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
+import { create, localVideo, reviewLink } from './workshop/game.ts'
+import { endLocalMake, evidenceOf, heldReason, readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
+import { finished, productionActor, resumeCheck, runTurns } from './workshop/produce.ts'
 import { background, forgetBackground, noteBackground, progress, stopping, writer, type Background } from './workshop/progress.ts'
-import { canResume, resumeTurns } from './workshop/resume.ts'
+import { canResume, resumePoint, resumeTurns } from './workshop/resume.ts'
 import { installedRoomCheck } from './workshop/roomCheck.ts'
-import { restoreSnapshot, snapshots } from './workshop/snapshot.ts'
 import { safeLine } from './workshop/runtime.ts'
 import { autoRelease } from './release/automatic.ts'
-import { finishLocalMake } from './release/localMake.ts'
 import { latest, type Receipt } from './release/index.ts'
 import { coverFile, readPin, replaceCover } from './release/pin.ts'
 import { launchPaths, refreshCatalog } from './trial.ts'
 import { noRevision, revise } from './revision.ts'
 import { recommend } from './recommend/index.ts'
-import { probeReview } from './review/client.ts'
+import { playReview, probeReview } from './review/client.ts'
 import { login, loginPage } from './review/login.ts'
-import { blindExisting, latestBlind } from './blind/standalone.ts'
 
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
-  make <公开测评链接> [--local-only] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--detach]
+  make <公开测评链接或本地视频路径> [--local-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap] [--detach]
        有首发实验时传 --card，接入轮才注入对应实验配置。
-       每次新建一款游戏。接入后另开新会话盲玩，报告交原会话自行决定是否优化，
-       验收后默认公开发布到测试号和正式号。
+       --iap 开启内购，接入轮要求做商店。商品随正式发布真实上架。不传时不接内购。
+       每次新建一款游戏，验收后默认公开发布到测试号和正式号。
+       默认不盲玩。--blind 在接入后另开新会话盲玩一次，报告交原会话自行决定是否优化。
+       --no-blind 显式跳过，与默认相同。选择在建档时固定，后台制作和 resume 都沿用。
        首个核心操作未经回放证实时只做本地成品，不自动公开。
        --local-only 仅做本地成品。--id 指定未使用的新编号。
        --detach 建档后转入后台制作，立即返回编号、进程号和序号，之后用 wait 等待。
@@ -38,22 +37,19 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   revise <编号> --status | --check | --cancel | --publish   --publish 实际提交原双号
   resume <编号> [--detach]
        制作中断后按原会话、原工作区和已完成阶段续作，沿用原发布模式。--detach 转入后台续作
-       返修后仍未通过的作品先按当前验收复验，不通过再由原会话返修一次。每条命令最多返修一次
   wait <编号> [--after 序号] [--timeout 分钟]
        只读等待：有新的关键节点或本作的操作结束时返回，期间不输出。--after 传上次返回的序号，
        省略时从头列出。--timeout 到点仍无新节点就返回，可照原样再等
-  check <编号>    按原编号复验接入完成但未签收的作品，不通过时最多由原会话返修一次。不重做，不发布
-  restore <编号> [快照]
-       把未签收作品的工作副本换回返修前自动留的快照，默认最近一次返修前，也可填返修次数。
-       换下的副本另存为快照。只换文件，之后用 resume 续作
-  blind <编号>     已签收作品单独盲玩：在外层用 revise 准备的改版副本上另开新会话试玩，
-                  报告和试玩会话 ID 交原制作会话自行决定是否优化。不验收，不发布，中断后再次运行续办
+  check <编号>    按原编号复验接入完成但未签收的作品，不重做，不发布
   status <编号>   查本机制作记录与两端最近回执
   play <编号>     启动本地试玩，按 Ctrl+C 停止
   publish <编号>  公开发布已验收成品或核对上次未决任务。首发前按实机画面让 AI 绘制封面并固定
   cover <编号> <图片路径|--redraw>
        人工更换已固定的封面：指定 2:3 竖版图片，或按实机画面重新绘制。
        只换本机封面，已发布的作品再运行 publish 同步两端。
+  probe <公开 HTTPS 视频链接>
+       只测这一条能否观看：从头连续播放到结尾，抽查画面有效才通过，耗时约等于视频全长。
+       不建档，不制作。make 自带的快速试看不变
   recommend (<编号> | --pid <PID>) [--status | --apply [--vv 500]]
        给已上线的正式版申请推荐。默认只做本机预检，--status 查询线上名单，
        --apply 实际写入推荐名单（默认 500 VV）。
@@ -89,13 +85,12 @@ function acceptance(g:Game) {
   else if (legacy) self.push('单指玩法声明')
   if (e.core==='verified') tool.push('首个核心操作')
   else unverified.unshift('首个核心操作')
+  if (g.iap) unverified.push('真实扣币和到账')
   return {evidence,tool,self,unverified}
 }
 
-// 最近一次盲玩：单独盲玩优先，否则是制作中的那次。列出报告、原会话的答复和它是否改动了作品。
+// 制作中的盲玩。列出报告、原会话的答复和它是否改动了作品。
 function blindOf(dir:string, g:Game) {
-  const alone = latestBlind(dir)
-  if (alone) return alone
   const b = g.blind
   if (!b) return undefined
   const file = (name:string) => {
@@ -110,9 +105,8 @@ function blindOf(dir:string, g:Game) {
 function summary(dir:string, g:Game) {
   const {gameId,status,current,problem,threadId} = g
   const play = current ? 'npm run -s v4 -- play '+gameId : undefined
-  const kept = snapshots(dir)
-  const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,
-    problem,play,resume:hint(dir,g),snapshots:kept.length ? kept : undefined,acceptance:acceptance(g),blind:blindOf(dir,g),...launchPaths(dir,g)}
+  const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,iap:g.iap,
+    problem,play,resume:hint(dir,g),acceptance:acceptance(g),blind:blindOf(dir,g),...launchPaths(dir,g)}
   try {
     const staging = latest(dir,'staging'), prod = latest(dir,'prod')
     const both = [staging,prod]
@@ -164,10 +158,10 @@ function print(row:{gameId:string,status?:string,url?:string,problem?:string,pla
 
 async function publish(dir:string, g:Game,expiredControl=false,explicit=false) {
   try {
-    await autoRelease(dir,g,signal,log,undefined,expiredControl)
+    const {staging} = await autoRelease(dir,g,signal,log,undefined,expiredControl)
     const result = summary(dir,g)
     if (result.publication!=='live') throw new Error(result.problem || '双号回执未对应当前成品，请核对原始回执')
-    if(explicit && !expiredControl && finishLocalMake(dir,g))result.localOnly=false
+    if(explicit && !expiredControl && staging && endLocalMake(dir,g))result.localOnly=false
     if(root===join(repo,'games'))refreshCatalog(root,log)
     return result
   } catch (e) {
@@ -202,20 +196,41 @@ async function watchable(url:string) {
   if (seen.login===false) log('B 站未登录：只能以游客身份观看，画质受限且可能没有字幕。登录请运行 npm run -s v4 -- login')
 }
 
+// 只测一条链接，不建档，不调用制作。通过和失败都输出一行结果，失败时退出码为 1。
+async function probe(value:string, args:string[]) {
+  if (args.length) throw new Error('probe 只接受一条公开 HTTPS 视频链接')
+  const url = reviewLink(value)
+  log('从头播放到结尾，耗时约等于视频全长')
+  let row:{playable:boolean, title?:string, duration?:number, frames?:number, problem?:string}
+  try {
+    const {title,duration,frames} = await playReview(url,{signal})
+    row = {playable:true,title,duration,frames}
+  } catch (e) {
+    if (signal.aborted) throw new Error('已取消')
+    process.exitCode = 1
+    row = {playable:false,problem:message(e)}
+  }
+  if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
+  console.log(row.playable ? ['可观看',row.title && '《'+row.title+'》','全长 '+clock(row.duration!)+'，已从头播到结尾','抽查画面 '+row.frames+' 张'].filter(Boolean).join('  ')
+    : '无法观看  '+row.problem)
+}
+
 async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
-    'local-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},detach:{type:'boolean'},
+    'local-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},iap:{type:'boolean'},detach:{type:'boolean'},
+    blind:{type:'boolean'},'no-blind':{type:'boolean'},
   }})
-  if (positionals.length) throw new Error('make 只接受一条公开测评链接')
+  if (positionals.length) throw new Error('make 只接受一条公开测评链接或一个本地视频文件')
+  if (values.blind && values['no-blind']) throw new Error('--blind 与 --no-blind 只能选一个')
   const id = values.id
   if (id!==undefined && !newGameId.test(id))
     throw new Error('--id 格式为 game_MMDD_0001 至 game_MMDD_9999')
   // 验收工具缺失或测评看不了时，在调用模型之前停止，不新建作品。
-  const url = reviewLink(value)
+  const url = localVideo(value) ? undefined : reviewLink(value)
   installedRoomCheck()
   if(values.card!==undefined && !values.card.trim())throw new Error('缺少实验草稿路径')
-  await watchable(url)
-  const g = create(root,value,defaultActor,{id,localOnly:values['local-only']===true,card:values.card,multiplayer:true,blind:true})
+  if(url)await watchable(url)
+  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,card:values.card,iap:values.iap,blind:values.blind===true})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
   if (values.detach) return detach(dir,'make')
@@ -309,9 +324,11 @@ async function resume(dir:string) {
     log('续作 '+g.gameId)
     try {
       if (!g.current) {
+        // 不能续作的作品直接说明原因，不必先试看测评。
+        resumePoint(dir,g)
         installedRoomCheck()
         // 首轮必须看到测评。之后的回看可选，测评看不了时不拦。
-        if (g.run.phase==='create' && !g.prototype && !finished(dir,g,'create')) await watchable(g.url)
+        if (!g.video && g.run.phase==='create' && !g.prototype && !finished(dir,g,'create')) await watchable(g.url)
       }
       print(await finish(dir,g.current ? g : await resumeTurns(dir,g,signal,log)))
     } catch (e) {
@@ -320,7 +337,7 @@ async function resume(dir:string) {
   })
 }
 
-// 复验原工作副本。作品错误时由原会话返修，每条命令最多一次。成品不自动发布。
+// 只复验原工作副本。作品错误且返修额度未用时由原会话返修一次。成品不自动发布。
 async function recheck(dir:string) {
   recoverLock(dir)
   await withLock(dir,async () => {
@@ -337,21 +354,8 @@ async function recheck(dir:string) {
       // 复验已开始时以档案记录的原因为准，否则报告拒绝复验的原因。
       const now = readGame(dir)
       const problem = now.updatedAt!==before && now.problem || message(e)
-      print({gameId:now.gameId,status:now.status,repairs:now.run.repairs,problem,resume:hint(dir,now)})
+      print({gameId:now.gameId,status:now.status,repairs:now.run.repairs,problem})
     }
-  })
-}
-
-// 只在用户要求时运行：换回返修前的工作副本，不派发会话，不改返修次数。
-async function restore(dir:string, args:string[]) {
-  if (args.length>1 || args[0]?.startsWith('-')) throw new Error(help)
-  recoverLock(dir)
-  await withLock(dir,async () => {
-    recoverSwitch(dir)
-    const g = readGame(dir)
-    const {snapshot,replaced} = restoreSnapshot(dir,g,args[0])
-    log('工作副本已换回快照 '+snapshot+(replaced ? '，换下的副本存为 '+replaced : ''))
-    print(summary(dir,g))
   })
 }
 
@@ -372,26 +376,6 @@ async function cover(dir:string, args:string[]) {
       if (!signal.aborted) process.exitCode = 1
       print({...summary(dir,g),problem:message(e)})
     }
-  })
-}
-
-// 已签收作品单独盲玩。改版副本由外层准备，验收和发布也由外层决定。
-async function blind(dir:string, args:string[]) {
-  if (args.length) throw new Error(help)
-  recoverLock(dir)
-  await withLock(dir,async () => {
-    recoverSwitch(dir)
-    let row:{gameId:string,status?:string,report?:string,reply?:string,problem?:string}
-    try {
-      row = await blindExisting(dir,signal,log)
-      if (!row.reply && !signal.aborted) process.exitCode = 1
-    } catch (e) {
-      if (!signal.aborted) process.exitCode = 1
-      row = {gameId:readGame(dir).gameId,...latestBlind(dir),problem:message(e)}
-    }
-    if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
-    console.log([row.gameId,row.reply ? '盲玩报告已交原会话' : row.status==='skipped' ? '未能盲玩' : '盲玩未完成',row.report && '报告 '+row.report,
-      row.reply && '答复 '+row.reply,row.problem].filter(Boolean).join('  '))
   })
 }
 
@@ -422,6 +406,7 @@ async function main([command,value,...args]:string[]) {
   if (command==='login') return signIn(value ? [value,...args] : [])
   if (!value || value.startsWith('-')) throw new Error(help)
   if (command==='make') return make(value,args)
+  if (command==='probe') return probe(value,args)
   if (command==='revise'){
     const dir=gamePath(root,value)
     if(args.length===1 && args[0]==='--status')return console.log(JSON.stringify(await revise(dir,args,signal,log)))
@@ -434,8 +419,6 @@ async function main([command,value,...args]:string[]) {
     return console.log(JSON.stringify(result))
   }
   if (command==='cover') return cover(gamePath(root,value),args)
-  if (command==='blind') return blind(gamePath(root,value),args)
-  if (command==='restore') return restore(gamePath(root,value),args)
   if (command==='wait') return wait(gamePath(root,value),args)
   // --detach 启动的后台进程：make 建档后的制作，或与前台相同的续作。
   if (command==='__work' && args.length===1 && (value==='make' || value==='resume')) {
@@ -468,7 +451,7 @@ async function main([command,value,...args]:string[]) {
   if (command==='check') return recheck(dir)
   if (command==='play') {
     const {preview} = await import('./workshop/preview.ts')
-    const server = await preview(dir,'current',signal)
+    const server = await preview(dir,signal)
     signal.addEventListener('abort',()=>void server.close(),{once:true})
     return print({gameId:value,url:server.url})
   }

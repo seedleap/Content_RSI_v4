@@ -12,9 +12,6 @@ patchedDependencies:
   '@colyseus/sdk@0.18.2':
     hash: 093885fc68a513161ff6d4d4da48ac1e9ba55de13ef06a44fecd763766d7cdc4
     path: patches/@colyseus__sdk@0.18.2.patch
-  vite@5.4.10:
-    hash: ebc381fe9252ab7f51565f9c3c29b1df43f31d2baab5be259e4aba8cf9061a00
-    path: patches/vite@5.4.10.patch
 
 importers:
 
@@ -53,7 +50,7 @@ importers:
         version: 9.13.0
       '@seedleap/loopit-codegen':
         specifier: npm:@seedleap-ai/loopit-codegen@4.0.3
-        version: '@seedleap-ai/loopit-codegen@4.0.3(vite@5.4.10(patch_hash=ebc381fe9252ab7f51565f9c3c29b1df43f31d2baab5be259e4aba8cf9061a00))'
+        version: '@seedleap-ai/loopit-codegen@4.0.3(vite@5.4.10)'
       '@types/react':
         specifier: 18.3.3
         version: 18.3.3
@@ -62,7 +59,7 @@ importers:
         version: 18.3.0
       '@vitejs/plugin-react-swc':
         specifier: 3.7.2
-        version: 3.7.2(vite@5.4.10(patch_hash=ebc381fe9252ab7f51565f9c3c29b1df43f31d2baab5be259e4aba8cf9061a00))
+        version: 3.7.2(vite@5.4.10)
       autoprefixer:
         specifier: 10.4.20
         version: 10.4.20(postcss@8.5.6)
@@ -95,7 +92,7 @@ importers:
         version: 8.51.0(eslint@9.13.0(jiti@1.21.7))(typescript@5.6.2)
       vite:
         specifier: 5.4.10
-        version: 5.4.10(patch_hash=ebc381fe9252ab7f51565f9c3c29b1df43f31d2baab5be259e4aba8cf9061a00)
+        version: 5.4.10
 
 packages:
 
@@ -1937,11 +1934,11 @@ snapshots:
   '@rollup/rollup-win32-x64-msvc@4.70.2':
     optional: true
 
-  '@seedleap-ai/loopit-codegen@4.0.3(vite@5.4.10(patch_hash=ebc381fe9252ab7f51565f9c3c29b1df43f31d2baab5be259e4aba8cf9061a00))':
+  '@seedleap-ai/loopit-codegen@4.0.3(vite@5.4.10)':
     dependencies:
       ts-morph: 28.0.0
     optionalDependencies:
-      vite: 5.4.10(patch_hash=ebc381fe9252ab7f51565f9c3c29b1df43f31d2baab5be259e4aba8cf9061a00)
+      vite: 5.4.10
 
   '@seedleap-ai/loopit-runtime@0.11.40(@sentry/react@10.38.0(react@18.2.0))(@tanstack/react-query@5.90.21(react@18.2.0))(qrcode@1.5.4)(react@18.2.0)(tone@15.0.4)':
     dependencies:
@@ -2167,10 +2164,10 @@ snapshots:
       '@typescript-eslint/types': 8.51.0
       eslint-visitor-keys: 4.2.1
 
-  '@vitejs/plugin-react-swc@3.7.2(vite@5.4.10(patch_hash=ebc381fe9252ab7f51565f9c3c29b1df43f31d2baab5be259e4aba8cf9061a00))':
+  '@vitejs/plugin-react-swc@3.7.2(vite@5.4.10)':
     dependencies:
       '@swc/core': 1.16.22
-      vite: 5.4.10(patch_hash=ebc381fe9252ab7f51565f9c3c29b1df43f31d2baab5be259e4aba8cf9061a00)
+      vite: 5.4.10
     transitivePeerDependencies:
       - '@swc/helpers'
 
@@ -2965,7 +2962,7 @@ snapshots:
 
   util-deprecate@1.0.2: {}
 
-  vite@5.4.10(patch_hash=ebc381fe9252ab7f51565f9c3c29b1df43f31d2baab5be259e4aba8cf9061a00):
+  vite@5.4.10:
     dependencies:
       esbuild: 0.21.5
       postcss: 8.5.6

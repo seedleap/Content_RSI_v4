@@ -1,8 +1,8 @@
-import { realpathSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { constants, copyFileSync, realpathSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { assertDigest, copySource, digestSource, nextGameId, validGame } from './files.ts'
-import { checkHash, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
+import { checkHash, knownFoundation, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
 import { foundationDigest, installBase, restorePinned } from './foundation.ts'
 import { verify } from './check.ts'
 import { verifyPlay } from './touch.ts'
@@ -26,6 +26,14 @@ export function reviewLink(raw:string) {
   if(bv)return 'https://www.bilibili.com/video/'+bv+'/'+(page && page!=='1' && /^[1-9]\d*$/.test(page)?'?p='+page:'')
   return link.href
 }
+// Only local files take this route. URLs ending in a video extension still use the browser.
+export function localVideo(value:string){
+  if(/^[a-z][a-z\d+.-]*:/i.test(value.trim()))return
+  const ext=value.match(/\.(mov|mp4|webm|m4v|mkv|avi)$/i)?.[1]
+  if(!ext)return
+  if(!lstatSync(value,{throwIfNoEntry:false})?.isFile())throw new Error('找不到本地视频文件')
+  return 'reference.'+ext.toLowerCase()
+}
 export function bind(g:Game, id?:string){
   if(!id || !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(id))
     throw new Error('制作会话编号无效')
@@ -33,22 +41,25 @@ export function bind(g:Game, id?:string){
   g.threadId=id
 }
 
-// multiplayer 在接入前加一轮本地多人，blind 在接入后自动盲玩，提示词随方法记录固定。make 总是开启。
-export function create(root:string,link:string,actor:Actor,opts:{id?:string,title?:string,localOnly?:boolean,card?:string,multiplayer?:boolean,blind?:boolean}={}){
-  const url=reviewLink(link)
+// blind 在接入后盲玩一次，仅 make --blind 开启。选择和提示词都随方法记录固定，后台制作与续作照此执行。
+export function create(root:string,link:string,actor:Actor,opts:{id?:string,localOnly?:boolean,card?:string,blind?:boolean,iap?:boolean}={}){
+  const video=localVideo(link), url=video?'':reviewLink(link)
   mkdirSync(root,{recursive:true})
   const at=now(), gameId=opts.id??nextGameId(root,new Date(at))
   if(!validGame.test(gameId))throw new Error('无效的游戏编号')
-  const title=opts.title?.trim()??gameId
-  if(!title || title.startsWith('--') || /[\p{Cc}]/u.test(title))throw new Error('游戏标题无效')
   const dir=join(root,gameId)
   if(lstatSync(dir,{throwIfNoEntry:false}))throw new Error('该编号已存在，请换新编号')
   const temp=mkdtempSync(join(root,'.new-'))
   try{
-    const g:Game={schemaVersion:1,gameId,title,url,localOnly:opts.localOnly,createdAt:at,updatedAt:at,status:'creating',
-      run:beginRun(temp,actor,{multiplayer:opts.multiplayer,blind:opts.blind})}
+    const g:Game={schemaVersion:1,gameId,title:gameId,url,localOnly:opts.localOnly,createdAt:at,updatedAt:at,status:'creating',
+      run:beginRun(temp,actor,{blind:opts.blind})}
+    if(video){
+      copyFileSync(link,join(temp,video),constants.COPYFILE_FICLONE)
+      g.video=video
+    }
     if(opts.localOnly===true)g.pendingLocalMake=g.run.runId
     if(opts.card)registerLaunch(temp,g,opts.card)
+    if(opts.iap)g.iap=true
     logState(temp,g,'started')
     renameSync(temp,dir)
     return g
@@ -56,8 +67,8 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,titl
 }
 
 // The only source of session prompts, sent verbatim. Round one sees the creative
-// prompt and the review. Local multiplayer and integration open to the original session
-// only over the sealed, intact prototype, and the foundation only with integration.
+// prompt and the review. Integration opens to the original session only over the sealed,
+// intact prototype, and the foundation only with it.
 // A forged ledger or a reopened round one is refused.
 export function instructions(dir:string,g:Game){
   const method=readMethod(dir,g.run.methodId)
@@ -68,24 +79,32 @@ export function instructions(dir:string,g:Game){
     if(g.prototype || g.current)throw new Error('原型已封存，首轮不能重开')
     if(method.create.split('{{review_url}}').length!==2)
       throw new Error('首轮提示词必须且只能包含一个测评链接占位符')
-    return {phase,work:workPath(dir,g),prompt:method.create.replace('{{review_url}}',()=>g.url),actor}
+    const prompt=g.video
+      ? method.create.replace(/^.*\{\{review_url\}\}.*$/m,'参考当前目录下的 '+g.video+' 视频。')
+      : method.create.replace('{{review_url}}',()=>g.url)
+    return {phase,work:workPath(dir,g),prompt,actor}
   }
   if(!g.prototype)throw new Error('原型尚未封存，不开放后续要求')
   if(!g.threadId)throw new Error('缺少原会话，停止制作')
   assertDigest(join(dir,'prototype'),g.prototype.digest)
   const work=workPath(dir,g)
   if(!lstatSync(work,{throwIfNoEntry:false})?.isDirectory())throw new Error('工作副本缺失，停止制作')
-  if(phase==='multiplayer'){
-    if(!method.multiplayer)throw new Error('方法记录里没有本地多人提示词')
-    return {phase,work,prompt:method.multiplayer,actor}
-  }
-  return {phase,work,prompt:method.integrate+launchInstruction(dir,g),actor}
+  return {phase,work,prompt:method.integrate+launchInstruction(dir,g)+(g.iap?iapInstruction:''),actor}
+}
+const iapInstruction='\n\n本作开启内购。按 loopit/INTEGRATION.md 的“内购（按需）”接入商店，至少上架一件永久商品，卖什么由你按玩法决定。免费玩家也要能完整玩到核心循环。用 pnpm -s qa shop 跑通取消、购买、生效和重进。'
+// 商品会随正式发布真实上架，只有明确要求内购的作品才能带。
+function checkIap(g:Game,work:string){
+  const file=join(work,'public/commerce.json'), sells=existsSync(file)
+  if(g.iap && !sells)throw new Error('本作要求内购，但没有 public/commerce.json。请按 INTEGRATION.md 的“内购（按需）”接入')
+  // 商品表的其余规则由 pnpm build 核对。
+  if(g.iap && !/"enabled"\s*:\s*true/.test(readFileSync(file,'utf8')))throw new Error('本作要求内购，但 public/commerce.json 没有已上架的商品，备好图片后把 enabled 改为 true')
+  if(!g.iap && sells)throw new Error('本作没有要求内购，请移除 public/commerce.json 和商店，backend/src/extend.ts 恢复底座默认版')
 }
 // A stop requested by the user is not a verdict. Keep it apart so resume can rerun the step.
 export function fail(dir:string,g:Game,e:unknown,blocked=false,stopped=false){
   g.status=stopped?'interrupted':blocked?'blocked':'failed'
   const problem=safeLine(e instanceof Error?e.message:String(e))
-  g.problem=!stopped&&!blocked&&environmentFailure(e)?safeLine('本机验收环境异常，未派发返修，修复后运行 check 复验：'+problem):problem
+  g.problem=!stopped&&!blocked&&environmentFailure(e)?safeLine('本机验收环境异常，未占用返修，修复后运行 check 复验：'+problem):problem
   logState(dir,g,g.status)
 }
 // Round one is free to build and play its game however it likes. The seal only
@@ -102,6 +121,8 @@ export function savePrototype(dir:string,g:Game) {
   const tmp=mkdtempSync(join(dir,'.prototype-'))
   try{
     const draft=workPath(dir,g)
+    // The input copy in the draft is not a prototype asset. The private original is outside the source tree.
+    if(g.video)rmSync(join(draft,g.video),{force:true})
     copySource(draft,tmp)
     checkPrototype(tmp)
     const digest=digestSource(tmp)
@@ -121,7 +142,7 @@ export function savePrototype(dir:string,g:Game) {
   }finally{rmSync(tmp,{recursive:true,force:true})}
 }
 
-function copyPrototype(dir:string,g:Game,prepare=(_folder:string)=>{}){
+function copyPrototype(dir:string,g:Game,prepare:(folder:string)=>void){
   const work=join(dir,'work')
   const tmp=mkdtempSync(join(dir,'.integration-'))
   try{
@@ -136,50 +157,24 @@ function copyPrototype(dir:string,g:Game,prepare=(_folder:string)=>{}){
   }finally{rmSync(tmp,{recursive:true,force:true})}
 }
 
-// 第二轮只有原型副本，看不到底座。接入时才把底座放进同一个工作副本。
-export function startMultiplayer(dir:string,g:Game){
-  if(!g.prototype || g.run.phase!=='create' || g.current)throw new Error('仅可在已封存的新作原型上做本地多人')
-  bind(g,g.threadId)
-  copyPrototype(dir,g)
-  g.run.phase='multiplayer'
-  delete g.problem
-  logState(dir,g,'multiplayer-started')
-}
-
 export function integrate(dir:string,g:Game) {
-  const joined=g.run.phase==='multiplayer'
-  if(!g.prototype || (g.run.phase!=='create' && !joined) || g.current)throw new Error('仅可接入已封存的新作原型')
+  if(!g.prototype || g.run.phase!=='create' || g.current)throw new Error('仅可接入已封存的新作原型')
   bind(g,g.threadId)
-  const method=readMethod(dir,g.run.methodId)
-  const install=(folder:string)=>{
+  if(!knownFoundation(readMethod(dir,g.run.methodId).foundationHash))throw new Error('1214 底座已变化，请核对原任务')
+  copyPrototype(dir,g,folder=>{
     installBase(folder)
-    assertDigest(join(folder,'loopit'),method.foundationHash)
+    assertDigest(join(folder,'loopit'),foundationDigest())
     installLaunch(dir,g,join(folder,'loopit'))
-  }
-  if(joined)addFoundation(join(dir,'work'),install)
-  else copyPrototype(dir,g,install)
+  })
   g.run.phase='integrate'
   g.status='integrating'
   delete g.problem
   logState(dir,g,'integrating')
 }
-// Prepared aside and moved in with one rename. A crash before the ledger leaves the
-// identical foundation, which is adopted. Anything else there came from round two.
-function addFoundation(work:string,install:(folder:string)=>void){
-  const tmp=mkdtempSync(join(dirname(work),'.integration-'))
-  try{
-    install(tmp)
-    const fresh=join(tmp,'loopit'), dest=join(work,'loopit')
-    const present=lstatSync(dest,{throwIfNoEntry:false})
-    if(present && (!present.isDirectory() || digestSource(dest)!==digestSource(fresh)))
-      throw new Error('本地多人版本占用了预留的 loopit/，请移开该目录后续作')
-    if(!present)renameSync(fresh,dest)
-  }finally{rmSync(tmp,{recursive:true,force:true})}
-}
 
-// final 为假时本作还没返修过，首个核心操作未证实也交给原会话修。返修后仍未证实则签收，
+// final 为假时还有返修机会，首个核心操作未证实也交给原会话修。返修后仍未证实则签收，
 // 记录证据并停在本机，由人工决定是否公开。底座固定文件有改动时先放回原版再验收，
-// 不单独派发返修。验收仍失败时，返修说明附上恢复过的文件。
+// 不单独占用返修。验收仍失败时，返修说明附上恢复过的文件。
 export type Verifier=(cwd:string,signal:AbortSignal,log:Report)=>Promise<Evidence>
 export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,verifier?:Verifier,final=true) {
   if(!g.prototype || !g.threadId || g.run.phase!=='integrate' || g.current)throw new Error('当前没有待验收的接入版本')
@@ -192,9 +187,8 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
   try {
     assertDigest(join(dir,'prototype'),g.prototype.digest)
     const method=readMethod(dir,g.run.methodId)
-    if(method.foundationHash!==foundationDigest())throw new SetupError('1214 底座已变化，请核对原任务')
-    const checks=checkHash()
-    if(method.checksHash!==checks)log('验收代码在建档后有更新（'+method.checksHash.slice(0,8)+' → '+checks.slice(0,8)+'），按当前验收核对')
+    if(!knownFoundation(method.foundationHash))throw new SetupError('1214 底座已变化，请核对原任务')
+    if(method.checksHash!==checkHash())log('本作按旧验收方法建档，改按当前验收核对')
     const restored=restorePinned(input)
     const note=restored.length?'工坊已把 '+restored.join('、')+' 恢复为 1214 原版，本作改动请写在 Game.tsx、view.ts、rules.ts 等玩法文件中。':''
     if(note)log(note)
@@ -202,6 +196,7 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
     const digest=digestSource(temp)
     let evidence:Evidence
     try{
+      checkIap(g,temp)
       if(verifier)evidence=await verifier(temp,signal,log)
       else {
         await verify(temp,signal,log)

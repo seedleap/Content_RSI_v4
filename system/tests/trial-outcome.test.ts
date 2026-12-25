@@ -25,21 +25,35 @@ test('只配置登记的整房或核心结果，普通按人事件和无指标�
   assert.equal(outcomeRegistration(card),outcomeRegistration({...card,startsAt:'2030-01-02T00:00:00Z'}))
 })
 
-async function setup(c:Card, cleanup:(fn:()=>void)=>void,prod=true,legacy=false) {
+async function setup(c:Card, cleanup:(fn:()=>void)=>void,prod=true,legacy=false,platform=false) {
   const root=mkdtempSync(join(tmpdir(),'trial-outcome-'))
   cleanup(()=>rmSync(root,{recursive:true,force:true}))
   const work=join(root,'work'),src=join(work,'src')
   mkdirSync(src,{recursive:true})
+  const sdk=join(work,'node_modules/@seedleap/loopit-runtime')
+  if(platform){
+    mkdirSync(sdk,{recursive:true})
+    writeFileSync(join(work,'package.json'),JSON.stringify({type:'module',dependencies:{'@seedleap/loopit-runtime':'test'}}))
+    writeFileSync(join(sdk,'package.json'),'{"type":"module","exports":"./index.js"}')
+    writeFileSync(join(sdk,'index.js'),`
+      export const log=[]
+      export function reportCustomProjectEvent(e){log.push(e);return true}
+    `)
+  }
   if(legacy)writeFileSync(join(src,'events.ts'),'export const customGameEvent = 1')
   else for(const name of ['events.ts','room-digest.ts','trial-schema.ts'])
     copyFileSync(join(repo,'method/foundation/1214/src',name),join(src,name))
   const pins={}
-  prepareCard(pins,c,work,kitDir,true)
+  prepareCard(pins,c,work,true)
   verifyClient(work,c,pins)
   const runtime=legacy?'trial-runtime/events.ts':'events.ts'
   const f=join(src,runtime)
   // Simulate the same two constants as the release build. Do not supply instance or room metadata.
   writeFileSync(f,'Object.assign(import.meta,{env:'+JSON.stringify({PROD:prod,...env})+'})\n'+readFileSync(f,'utf8'))
+  if(platform){
+    const client=join(src,'trial-client.ts')
+    writeFileSync(client,'Object.assign(import.meta,{env:'+JSON.stringify({PROD:prod,...env})+'})\n'+readFileSync(client,'utf8'))
+  }
   const load=(name:string)=>import(pathToFileURL(join(src,name)).href)
   const {experiment}=await load('experiment.ts')
   const {createGameEvents}=await load(runtime)
@@ -54,8 +68,38 @@ async function setup(c:Card, cleanup:(fn:()=>void)=>void,prod=true,legacy=false)
     game.observe(state)
     return {state,evidence,game,bind:(name=c.id)=>experiment(game,Date.parse(c.startsAt)+1000,name).assign(evidence)}
   }
-  return {raw,session,work,pins}
+  const received=platform?(await import(pathToFileURL(join(sdk,'index.js')).href)).log:[]
+  return {raw,session,work,pins,received,createGameEvents,experiment}
 }
+test('旧桥过滤核心事件时，平台仍在每次真实分配后独立收到完整版本，不要求机会或结果',{skip},async t=>{
+  for(const unit of ['room','user'] as const){
+    const x=await setup({...card,unit},fn=>t.after(fn),true,true,true)
+    const groups=new Set<string>()
+    for(let i=1;i<80 && groups.size<2;i++){
+      const {state,evidence}=x.session(i)
+      const game=x.createGameEvents((e:Record<string,any>)=>e.eventType==='gameplay_experiment')
+      game.observe(state)
+      assert.equal(x.experiment(game,Date.parse(card.endsAt)),undefined)
+      const client=x.experiment(game,Date.parse(card.startsAt)+1)
+      const count=x.received.length
+      assert.ok(client.assign(evidence).ok)
+      groups.add(client.state().arm)
+      assert.deepEqual(x.received.slice(count),[{eventType:'iteration_version',elementId:'public',
+        elementType:'game',raw:{creative_rev:tag}}])
+      client.assign(evidence)
+      assert.equal(x.received.length,count+1)
+    }
+    assert.equal(groups.size,2)
+    const count=x.received.length
+    assert.equal(x.session(90,false).bind().ok,false)
+    assert.equal(x.received.length,count)
+  }
+  for(const [prod,legacy] of [[false,true],[true,false]]){
+    const x=await setup(card,fn=>t.after(fn),prod,legacy,true)
+    assert.ok(x.session(91).bind().ok)
+    assert.equal(x.received.length,0)
+  }
+})
 const paired:Card={...card,metric:{...milestone,missElement:'run_failed',outcomeVersion:2}}
 test('普通额度用完仍可分配，已绑定的整房结果可用余量，旧房和未登记事件不继承',{skip},async t=>{
   for (const legacy of [false,true]) {
@@ -141,7 +185,7 @@ test('空旧作和改期可加载，丢失依赖或同名冲突不静默覆盖',
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   const work=join(root,'work'),src=join(work,'src'),pins={},c={...card}
   mkdirSync(src,{recursive:true})
-  prepareCard(pins,c,work,kitDir,true)
+  prepareCard(pins,c,work,true)
   reschedule(c,work,'2034-01-01T00:00:00Z',pins)
   verifyClient(work,c,pins)
   assert.equal(typeof (await import(pathToFileURL(join(src,'experiment.ts')).href)).experiment,'function')
@@ -149,7 +193,7 @@ test('空旧作和改期可加载，丢失依赖或同名冲突不静默覆盖',
   rmSync(name)
   assert.throws(()=>verifyClient(work,c,pins),/依赖已改变/)
   writeFileSync(name,'export const privateGameCode = 1')
-  assert.throws(()=>prepareCard({},c,work,kitDir,true),/同名冲突/)
+  assert.throws(()=>prepareCard({},c,work,true),/同名冲突/)
   assert.equal(readFileSync(name,'utf8'),'export const privateGameCode = 1')
 })
 test('真实客户端两臂绑定原分配，更新房间和身份后不沿用；非目标事件不变',{skip},async t=>{

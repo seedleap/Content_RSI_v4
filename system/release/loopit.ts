@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { CommandFailure, releaseResult } from './diagnostics.ts'
@@ -87,6 +88,21 @@ export function inspectSource(source:string, options?:{singleProd?:boolean}) {
 
 // 仅传入必要环境。Loopit 自行读取显式账号，构建过程不传递 Loopit 授权。
 const exec=promisify(execFile)
+// A fresh release HOME has no pnpm store. Share only an existing user-owned cache,
+// never the profile, credentials, npm configuration, or writable hard links to packages.
+export function installEnv(home=homedir(),platform:string=process.platform):Record<string,string> {
+  const options:Record<string,string>={npm_config_fetch_retries:'1',npm_config_fetch_timeout:'45000',
+    npm_config_fetch_retry_mintimeout:'2000'}
+  if(platform!=='darwin'||!isAbsolute(home)||!process.getuid)return options
+  const store=join(home,'Library/pnpm/store')
+  try{
+    for(const dir of [store,join(store,'v10')]){
+      const st=lstatSync(dir)
+      if(!st.isDirectory()||realpathSync(dir)!==dir||st.uid!==process.getuid()||(st.mode&0o022))return options
+    }
+    return {...options,npm_config_store_dir:store,npm_config_package_import_method:'copy',npm_config_verify_store_integrity:'true'}
+  }catch{return options}
+}
 export function commands(home:string, temp:string, signal?:AbortSignal, binary=process.env.CONTENT_RSI_V4_LOOPIT_BIN,
   tags?:ReleaseTags, options?:{optionalServer?:boolean}) {
   if(binary!==undefined) check(isAbsolute(binary),'CONTENT_RSI_V4_LOOPIT_BIN 必须是可执行文件的绝对路径')
@@ -103,7 +119,8 @@ export function commands(home:string, temp:string, signal?:AbortSignal, binary=p
     try {
       stop.throwIfAborted()
       result=await exec(tool==='loopit' && binary ? binary : tool,args,{
-        cwd, signal:stop, env:tool==='loopit' ? {...env,LOOPIT_HOME:home,LOOPIT_NO_BROWSER:'1'} : env,
+        cwd, signal:stop, env:tool==='loopit' ? {...env,LOOPIT_HOME:home,LOOPIT_NO_BROWSER:'1'}
+          : args[0]==='install' ? {...env,...installEnv()} : env,
         encoding:'utf8', maxBuffer:8*1024*1024, killSignal:'SIGKILL'
       })
     } catch (e) {

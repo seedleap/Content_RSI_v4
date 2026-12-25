@@ -4,9 +4,8 @@ import { isNativeRoomHost, watchNativeAutoEntry } from './room/managedSession'
 import { useGameRoom } from './room/useGameRoom'
 import { toView } from './view'
 import { useActivity } from './activity'
-import { reportCustomProjectEvent } from '@seedleap/loopit-runtime'
+import { ensureUserId, reportCustomProjectEvent } from '@seedleap/loopit-runtime'
 import { createGameEvents } from './events'
-import { usePlayer } from './player'
 import { createPrejoinPractice } from './prejoinPractice'
 import { createPlay, retryDelay, type Link } from './continuity'
 import { createJoystickZone } from './joystickZone'
@@ -32,7 +31,22 @@ const ownRoom = (() => {
   } catch { return false }
 })()
 
-function useEntry(room: Room, nickname: string, active: boolean) {
+// 供首发实验和作品识别本人。拿不到时留空，不影响进房。
+function useUserId(active: boolean) {
+  const [userId, setUserId] = useState<string>()
+  useEffect(() => {
+    if (!active) return
+    let current = true
+    void ensureUserId().then(id => { if (current) setUserId(id || undefined) }).catch(() => {})
+    return () => { current = false }
+  }, [active])
+  return userId
+}
+
+// 空名字进房，由 RoomKit 读取 Loopit 昵称：已读到就随进房带上，晚到则入座后补一次。读不到时保留房间按座位起的名字。
+const NAME = ''
+
+function useEntry(room: Room, active: boolean) {
   const { status, play, queueAutoPlay, quickPlay, retry: reconnect, leave, invited, code,
     usesRuntimeEntry, autoEntryRevision, autoEntryFailure } = room
   const phase = status.phase
@@ -57,15 +71,15 @@ function useEntry(room: Room, nickname: string, active: boolean) {
   useEffect(() => {
     if (exited || hasJoined || phase !== 'idle' || autoEntryFailure) return
     if (!isNativeRoomHost()) {
-      if (active) queueAutoPlay(nickname, false, 'browser')
+      if (active) queueAutoPlay(NAME, false, 'browser')
       return
     }
-    const queue = () => queueAutoPlay(nickname, false, 'foreground')
+    const queue = () => queueAutoPlay(NAME, false, 'foreground')
     const stop = usesRuntimeEntry ? undefined : watchNativeAutoEntry(allowed => { if (allowed()) queue() })
     if (usesRuntimeEntry) queue()
     // 旧版 Feed 和 World 可能只允许真实首触。失败后的操作不能触发重进。
     const start = (event: Event) => {
-      if (event.isTrusted && active) play(nickname)
+      if (event.isTrusted && active) play(NAME)
     }
     window.addEventListener('pointerdown', start, true)
     window.addEventListener('keydown', start, true)
@@ -74,7 +88,7 @@ function useEntry(room: Room, nickname: string, active: boolean) {
       window.removeEventListener('pointerdown', start, true)
       window.removeEventListener('keydown', start, true)
     }
-  }, [phase, exited, hasJoined, active, nickname, usesRuntimeEntry, autoEntryRevision, autoEntryFailure, play, queueAutoPlay])
+  }, [phase, exited, hasJoined, active, usesRuntimeEntry, autoEntryRevision, autoEntryFailure, play, queueAutoPlay])
 
   const failed = phase === 'failed' || phase === 'disconnected' || (phase === 'idle' && !!autoEntryFailure)
   const seated = !exited && !offline && phase === 'connected' && !status.reconnecting && !!room.room.me
@@ -91,8 +105,8 @@ function useEntry(room: Room, nickname: string, active: boolean) {
   const anyRoom = useCallback(() => {
     setAttempts(n => n + 1)
     setElsewhere(true)
-    quickPlay(nickname)
-  }, [quickPlay, nickname])
+    quickPlay(NAME)
+  }, [quickPlay])
   // 自动重连只有一条路：原座位由 SDK 恢复，连接结束后在前台按原请求重新进入。回到原房还是进了
   // 别的房间，对玩家都只是“重连”。SDK 等待重试时只接受 retry，其他进入请求会被忽略。
   useEffect(() => {
@@ -116,13 +130,14 @@ function useEntry(room: Room, nickname: string, active: boolean) {
 
 export function useSession(assetsReady: boolean) {
   const { active, controls } = useActivity()
-  const player = usePlayer(active)
+  const userId = useUserId(active)
   const room = usePresenceRoom()
-  const entry = useEntry(room, player.nickname, active)
-  const { code, latest: current, frame, send, setName } = room
-  const latest = useCallback(() => {
+  const entry = useEntry(room, active)
+  const { code, latest: current, frame, send } = room
+  // 渲染循环传入 requestAnimationFrame 的时间，对方的移动才会逐帧均匀。
+  const latest = useCallback((now = performance.now()) => {
     const snap = current()
-    return snap && { ...snap, poses: frame(performance.now()) }
+    return snap && { ...snap, poses: frame(now) }
   }, [current, frame])
   const [presence] = useState(createPresence)
   const me = room.room.me
@@ -133,17 +148,10 @@ export function useSession(assetsReady: boolean) {
   const canMove = active && !entry.exited && (!connected || inRoom)
   const mode = canAct ? 'live' : canMove ? 'practice' : 'blocked'
 
-  // 只保留当前场景。首次正式开局才创建结算状态，回座沿用原来的状态。
-  const scene = (play?: ReturnType<typeof createPlay>) => ({
-    play, input: createPrejoinPractice<Input>(send, controls.onInputReset, play),
-  })
-  const [{ play, input }, setScene] = useState(() => scene())
-  if (canAct && !play) setScene(scene(createPlay()))
-
-  // 空昵称由房间按座位命名。每个座位仅有一次补名机会，只提交真实资料。
-  useEffect(() => {
-    if (connected && player.nickname && player.nickname !== me?.name) setName(player.nickname)
-  }, [connected, me?.sessionId, me?.name, player.nickname, setName])
+  // 试玩和正式局共用一个场景与操作入口。首次正式开局才创建结算状态，回座沿用原来的状态。
+  const [input] = useState(() => createPrejoinPractice<Input>(send, controls.onInputReset))
+  const [play, setPlay] = useState<ReturnType<typeof createPlay>>()
+  if (canAct && !play) setPlay(createPlay())
 
   useLayoutEffect(() => presence.reset(), [presence, mode, code, me?.sessionId, room.room.round])
   const publishPose = useCallback((pose: Pose) => {
@@ -155,12 +163,10 @@ export function useSession(assetsReady: boolean) {
       if (document.hidden || navigator.onLine === false) return false
       return opening ? !state?.me : !!state?.me && state.phase === (ended ? 'ended' : 'playing')
     }))
-  useLayoutEffect(() => {
-    if (play) controls.reset()
-    return controls.onInputReset(input.reset)
-  }, [controls, input, play])
+  useLayoutEffect(() => controls.onInputReset(input.reset), [controls, input])
   useLayoutEffect(() => {
     play?.connect(progress === 'ready')
+    input.attach(play)
     input.setMode(mode, inRoom)
     if (active && !canMove) controls.reset()
     return () => input.setMode('blocked')
@@ -168,19 +174,19 @@ export function useSession(assetsReady: boolean) {
   const connection = entry.exited ? 'left' : entry.recovery === 'offline' ? 'offline' :
     room.status.phase !== 'connected' ? room.status.phase : room.status.reconnecting ? 'reconnecting' :
     connected && code ? 'connected' : 'awaiting_seat'
-  const trialOpening = !!player.userId && active && !play && !connected && !entry.exited &&
+  const trialOpening = !!userId && active && !play && !connected && !entry.exited &&
     (connection==='idle' || connection==='connecting' || connection==='awaiting_seat')
   useLayoutEffect(() => {
     const observe = () => events.observe({
       active: active && !entry.exited && !document.hidden, ready: assetsReady,
       mode: play?.practice ? 'practice' : play?.pending ? 'pending' : mode,
       connection, roomId: connected ? code : undefined, ended: connected && room.room.phase === 'ended',
-      trialUser: player.userId, opening: trialOpening,
+      trialUser: userId, opening: trialOpening,
     })
     observe()
     const unsubscribe = play?.subscribe(observe)
     return () => { unsubscribe?.(); events.suspend() }
-  }, [events, play, active, entry.exited, assetsReady, mode, connection, connected, code, room.room.phase, player.userId, trialOpening])
+  }, [events, play, active, entry.exited, assetsReady, mode, connection, connected, code, room.room.phase, userId, trialOpening])
   const playerName = useCallback((sessionId: string) =>
     latest()?.room.players.find(p => p.sessionId === sessionId)?.name ?? '', [latest])
 
@@ -189,7 +195,7 @@ export function useSession(assetsReady: boolean) {
     preview: !play, playState: play, progress, mode, canMove, canAct, paused: !active,
     send: input.submit, register: input.register, createMotion: input.createMotion, createJoystickZone,
     bindAction: input.bindAction, advanceLocal: input.advanceLocal,
-    identity: { userId: player.userId, sessionId: me?.sessionId, name: me?.name || player.nickname },
+    identity: { userId, sessionId: me?.sessionId, name: me?.name ?? '' },
     playerName, onInputReset: controls.onInputReset, audioContext: controls.audioContext,
     firstAction: play ? events.firstAction : ignore, milestone: play ? events.milestone : ignore,
     track: play ? events.track : events.previewTrack, trialOpening, keepTrial: events.keepTrial, trialError: events.trialError,

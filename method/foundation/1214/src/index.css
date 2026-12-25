@@ -134,15 +134,14 @@ canvas {
   left:0;
   box-sizing:border-box;
   width:max-content;
-  max-width:min(32%, 148px);
-  padding:2px 7px;
-  border-radius:9px;
+  max-width:min(32%, 144px);
+  padding:1px 6px;
   white-space:nowrap;
   overflow:hidden;
   text-overflow:ellipsis;
   color:white;
-  background:#102539d9;
-  font:700 12px/16px system-ui,sans-serif;
-  box-shadow:0 1px 3px #0004;
+  font:650 13px/18px system-ui,sans-serif;
+  /* 平台昵称样式：无底色，靠描边在明暗背景上都看得清。 */
+  text-shadow:0 1px 3px rgb(17 35 53 / 95%),0 0 5px rgb(17 35 53 / 95%);
 }
 [data-lp-head][data-own=true] {color:#ffe486}

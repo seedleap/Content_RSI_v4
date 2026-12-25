@@ -17,7 +17,6 @@ from uuid import UUID
 
 ROOT = Path(__file__).resolve().parents[1]
 GAMES = Path(os.environ.get('CONTENT_RSI_V4_GAMES_DIR') or ROOT/'games')
-FIXED_PLAY = 'fixed_first_play_gt300_v1'
 
 
 class Problem(Exception):
@@ -192,7 +191,6 @@ def card(path,for_plan):
     require(isinstance(others,list) and all(isinstance(x,dict) and 'parallel' not in x for x in others),'parallel 需为一层实验列表')
     for x in [root,*others]:
         validate_experiment(x,for_plan)
-        require(not others or x.get('analysisPlan',{}).get('method')!=FIXED_PLAY,'固定首访检验仅支持单比较')
         if x is not root:
             require(not any(k in x for k in ('project','gameId','publication','baseRelease','sourceTask')),
                     '并行实验沿用同一项目与正式回执')
@@ -239,12 +237,6 @@ def validate_experiment(x,for_plan):
             require(type(metric['outcomeVersion']) is int and x['unit']=='room' and isinstance(miss,str)
                     and re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}',miss) and miss!=metric['element'],
                     '双终局用于按房实验，请声明同名事件下互斥的成功与失败元素')
-    if analysis.get('method')==FIXED_PLAY:
-        require(x['unit']=='user' and x.get('shared',False) is False and not x.get('parallel')
-                and x.get('arms')==['A','B'] and x.get('weights')==[1,1] and x.get('source') in ('all','feed')
-                and metric is None and type(x.get('maxUnits')) is int and x['maxUnits']>=2
-                and analysis.get('alpha')==.05 and not any(k in analysis for k in ('pareto','family','finalDecision')),
-                '严格过300秒固定终点只供按人独立等分 A/B，请声明来源、样本上限和 alpha=0.05，不混用事件或其他终局协议')
     if not for_plan:return x
     for k in ('change','primary'):
         require(isinstance(x.get(k),str) and x[k].strip(),'检查实验卡字段 '+k)
@@ -367,64 +359,6 @@ def diagnose(q,source):
     return flags
 
 
-def fixed_evidence(c, receipt, q):
-    """Read-only, one prespecified look. Never create a product decision."""
-    def moment(s):
-        d=dt.datetime.fromisoformat(s.replace('Z','+00:00'))
-        require(d.tzinfo is not None,'需带时区的签收时间')
-        return d
-    def token(t):
-        return t.astimezone(dt.timezone(dt.timedelta(hours=8))).strftime('%Y%m%d%H')
-    start,end=moment(c['startsAt']),moment(c['endsAt'])
-    require(receipt.get('task') and receipt.get('checked') and moment(receipt['checked'])<=start<end
-            and c.get('publication') and not c.get('localOnly'),'需检查开窗前的真实签收')
-    pending=dict(method=FIXED_PLAY,status='unavailable',decision=None)
-    if not (q.get('status')=='ok' and q.get('blocks')==[] and q.get('attribution')=='verified_visit_marker'
-            and q.get('fixedPlay')==FIXED_PLAY and q.get('snapshot') and q.get('start')==token(start)
-            and q.get('publication')==c['publication'] and token(start)<q.get('untilExclusive','')<=token(end)
-            and all(q.get(k)==0 for k in ('missingHours','staleHours','uncoveredHours','tailGaps','crossArmUnits'))
-            and q.get('policyCount')==1 and q.get('missingEvidence')==[]):
-        return dict(pending,reason='核对读端支持、原分配、签收、交付和分区')
-    batch=q['binary']
-    progress=q['sampleProgress']
-    n=progress['includedUnits']
-    if not (batch['unit']==progress['unit']=='user' and n==progress['includedPeople']
-            and n<=progress['maxUnits']==c['maxUnits'] and batch['waiting']==0 and
-            ((batch['atLimit'] is True and n==c['maxUnits']) or
-             (batch['ended'] is True and q['untilExclusive']==token(end)))):
-        return dict(pending,status='waiting',reason='未到预定终点或末批补配未完成')
-    rates=[]
-    for arm in ('A','B'):
-        a=batch[arm]
-        size,hit,missing=a['n'],a['success'],a['unknown']
-        first=q['assignmentEvidence']['firstAssignedVisitPlaySeconds'][arm]
-        require(all(type(v) is int and v>=0 for v in (size,hit,missing)) and size and hit+missing<=size
-                and (size,hit,missing)==(first['assigned'],first['gt300'],first['unpaired']),
-                '首次分配与严格过线计数不符')
-        rates.append((hit/size,(hit+missing)/size))
-    a,b=batch['A'],batch['B']
-    require(a['n']+b['n']==n,'原分配人数不一致')
-    bounds=[rates[1][0]-rates[0][1],rates[1][1]-rates[0][0]]
-    if a['unknown'] or b['unknown']:
-        return dict(pending,reason='存在未配离开，仅报 B 减 A 的可能范围',deltaBounds=bounds)
-    # Uncorrected pooled score test and Newcombe's hybrid Wilson interval (method 10).
-    def wilson(p,size):
-        z=1.959963984540054
-        mid=p+z*z/(2*size)
-        r=z*math.sqrt((p*(1-p)+z*z/(4*size))/size)
-        return (mid-r)/(1+z*z/size),(mid+r)/(1+z*z/size)
-    x,y=rates[0][0],rates[1][0]
-    lo_a,hi_a=wilson(x,a['n'])
-    lo_b,hi_b=wilson(y,b['n'])
-    delta=y-x
-    pooled=(a['success']+b['success'])/n
-    se=math.sqrt(pooled*(1-pooled)*(1/a['n']+1/b['n']))
-    return dict(method=FIXED_PLAY,status='estimated',decision=None,snapshot=q['snapshot'],delta=delta,
-                interval95=[delta-math.hypot(y-lo_b,hi_a-x),delta+math.hypot(hi_b-y,x-lo_a)],
-                pValue=math.erfc(abs(delta)/(se*math.sqrt(2))) if se else None,
-                sparse=min(a['n'],b['n'])*min(pooled,1-pooled)<5)
-
-
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('action',choices=['doctor','scope','identify','history','data','plan','review'],
@@ -438,7 +372,7 @@ def main():
     ap.add_argument('--until',help='UTC+8 截止整点 YYYYMMDDHH，右端不含')
     ap.add_argument('--source',choices=['feed','all'],default='feed',help='data 默认推荐流，all 用于全入口核对')
     ap.add_argument('--event',help='只展开一个游戏事件，支持 事件:元素')
-    ap.add_argument('--assess',action='store_true',help='按预登记方法计算按人二项序贯提示或首访严格过300秒固定终点')
+    ap.add_argument('--assess',action='store_true',help='按预登记的 sequential_binary 计算按人二项序贯提示')
     ap.add_argument('--path',help='按同访次追踪 2 至 6 个事件，逗号分隔，每项为事件或事件:元素')
     ap.add_argument('--field',help='仅汇总已登记的白名单数值，配合 data --event')
     ap.add_argument('--page',type=int,default=1,help='data 事件排行页，每页 8 项')
@@ -500,7 +434,8 @@ def main():
         require(c.get('project',b['project'] if a.action=='plan' else None)==b['project'],'实验卡与正式项目不一致')
         if a.action=='plan':
             require(c.get('gameId',a.game)==a.game,'实验卡的作品编号不一致，跨作品请另建草稿并引用原卡')
-            require(a.game and b.get('release') and b['release']==c.get('baseRelease',b['release']),'须按作品编号核对当前基础版')
+            require(a.game and b.get('release') and
+                    b.get('release')==c.get('baseRelease',b.get('release')),'须按作品编号核对当前基础版')
             return dict(status='local_check_only',binding=b,trial=dict(id=c['id'],unit=c['unit'],**allocation(c)),
                     experiments=[dict(id=x['id'],unit=x['unit'],maxUnits=x.get('maxUnits'),maxPeople=x.get('maxPeople'),extendedBudget='budgetException' in x,**allocation(x)) for x in components(c)],
                         maxUnits=c.get('maxUnits'),needsDeadline=not ('endsAt' in c or 'maxDays' in c),
@@ -542,29 +477,21 @@ def main():
             require(batch_state(local)=='published','该批次未确认发布、已取消或凭据不符，不能回读为线上实验')
         if a.assess:
             analysis=c.get('analysisPlan',{})
-            if analysis.get('method')==FIXED_PLAY:
-                validate_experiment(c,True)
-                require(c.get('endsAt') and c.get('gameId')==a.game and not Path(a.card).is_symlink(),
-                        '请用本作原冻结卡及预先登记的截止时间')
-                req['fixedPlay']=FIXED_PLAY
-            else:
-                require(analysis.get('method')=='sequential_binary',
-                        '需事先明确登记 sequential_binary 或固定首访协议。去掉 --assess，按原卡方法分析。')
+            require(analysis.get('method')=='sequential_binary',
+                    '需事先明确登记 sequential_binary。去掉 --assess，按原卡方法分析。')
     else:
         require(not a.card,'data 不接受实验卡')
     q=provider(req)
     if a.assess:
-        require(a.game and c.get('unit')=='user' and
-                (req.get('fixedPlay') or (c.get('metric') and c.get('baseline') and c.get('mdePp'))),'请核对按人预登记协议')
+        require(a.game and c.get('unit')=='user' and c.get('metric') and c.get('baseline') and c.get('mdePp'),
+                '请核对按人预登记协议')
         archive=GAMES/a.game/'revisions'
         path=Path(a.card).resolve()
         require(path.parent.parent==archive.resolve() and path.name=='card.json','请使用验收后生成的冻结卡')
         frozen=read(path.parent/'accepted.json','实验版回执')
         require(frozen.get('project')==b['project'] and frozen.get('publication')==c.get('publication')
                 and frozen.get('cardHash')==hashlib.sha256(path.read_bytes()).hexdigest(),'该实验卡与发布归档不符')
-        if req.get('fixedPlay'):
-            q['fixedPlayEvidence']=fixed_evidence(c,frozen,q)
-        elif q.get('status')=='ok' and q.get('blocks')==[] and q.get('attribution')=='verified_visit_marker':
+        if q.get('status')=='ok' and q.get('blocks')==[] and q.get('attribution')=='verified_visit_marker':
             calc=runpy.run_path(str(ROOT/'.agents/skills/loopit-content-iteration/scripts/序贯复盘.py'))
             batch=q['binary']
             family=analysis.get('family')

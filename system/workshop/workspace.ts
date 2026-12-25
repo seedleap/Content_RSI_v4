@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, realpathSync, rmdirSync, rmSync } from 'node:fs'
+import { constants, copyFileSync, lstatSync, mkdirSync, realpathSync, rmdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { assertDigest, repo, sha } from './files.ts'
@@ -19,13 +19,19 @@ export function openDraft(dir:string,g:Game){
   if(g.draft || g.prototype || g.run.phase!=='create')throw new Error('首轮工作区不能重复创建')
   const work=location(dir,g)
   mkdirSync(dirname(work),{mode:0o700})
-  mkdirSync(work,{mode:0o700})
+  try {
+    mkdirSync(work,{mode:0o700})
+    if(g.video)copyFileSync(join(dir,g.video),join(work,g.video),constants.COPYFILE_FICLONE)
+  } catch(e) {
+    rmSync(dirname(work),{recursive:true,force:true})
+    throw e
+  }
   g.draft=work
   logState(dir,g,'draft')
 }
 
 export function workPath(dir:string,g:Game){
-  if(g.run.phase==='multiplayer' || g.run.phase==='integrate')return join(dir,'work')
+  if(g.run.phase==='integrate')return join(dir,'work')
   const work=location(dir,g)
   if(g.draft!==work || g.run.phase!=='create' ||
     !lstatSync(dirname(work),{throwIfNoEntry:false})?.isDirectory() ||

@@ -10,24 +10,27 @@ const spawn = (seat: number): Pose => ({
 
 export function SharedScene({ game }: { game: Session }) {
   const local = useRef<Pose>()
+  const scene = useRef<HTMLDivElement>(null)
   const [route] = useState(createRoute<Pose>)
   useEffect(() => game.onInputReset(route.cancel), [game.onInputReset, route])
-  const [offline, setOffline] = useState(() => spawn(0))
+  // 试玩站在哪，首次入座就从哪开始。随机错开，避免同时进来的人叠在一起。
+  const [offline, setOffline] = useState(() => spawn(Math.floor(Math.random() * 8)))
+  const trial = useRef<Pose | undefined>(offline)
   const actors = useRef(new Map<string, HTMLDivElement>())
   const { latest, presence, publishPose, showPlayers } = game
   useEffect(() => {
     if (!showPlayers) return
     const displayed = new Map<string, Pose>()
-    let lastTime = performance.now()
     let frame: number
     function update(now: number) {
       frame = requestAnimationFrame(update)
-      const snap = latest()
+      const snap = latest(now)
       if (!snap?.room.me) return
       const { room, poses } = snap
       const me = room.me
-      // 新座位不沿用上一间房的位置。原座恢复时优先读回服务器最后一次收到的位置。
-      const own = local.current ??= { ...(poses?.get(me.sessionId) ?? spawn(me.seat)) }
+      // 首次入座接着试玩的位置。之后换房的新座位从出生点开始，原座恢复时读回服务器最后一次收到的位置。
+      const own = local.current ??= { ...(poses?.get(me.sessionId) ?? trial.current ?? spawn(me.seat)) }
+      trial.current = undefined
       // Render local movement every frame, independently of server receipts.
       route.advance(now, (target, dt) => {
         const dx = target.x - own.x, dy = target.y - own.y
@@ -37,17 +40,12 @@ export function SharedScene({ game }: { game: Session }) {
         return fraction === 1
       })
       publishPose(own)
-      const ease = 1 - Math.exp(-Math.max(0, now - lastTime) / 65)
-      lastTime = now
       for (const id of displayed.keys()) if (!actors.current.has(id)) displayed.delete(id)
+      const tall = 46 / (scene.current?.clientHeight || Infinity)
       const heads = room.players.map(p => {
-        const target = p.sessionId === me.sessionId ? own : poses?.get(p.sessionId) ?? spawn(p.seat)
+        // 底座已按对方的节奏回放位置，直接画，不再叠加缓动。
+        const pose = p.sessionId === me.sessionId ? own : poses?.get(p.sessionId) ?? spawn(p.seat)
         const prior = displayed.get(p.sessionId)
-        const smooth = prior && p.sessionId !== me.sessionId &&
-          Math.abs(target.x - prior.x) + Math.abs(target.y - prior.y) > .0001
-        const pose = smooth ? {
-          ...target, x: prior.x + (target.x - prior.x) * ease, y: prior.y + (target.y - prior.y) * ease,
-        } : target
         const { x, y } = pose
         const actor = actors.current.get(p.sessionId)
         if (actor && (prior?.x !== x || prior?.y !== y)) {
@@ -55,11 +53,11 @@ export function SharedScene({ game }: { game: Session }) {
           actor.style.top = y * 100 + '%'
           displayed.set(p.sessionId, { ...pose })
         }
-        return { sessionId: p.sessionId, x, y }
+        return { sessionId: p.sessionId, x, y, foot: y + tall }
       })
       presence.draw(room, heads)
     }
-    update(lastTime)
+    update(performance.now())
     return () => {
       cancelAnimationFrame(frame)
       route.cancel()
@@ -67,16 +65,20 @@ export function SharedScene({ game }: { game: Session }) {
       presence.draw(undefined, [])
     }
   }, [latest, presence, publishPose, route, showPlayers, game.room.me?.sessionId, game.room.round])
-  // 未入座时只画本地角色。首次读档期间可继续移动，正式挂载时重新取出生点。
-  const players = showPlayers ? game.room.players : game.canMove ? [{sessionId: undefined}] : []
-  return <div style={{position:'absolute',inset:0}} onPointerDown={e => {
+  // 未入座时只画本地角色，后台预加载时也先画好。首次读档期间可继续移动，转正式后接着走。
+  const preloading = game.preview && game.paused
+  const players = showPlayers ? game.room.players : game.canMove || preloading ? [{sessionId: undefined}] : []
+  return <div ref={scene} style={{position:'absolute',inset:0}} onPointerDown={e => {
     if (!game.canMove) return
     const r = e.currentTarget.getBoundingClientRect()
     const target = {
       x: Math.max(18, Math.min(r.width - 18, e.clientX-r.left)) / r.width,
       y: Math.max(24, Math.min(r.height - 46, e.clientY-r.top)) / r.height, z:0, yaw:0,
     }
-    if (!showPlayers) setOffline(target)
+    if (!showPlayers) {
+      setOffline(target)
+      if (trial.current) trial.current = target
+    }
     if (showPlayers && (game.preview || (game.canAct && !game.playState?.practice)))
       route.start(target, performance.now())
   }}>

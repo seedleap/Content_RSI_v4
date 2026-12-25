@@ -18,8 +18,9 @@ export default {
   },
   ledger: page => score(page),
   async together({ a, b }, kit) {
+    const total = () => b.locator('[data-probe-tap]').getAttribute('data-probe-total').then(Number), before = await total()
     await kit.tap(a, '[data-probe-tap]')
-    await kit.until(async () => (await kit.stage(b)).heads.some(h => h.name === '松果🍃'), '对方没有看到改名')
+    await kit.until(async () => await total() === before + 1, '对方没有看到得分')
   },
   screens: [{ name: 'counter', open: async (page, kit) => { await kit.tap(page, '[data-probe-tap]') } }],
 }
@@ -69,9 +70,10 @@ export function checkQa(project:string, env:Record<string, string|undefined>) {
   assert.match(report[2], /^full 通过（\d+ 秒） 可见昵称 \d+\/255$/)
   assert.match(report[3], /^offline 通过（\d+ 秒）$/)
   assert.match(report[4], /^layout 通过（\d+ 秒） 拼图 \.screenshots\/qa\/layout-\*\.jpg/)
+  assert.doesNotMatch(report[4], /提醒/, '44×44 的按钮不应提醒')
   assert.match(report[5], /^pair 通过（\d+ 秒） 自写套件可用$/)
   assert.equal(report[6], '自测合计：6 通过，0 未通过，0 跳过')
-  for (const name of ['layout-400', 'layout-390', 'layout-430', 'layout-counter', 'core-ready', 'room-a', 'full-room', 'offline-back'])
+  for (const name of ['layout-400', 'layout-360', 'layout-390', 'layout-430', 'layout-counter', 'core-ready', 'room-a', 'full-room', 'offline-back'])
     assert.ok(existsSync(join(project, '.screenshots/qa', name + '.jpg')), name)
   assert.match(readFileSync(join(project, '.screenshots/qa/core.log'), 'utf8'), /^本机房间 http:\/\/127\.0\.0\.1:\d+\/$/m)
 
@@ -98,10 +100,20 @@ export function checkQa(project:string, env:Record<string, string|undefined>) {
     assert.match(readFileSync(join(project, '.screenshots/qa/core.log'), 'utf8'), /手机 1 \{"mode":"live"/)
   } finally { writeFileSync(game, source) }
 
+  // 触控区偏小只提醒，套件照常通过。
+  try {
+    const shrunk = source.replace('minWidth:44, minHeight:44', 'width:30, height:36')
+    assert.notEqual(shrunk, source)
+    writeFileSync(game, shrunk)
+    const reminded = start({LP_QA_LANGUAGES:'en-US'}, 'layout')
+    assert.equal(reminded.status, 0, reminded.stdout + reminded.stderr)
+    assert.match(lines(reminded.stdout)[0], /^layout 通过（\d+ 秒） 拼图 .*；提醒：1 个控件的有效点击区不足 44×44：\d+ 30×36（400-card en-US）/)
+  } finally { writeFileSync(game, source) }
+
   // 确实不适用的套件写明原因后跳过，不算失败。
   writeFileSync(join(project, 'qa/game.mjs'), "export default { skip: { full: '样例只测跳过' } }\n")
   const skipped = run('full')
   assert.equal(skipped.status, 0, skipped.stdout + skipped.stderr)
   assert.deepEqual(lines(skipped.stdout), ['full 跳过：样例只测跳过', '自测合计：0 通过，0 未通过，1 跳过'])
-  console.log('底座通用自测在样例上通过：就绪与首操、双端同房、满房分房、断线练习和五语三档布局，自写套件、失败定位和跳过也按约定输出')
+  console.log('底座通用自测在样例上通过：就绪与首操、双端同房、满房分房、断线练习和五语四档布局，自写套件、失败定位和跳过也按约定输出')
 }

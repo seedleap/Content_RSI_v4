@@ -76,10 +76,9 @@ function install(key:string) {
   function status() {
     const el = pick()
     if (!el) return null
-    return {time: +el.currentTime || 0, duration: Number.isFinite(el.duration) ? el.duration : 0,
-      paused: !!el.paused, ended: !!el.ended, ready: el.readyState ?? 0, rate: el.playbackRate ?? 1,
-      width: el.videoWidth ?? 0, height: el.videoHeight ?? 0, external: s.external, hidden: document.visibilityState === 'hidden',
-      href: location.href, title: document.title}
+    return {time: +el.currentTime || 0, clock: performance.now() / 1000, duration: Number.isFinite(el.duration) ? el.duration : 0,
+      paused: !!el.paused, ended: !!el.ended, ready: el.readyState ?? 0,
+      external: s.external, hidden: document.visibilityState === 'hidden', title: document.title}
   }
   const api = {
     status,
@@ -120,15 +119,16 @@ function install(key:string) {
       })
       return status()
     },
-    async start(speed:number) {
+    async start() {
       const el = pick()
       if (!el) throw new Error('no video')
       s.intent = 'playing'
-      if (el.playbackRate !== speed) {
+      // The site may remember a speed of its own. A look always plays at normal speed.
+      if (el.playbackRate !== 1) {
         if (native(el)) {
           pendingRateChanges.set(el, (pendingRateChanges.get(el) ?? 0) + 1)
-          rate.set!.call(el, speed)
-        } else el.playbackRate = speed
+          rate.set!.call(el, 1)
+        } else el.playbackRate = 1
       }
       if (el.ended) el.currentTime = 0
       await (native(el) ? play.call(el) : el.play())
@@ -184,6 +184,7 @@ export async function hasPicture(images:string[]) {
 
 export const pageKey = 'content-rsi-v4.review'
 export const guardSource = `(${install.toString()})(${JSON.stringify(pageKey)})`
-export type PageStatus = {time:number, duration:number, paused:boolean, ended:boolean, ready:number, rate:number,
-  width:number, height:number, external:number, hidden:boolean, href:string, title:string}
+// clock is the page's own clock in seconds, read together with time.
+export type PageStatus = {time:number, clock:number, duration:number, paused:boolean, ended:boolean, ready:number,
+  external:number, hidden:boolean, title:string}
 export type Cue = {from:number, to:number, text:string}

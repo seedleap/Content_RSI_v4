@@ -28,8 +28,6 @@ const directions: Record<string, [number, number]> = { 'drag-up':[0,-1], 'drag-d
 export async function replayCore(page: Page, seen: () => Promise<string[]>, log: Report, limit = 8): Promise<Replay> {
   const core = page.locator('[data-lp-core]:visible')
   const enter = page.locator('[data-lp-enter]:visible')
-  // Old first-play hints name the target, not the gesture. Only a unique enabled button is tappable.
-  const legacy = page.locator('button[data-first-play]:visible:enabled:not([aria-disabled="true"])')
   const gap = (problem: string): Replay => ({ core:'unverified', problem:'首个核心操作回放未通过：' + problem +
     '。请按 INTEGRATION.md 的“首个核心操作回放”给玩家下一步要触碰的真实目标标 data-lp-core，正式操作经服务端确认后才调用 firstAction' })
   const recorded = async (ms: number) => {
@@ -44,13 +42,11 @@ export async function replayCore(page: Page, seen: () => Promise<string[]>, log:
   const send = (type: TouchType, ...touchPoints: Point[]) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints })
   try {
     for (let step = 1; step <= limit; step++) {
-      if (!await enter.or(core).or(legacy).first().waitFor({ timeout:8000 }).then(() => true, () => false))
+      if (!await enter.or(core).first().waitFor({ timeout:8000 }).then(() => true, () => false))
         return gap(step === 1 ? '正式局中找不到可见的 data-lp-core 标记' : '第 ' + (step - 1) + ' 步后找不到下一处标记，正式局仍未记录 first_core_action')
       const opening = await enter.count() > 0
-      const prior = !opening && !await core.count()
-      if (prior && await legacy.count()!==1) return gap('旧版首操目标不唯一，请标记真实的 data-lp-core')
-      const target = opening ? enter.first() : prior ? legacy : core.first()
-      const raw = opening || prior ? 'tap' : (await target.getAttribute('data-lp-core'))?.trim()
+      const target = opening ? enter.first() : core.first()
+      const raw = opening ? 'tap' : (await target.getAttribute('data-lp-core'))?.trim()
       const kind = !raw || raw === 'true' ? 'tap' : raw
       if (!gestures.test(kind)) return gap('data-lp-core="' + kind.slice(0, 40) + '" 不是 tap、hold 或 drag-up、drag-down、drag-left、drag-right')
       const box = await target.boundingBox()
@@ -106,7 +102,7 @@ function seat() {
 // 首个核心操作未证实交给返修或人工确认。页面报错只附在问题里供返修参考，不单独判定。
 export async function verifyPlay(cwd: string, signal: AbortSignal, log: Report): Promise<Evidence> {
   signal.throwIfAborted()
-  const local = openGame(cwd, signal, log, true)
+  const local = openGame(cwd, signal, log)
   try {
     const url = await local.ready
     const browser = await chromium.launch({channel: process.env.CONTENT_RSI_V4_BROWSER || 'chrome', env: cleanEnv()})

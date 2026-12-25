@@ -1,15 +1,15 @@
 // One background process per workshop profile runs the workshop's own headless Chrome.
 // Only one Chrome can hold a profile, so every production shares it: a login, or a
 // site refreshing its cookies, reaches all of them at once and Chrome saves it. Each
-// writing turn gets its own window. There is no session limit. A window opens on the
-// first look at the review and closes when idle or when the turn ends. Chrome starts
-// on demand, needs no approval, and closes when nothing has used it for a while.
+// connection gets its own window: its first look at the review opens it, and it closes
+// with the connection. There is no limit on connections.
+// Chrome starts on demand, needs no approval, and closes when unused for a while.
 import { appendFileSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Chrome } from './cdp.ts'
-import { frameCount, frameInterval, prepareDir, watchFrames, watchRate } from './client.ts'
+import { frameCount, frameInterval, prepareDir } from './client.ts'
 import { checkReviewUrl, ReviewWindow } from './viewer.ts'
 
 const ms = (name:string, fallback:number) => {
@@ -17,7 +17,6 @@ const ms = (name:string, fallback:number) => {
   return Number.isSafeInteger(value) && value >= 0 ? value : fallback
 }
 const LINGER = ms('CONTENT_RSI_V4_REVIEW_LINGER_MS', 5 * 60 * 1000)
-const IDLE = ms('CONTENT_RSI_V4_REVIEW_IDLE_MS', 10 * 60 * 1000)
 const clamp = (v:unknown, lo:number, hi:number, fallback:number) =>
   typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback
 const optional = (v:unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined
@@ -34,19 +33,13 @@ async function steady<T>(view:ReviewWindow, look:()=>Promise<T>) {
   }
 }
 
-type Session = {
-  token:string, url:string, clients:Set<Socket>, ended?:boolean, view?:ReviewWindow, opening?:Promise<ReviewWindow>,
-  queue:Promise<unknown>, idle?:NodeJS.Timeout, position?:number,
-}
-type Request = {id:number, op:string, [key:string]:unknown}
+type Request = {id:number, op:string, url?:unknown, [key:string]:unknown}
 
-export class Broker {
+class Broker {
   private chrome?:Chrome
   private launching?:Promise<Chrome>
-  private sessions = new Map<string, Session>()
-  private clients = new Set<Socket>()
+  private clients = new Map<Socket, Promise<ReviewWindow>|undefined>()
   private exitTimer?:NodeJS.Timeout
-  private bound = new WeakMap<Socket, Session>()
   private closing = false
   private dir:string
   private profile:string
@@ -71,7 +64,6 @@ export class Broker {
         void chrome.closed.then(() => {
           if (this.chrome === chrome) this.chrome = undefined
           this.log('chrome exited')
-          for (const s of this.sessions.values()) s.view?.dispose()
           this.schedule()
         })
         return chrome
@@ -80,113 +72,54 @@ export class Broker {
     return this.launching
   }
 
-  private async view(s:Session) {
-    if (s.ended) throw new Error('本次制作的观看已结束')
-    if (s.view && !s.view.gone) return s.view
-    s.opening ??= (async () => {
-      try {
-        const chrome = await this.browser()
-        const view:ReviewWindow = await ReviewWindow.open(chrome, s.url, () => {
-          if (s.view === view) s.view = undefined
-          this.schedule()
-        })
-        s.view = view
-        this.log('window opened')
-        return view
-      } finally { s.opening = undefined }
-    })()
-    return s.opening
-  }
-
-  private async closeView(s:Session, why:string) {
-    clearTimeout(s.idle)
-    const view = s.view
-    if (!view) return false
-    s.view = undefined
-    s.position = await view.page<{time:number}>('status').then(r => r?.time, () => undefined) ?? s.position
-    await view.close()
-    this.log('window closed: ' + why)
-    this.schedule()
-    return true
-  }
-
-  // Operations on one window run in order. Different sessions never wait for each other.
-  private run<T>(s:Session, fn:()=>Promise<T>) {
-    clearTimeout(s.idle)
-    const next = s.queue.then(fn, fn)
-    s.queue = next.catch(() => {}).then(() => {
-      if (s.view && !s.view.gone) s.idle = setTimeout(() => void this.closeView(s, 'idle'), IDLE)
-    })
-    return next
+  private window(socket:Socket, url:string) {
+    let view = this.clients.get(socket)
+    if (!view) {
+      view = this.browser().then(chrome => ReviewWindow.open(chrome, url))
+      this.clients.set(socket, view)
+    }
+    return view
   }
 
   private async handle(socket:Socket, req:Request):Promise<unknown> {
-    if (req.op === 'ping') return {pid: process.pid}
     if (this.closing) throw new Error('工坊浏览器正在关闭，请稍后重试')
     // login needs the profile to itself. Only a broker no production is using steps aside.
     if (req.op === 'quit') {
-      const busy = [...this.sessions.values()].filter(s => s.clients.size).length
+      const busy = [...this.clients.values()].filter(Boolean).length
       if (busy) throw new Error('有 ' + busy + ' 个制作会话正在使用工坊浏览器，请等它们结束后再登录')
       setImmediate(() => void this.shutdown())
       return {quit: true}
     }
-    if (req.op === 'end') {
-      const s = this.sessions.get(String(req.session))
-      if (!s) return {closed: false}
-      s.ended = true
-      const closed = await this.run(s, () => this.closeView(s, 'session ended'))
-      if (!s.clients.size) this.sessions.delete(s.token)
-      return {closed}
-    }
-    if (req.op === 'hello') {
-      const token = String(req.session)
-      if (!/^[0-9a-f-]{36}$/i.test(token)) throw new Error('会话标识无效')
-      const url = checkReviewUrl(String(req.url))
-      const s = this.sessions.get(token) ?? {token, url, clients: new Set<Socket>(), queue: Promise.resolve()}
-      if (s.url !== url) throw new Error('会话与测评链接不一致')
-      this.sessions.set(token, s)
-      s.clients.add(socket)
-      this.bound.set(socket, s)
-      return {ok: true}
-    }
-    const s = this.bound.get(socket)
-    if (!s) throw new Error('请先登记会话')
-    // Without a start, a look continues where this session last looked, or at the beginning.
-    if (req.op === 'watch') return this.run(s, async () => {
-      const view = await this.view(s)
-      const start = optional(req.start) ?? s.position ?? 0
-      const result = await steady(view, () => view.watch({
-        start,
-        seconds: clamp(req.seconds, 1, 180, 60),
-        frames: Math.round(clamp(req.frames, watchFrames.minimum, watchFrames.maximum, watchFrames.default)),
-        rate: clamp(req.rate, watchRate.minimum, watchRate.maximum, watchRate.default),
-        width: Math.round(clamp(req.width, 240, 1280, 640)),
-      }))
-      s.position = result.to
-      return {...result, info: req.info ? await view.info().catch(() => undefined) : undefined}
-    })
-    if (req.op === 'probe') return this.run(s, async () => {
-      const view = await this.view(s)
-      return steady(view, () => view.probe(Math.round(clamp(req.ready, 1000, 120000, 60000))))
-    })
-    if (req.op === 'frame') return this.run(s, async () => {
+    const look = this.look(req)
+    const view = await this.window(socket, checkReviewUrl(String(req.url)))
+    return steady(view, () => look(view))
+  }
+
+  // Requests are checked before a window opens for them.
+  private look(req:Request):(view:ReviewWindow)=>Promise<unknown> {
+    const about = async (view:ReviewWindow) => ({info: await view.info().catch(() => undefined)})
+    if (req.op === 'probe') return view => view.probe()
+    if (req.op === 'play') return view => view.playThrough()
+    if (req.op === 'watch') return async view => ({...await view.watch({
+      start: optional(req.start) ?? 0,
+      seconds: clamp(req.seconds, 1, 180, 60),
+      frames: 12,
+      width: 640,
+    }), ...await about(view)})
+    if (req.op === 'frame') {
       const {count = frameCount.default, interval = frameInterval.default} = req
       if (typeof count !== 'number' || !Number.isInteger(count) || count < frameCount.minimum || count > frameCount.maximum)
         throw new Error('count 必须是 1 到 ' + frameCount.maximum + ' 之间的整数')
       if (typeof interval !== 'number' || !Number.isFinite(interval) || interval < frameInterval.minimum)
         throw new Error('interval 必须至少为 ' + frameInterval.minimum + ' 秒')
-      const view = await this.view(s)
-      const at = optional(req.at) ?? s.position ?? 0
-      const result = await steady(view, () => view.stills({at, count, interval, width: Math.round(clamp(req.width, 240, 1600, 1280))}))
-      s.position = result.status.time
-      return {...result, info: req.info ? await view.info().catch(() => undefined) : undefined}
-    })
+      return async view => ({...await view.stills({at: optional(req.at) ?? 0, count, interval, width: 1280}), ...await about(view)})
+    }
     throw new Error('未知操作')
   }
 
   accept(socket:Socket) {
     clearTimeout(this.exitTimer)
-    this.clients.add(socket)
+    this.clients.set(socket, undefined)
     let buffer = ''
     socket.setEncoding('utf8')
     socket.on('data', chunk => {
@@ -205,27 +138,17 @@ export class Broker {
     })
     socket.on('error', () => {})
     socket.on('close', () => {
+      const view = this.clients.get(socket)
       this.clients.delete(socket)
-      const s = this.bound.get(socket)
-      if (s) {
-        s.clients.delete(socket)
-        // Abort an in-flight probe immediately when its CLI disconnects. Other windows stay open.
-        if (!s.clients.size) {
-          this.sessions.delete(s.token)
-          s.ended = true
-          clearTimeout(s.idle)
-          if (s.view) void s.view.close()
-          else if (s.opening) void s.opening.then(view => view.close()).catch(() => {})
-        }
-      }
+      // This also ends a look still in flight, such as a cancelled probe. Other windows stay open.
+      void view?.then(v => v.close()).catch(() => {})
       this.schedule()
     })
   }
 
   private schedule(delay = this.chrome ? LINGER : Math.min(LINGER, 60000)) {
     clearTimeout(this.exitTimer)
-    const busy = this.clients.size || [...this.sessions.values()].some(s => s.view || s.opening)
-    if (busy) return
+    if (this.clients.size) return
     this.exitTimer = setTimeout(() => this.shutdown(), delay)
     this.exitTimer.unref?.()
   }
@@ -233,7 +156,6 @@ export class Broker {
   async shutdown() {
     if (this.closing) return
     this.closing = true
-    for (const s of this.sessions.values()) await this.closeView(s, 'shutdown').catch(() => {})
     await this.launching?.catch(() => {})
     await this.chrome?.close()
     this.log('exit')

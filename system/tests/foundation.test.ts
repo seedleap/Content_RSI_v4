@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { createPlay, retryDelay } from '../../method/foundation/1214/src/continuity.ts'
 import { createPrejoinPractice } from '../../method/foundation/1214/src/prejoinPractice.ts'
-import { digestSource } from '../workshop/files.ts'
+import { digestSource, repo } from '../workshop/files.ts'
 import { foundationDigest, installBase } from '../workshop/foundation.ts'
 
 function fresh(t: TestContext) {
@@ -39,6 +40,32 @@ test('base installation refuses to overwrite an existing integration or prototyp
   assert.throws(() => installBase(work), /已有 loopit/)
   assert.equal(digestSource(work), before)
   assert.equal(readFileSync(join(work, 'index.html'), 'utf8'), '<main>prototype</main>')
+})
+
+test('the type check in games/ ignores type packages of the enclosing repository',t=>{
+  // Same layout as games/<id>/work/loopit under a repository with its own node_modules.
+  const outer=fresh(t), work=join(outer,'games/sample/work')
+  mkdirSync(work,{recursive:true})
+  installBase(work)
+  const base=join(work,'loopit')
+  // @types/node ships this .at() polyfill, which the isolated acceptance copy never sees.
+  const types=join(outer,'node_modules/@types/node')
+  mkdirSync(types,{recursive:true})
+  writeFileSync(join(types,'package.json'),'{"name":"@types/node","version":"22.0.0","types":"index.d.ts"}')
+  writeFileSync(join(types,'index.d.ts'),'interface Array<T>{at(index:number):T|undefined}')
+  symlinkSync(join(repo,'node_modules/typescript'),join(outer,'node_modules/typescript'),'junction')
+  // Keep only the probe. The template's own packages are not installed here.
+  for(const name of ['src','types'])rmSync(join(base,name),{recursive:true})
+  mkdirSync(join(base,'src'))
+  writeFileSync(join(base,'src/probe.ts'),'export const last=(list:number[])=>list.at(-1)')
+  const typecheck=()=>spawnSync(process.execPath,['scripts/tsc_diagnostics.mjs','--project','tsconfig.app.json'],{cwd:base,encoding:'utf8'})
+  const result=typecheck()
+  assert.equal(result.status,1,result.stderr)
+  assert.match(result.stdout,/TS2550/)
+  // Without the pin the outer package leaks in and hides the error.
+  const config=join(base,'tsconfig.app.json')
+  writeFileSync(config,readFileSync(config,'utf8').replace(/^.*"typeRoots".*\n/m,''))
+  assert.equal(typecheck().status,0)
 })
 
 test('a practice attempt cannot become scored until the next start',()=>{
@@ -124,6 +151,45 @@ test('preview cannot submit and only a fresh live scene can score',t=>{
   gate.submit('hidden',()=>feedback++)
   assert.equal(feedback,2)
   assert.deepEqual(sent,['next'])
+})
+test('going live keeps the same motion, held input and trial position, and only new receipts score',t=>{
+  const prior=Object.getOwnPropertyDescriptor(globalThis,'document')
+  Object.defineProperty(globalThis,'document',{value:{hidden:false},configurable:true})
+  t.after(()=>{
+    if(prior)Object.defineProperty(globalThis,'document',prior)
+    else Reflect.deleteProperty(globalThis,'document')
+  })
+  const sent:string[]=[]
+  const input=createPrejoinPractice<string>(v=>{sent.push(v)},()=>()=>{})
+  const handed:(number|undefined)[]=[]
+  let x=0
+  const motion=input.createMotion<{x:number},number>({
+    spawn:()=>({x:10}),
+    advance:(p,h,dt)=>{p.x+=(h??0)*dt},
+    live:(_,h,from)=>{handed.push(from?.x);x=(from?.x??x)+(h??0);return {x}},
+  })
+  input.setMode('practice')
+  motion.hold(2)
+  motion.frame(0)
+  const spot=motion.frame(100)!.x
+  assert.ok(spot>10)
+  input.submit('trial')
+
+  // 房间已就绪，但结算状态还没接上时不能提交。
+  input.setMode('live')
+  assert.equal(input.canAct(),false)
+  const play=createPlay()
+  play.connect(true)
+  input.attach(play)
+  assert.equal(motion.frame(120)!.x,spot+2,'按住的方向和试玩位置应接着走')
+  motion.frame(140)
+  assert.deepEqual(handed,[spot,undefined],'试玩位置只交接一次')
+  // 试玩里起手的动作补一次 begin 才能提交。
+  assert.equal(play.submit(),false)
+  play.begin()
+  assert.equal(play.submit(),true)
+  input.submit('live')
+  assert.deepEqual(sent,['live'])
 })
 test('a single notice queue ignores duplicates, expired timers and old hints',()=>{
   const p=createPlay()
