@@ -4,12 +4,14 @@
 
 ## Skill 入口
 
-- 制作新作、仅本地试玩、讲制作计划或按原编号续办：先读 [loopit-make-game](.agents/skills/loopit-make-game/SKILL.md)。
+- Claude 当前会话直接创作、用提示词或已有原型接底座、同步独立作品或明确指定 /loopit-create 时，用 [loopit-create](method/loopit-create/SKILL.md)。独立作品与工坊档案分开。
+- 工坊制作新作、仅本地试玩、讲制作计划或按原编号续办时，先读 [loopit-make-game](.agents/skills/loopit-make-game/SKILL.md)。
 - 埋点、查数与缺数诊断、体验优化、提案、同作改版、实验和复盘：先读 [loopit-content-iteration](.agents/skills/loopit-content-iteration/SKILL.md)。
 
 ## 边界
 
-- 外层只调度制作，不看测评，不读登录凭据或 `method/`，不改作品或接管返修。
+- 工坊外层只调度制作，不看测评，不读登录凭据或 `method/`，不改作品或接管返修。
+- 外层给 Claude 派活时，提示简短宽松，留足发挥空间，只收交付结果，不替它验收或跟进。这条只约束外层派活，游戏的制作、接入和返修按当轮提示与接入说明进行，自测照常。
 - 中断按原编号续办，不重跑 `make`，不删除作品记录、回执或绑定。
 
 ## 仓库开发

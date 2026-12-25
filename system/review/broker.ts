@@ -99,6 +99,7 @@ class Broker {
   private look(req:Request):(view:ReviewWindow)=>Promise<unknown> {
     const about = async (view:ReviewWindow) => ({info: await view.info().catch(() => undefined)})
     if (req.op === 'probe') return view => view.probe()
+    if (req.op === 'play') return view => view.playThrough()
     if (req.op === 'watch') return async view => ({...await view.watch({
       start: optional(req.start) ?? 0,
       seconds: clamp(req.seconds, 1, 180, 60),

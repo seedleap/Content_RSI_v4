@@ -11,7 +11,9 @@ import { acceptanceViewport } from '../workshop/touch.ts'
 
 // 底座自带的通用自测套件。这里只核对不需要浏览器的部分，套件本身在 test:workflow 里对样例实跑。
 const generic = ['core', 'room', 'full', 'offline', 'layout']
-const hooks = ['loop', 'practice', 'ledger', 'together', 'screens', 'dom', 'skip']
+// 只在作品有商品表时列出。
+const optional = 'shop'
+const hooks = ['loop', 'practice', 'ledger', 'together', 'screens', 'dom', 'shop', 'skip']
 function installed(t:TestContext) {
   const work = mkdtempSync(join(tmpdir(), 'Content_RSI_v4-qa test-'))
   t.after(() => rmSync(work, {recursive:true, force:true}))
@@ -23,7 +25,7 @@ const run = (cwd:string, ...args:string[]) => spawnSync(process.execPath, ['qa/r
 test('every integration starts with the generic suites, their runner and the same Playwright as the workshop', t => {
   const base = installed(t)
   assert.deepEqual(readdirSync(join(base, 'qa')).sort(), ['game.mjs', 'kit.mjs', 'run.mjs', 'suites'])
-  assert.deepEqual(readdirSync(join(base, 'qa/suites')).sort(), generic.map(name => name + '.mjs').sort())
+  assert.deepEqual(readdirSync(join(base, 'qa/suites')).sort(), [...generic, optional].map(name => name + '.mjs').sort())
   const manifest = JSON.parse(readFileSync(join(base, 'package.json'), 'utf8'))
   const workshop = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'))
   assert.equal(manifest.scripts.qa, 'node qa/run.mjs')
@@ -52,6 +54,9 @@ test('the runner lists generic suites first, then the game’s own, without inst
   const listed = run(base, '--list')
   assert.equal(listed.status, 0, listed.stderr)
   assert.deepEqual(listed.stdout.trim().split('\n'), generic)
+  writeFileSync(join(base, 'public/commerce.json'), '{}')
+  assert.deepEqual(run(base, '--list').stdout.trim().split('\n'), [...generic, optional])
+  rmSync(join(base, 'public/commerce.json'))
   mkdirSync(join(base, 'qa/own'))
   writeFileSync(join(base, 'qa/own/cards.mjs'), 'export default async kit => {}\n')
   assert.deepEqual(run(base, '--list').stdout.trim().split('\n'), [...generic, 'cards'])
@@ -88,15 +93,15 @@ test('a language filter keeps the fixed order and refuses anything outside the f
   assert.equal(kit.sheetColumns(4), 4)
 })
 
-test('the kit’s default phone is the workshop’s acceptance viewport, and the three layout sizes stay', async () => {
+test('the kit’s default phone is the workshop’s acceptance viewport, and the four layout sizes stay', async () => {
   const kit = await import(pathToFileURL(join(repo, 'method/foundation/1214/qa/kit.mjs')).href)
   assert.deepEqual(acceptanceViewport, {width:400, height:580})
   assert.deepEqual(kit.acceptance, [acceptanceViewport.width, acceptanceViewport.height])
-  assert.deepEqual(kit.sizes, [[400, 580], [390, 844], [430, 932]])
+  assert.deepEqual(kit.sizes, [[400, 580], [360, 640], [390, 844], [430, 932]])
   const doc = readFileSync(join(repo, 'method/foundation/1214/INTEGRATION.md'), 'utf8')
   const size = acceptanceViewport.width + '×' + acceptanceViewport.height
   const part = (from:string, to:string) => doc.slice(doc.indexOf(from), doc.indexOf(to))
-  assert.ok(part('## 首个核心操作回放', '## 同房角色和昵称').includes('工坊签收前用 ' + size + ' 竖屏'))
+  assert.ok(part('## 首个核心操作回放', '## 实局埋点').includes('工坊签收前用 ' + size + ' 竖屏'))
   assert.ok(part('## 本机自测套件', '## 验收').includes('默认 ' + size))
-  assert.ok(part('## 验收', '以下底座文件须与原版逐字节一致').includes('在 400×580、390×844、430×932 逐项检查卡片和全屏'))
+  assert.ok(part('## 验收', '以下底座文件须与原版逐字节一致').includes('在 400×580、360×640、390×844、430×932 逐项检查卡片和全屏'))
 })

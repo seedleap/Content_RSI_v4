@@ -14,6 +14,8 @@ class Personal extends Schema {
   @type('string') frame = ''
   @type('string') save = ''
   @type('string') receipt = ''
+  /** 房间已生效的付费权益，只由 withCommerce 写入。没开内购时一直为空，不产生流量。 */
+  @type('string') purchases = ''
 }
 
 export class PresenceState extends RoomState {

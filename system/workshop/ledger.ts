@@ -29,6 +29,8 @@ export type Game = {
   },
   prototype?:Snapshot, current?:Snapshot, problem?:string, evidence?:Evidence & Legacy & {digest:string},
   launchTrial?:{runId:string,hash:string,clientHashes:Record<string,string>},
+  // 建档时用 --iap 要求接入内购。没有这个标记的新作不允许自带商品表。
+  iap?:true,
   blind?:BlindRecord
 }
 export const now = ()=>new Date().toISOString()

@@ -5,7 +5,7 @@ import { basename, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { audit, verify } from '../workshop/check.ts'
 import { installBase, pinnedFiles, restorePinned } from '../workshop/foundation.ts'
-import { repo } from '../workshop/files.ts'
+import { repo, sha } from '../workshop/files.ts'
 import { RoomCheckError, installedRoomCheck, roomIssues, verifyRoom } from '../workshop/roomCheck.ts'
 import { SetupError, environmentFailure, run, safeLine } from '../workshop/runtime.ts'
 import { writeProbe } from './probe.ts'
@@ -134,6 +134,25 @@ test('the pinned list matches the foundation and INTEGRATION.md and covers both 
     for (const file of readdirSync(join(base, dir))) assert.ok(pinnedFiles.includes(dir + '/' + file), dir + '/' + file)
   for (const file of ['src/Game.tsx', 'src/view.ts', 'src/App.tsx', 'server/rules.ts', 'server/shared/protocol.ts'])
     assert.ok(!pinnedFiles.includes(file), file)
+})
+
+// 昵称、连接和房间都用平台原版。升级时整套替换，同时改这里的摘要和 README 里的版本。
+test('both RoomKits are the platform originals shipped with Creator 0.2.19', () => {
+  const base = join(repo, 'method/foundation/1214')
+  const rows = ['server/room', 'src/room'].flatMap(dir => readdirSync(join(base, dir)).sort()
+    .map(file => dir + '/' + file + ' ' + sha(readFileSync(join(base, dir, file)))))
+  assert.equal(sha(rows.join('\n')), '54ea193111370b04132f2dada38de422b12993298c1f63267ce261cd6f8511e4')
+})
+
+test('INTEGRATION.md points to the shop and experiment guides instead of repeating them', () => {
+  const base = join(repo, 'method/foundation/1214')
+  const doc = readFileSync(join(base, 'INTEGRATION.md'), 'utf8')
+  for (const [file, detail] of [['guides/commerce.md', 'withCommerce'], ['guides/experiment.md', 'nativeTrialData']]) {
+    assert.ok(doc.includes('](' + file + ')'), file)
+    assert.ok(readFileSync(join(base, file), 'utf8').includes(detail), detail)
+    assert.ok(!doc.includes(detail), detail)
+  }
+  assert.doesNotMatch(doc, /data-lp-(stick|action|single)/)
 })
 
 function roomTool(t:TestContext) {

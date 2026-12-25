@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "erasableSyntaxOnly": true
   },
-  "include": ["system/**/*.ts"]
+  "include": ["system/**/*.ts", "method/loopit-create/*.ts"]
 }

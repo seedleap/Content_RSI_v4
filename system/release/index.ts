@@ -11,6 +11,7 @@ import type { Report } from '../workshop/runtime.ts'
 import { assertDigest, copySource, readJSON, writeJSON } from '../workshop/files.ts'
 import { check, checkBundle, commands, dockBound, id, parse, project, verifyReceipt, verifyReleaseLink, publicBeforeRelease, type BuildSource, type Target } from './loopit.ts'
 import { releaseTags } from './revs.ts'
+import { checkTrialMarker } from '../trial-marker.ts'
 import { productionReader, type Readiness } from './readiness.ts'
 import { deliveryParent } from './parent.ts'
 
@@ -191,6 +192,7 @@ export async function publishTarget(product:Product, target:Target, account:{hom
       copySource(input,source)
       assertDigest(source,digest)
       await build(source)
+      checkTrialMarker(source,tags)
       if(tags && existsSync(join(source,'src/events.ts')))checkBundle(source,[tags.VITE_RSI_PUBLICATION_REV])
       assertDigest(source,digest)
       check(!lstatSync(join(source,'.loopit'),{throwIfNoEntry:false}),'构建后存在意外的项目绑定')

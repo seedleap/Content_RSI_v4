@@ -2,13 +2,14 @@ import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSy
 import { dirname, join } from 'node:path'
 import { copySource, digestSource, repo, sha } from './files.ts'
 
-const base = join(repo,'method/foundation/1214')
+export const base = join(repo,'method/foundation/1214')
 
 export function checkFoundation(dir:string) {
   for (const name of ['INTEGRATION.md','server/rules.ts','server/dev.mjs',
     'src/continuity.ts','src/prejoinPractice.ts','src/RoomNotice.tsx','src/startupTiming.ts',
     'server/presence.ts','server/shared/pose.ts','src/presence.ts',
-    'server/cloudSave.ts','backend/src/handler.ts','backend/dock.indexes.json']) {
+    'server/cloudSave.ts','server/commerce.ts','src/commerce.ts','src/dock/index.ts',
+    'backend/src/handler.ts','backend/src/extend.ts','backend/src/commerce.ts','backend/dock.indexes.json']) {
     if (!lstatSync(join(dir,name),{throwIfNoEntry:false})?.isFile()) throw new Error('1214 底座缺少 '+name)
   }
 }
@@ -23,7 +24,12 @@ export const pinnedFiles = [
   'server/game.ts','server/presence.ts','server/cloudSave.ts','server/cloudSave.test.ts',
   'server/dev.mjs','server/room/dock.ts','server/room/foundation.ts','server/room/persist.ts','server/shared/pose.ts',
   'backend/src/handler.ts','backend/dock.indexes.json','scripts/check-workshop.mjs',
+  // 内购。没开启的作品不引用这些文件，成品不变。
+  'src/dock/index.ts','src/dock/bootstrap.ts','src/commerce.ts','server/commerce.ts','server/shared/purchases.ts','server/localDock.mjs',
+  'backend/src/commerce.ts','scripts/commerce.mjs',
 ]
+// 固定文件会引用、但内容归作品的文件。旧底座的副本里没有，验收前补上底座默认版，已有的不动。
+const ownedFiles = ['backend/src/extend.ts']
 const fingerprint = (dir:string, name:string) => {
   const file = join(dir,name)
   return lstatSync(file,{throwIfNoEntry:false})?.isFile() ? sha(readFileSync(file)) : undefined
@@ -51,6 +57,11 @@ export function assertPinned(dir:string, signed?:string) {
     const rest=changedPinned(dir,signed).filter(name=>!(upgraded && name===events))
     if(rest.length<changed.length)changed=rest
   }
+  // 现行后端入口会引用这些文件，缺了要到部署时才报错。沿用旧版整套的作品不引用。
+  else if(!changed.length){
+    const lost=ownedFiles.filter(name=>!fingerprint(dir,name))
+    if(lost.length)throw new Error('缺少 '+lost.join('、')+'，请从底座放回默认版')
+  }
   if (changed.length) throw new Error('1214 底座缺少或改动了 '+changed.join('、')+'。这些文件须与底座原版一致，本作改动请写在 Game.tsx、view.ts、rules.ts 等玩法文件中')
 }
 // 验收前由工坊把改动过的固定文件放回原版，再照常验收，不单独占用返修。
@@ -58,7 +69,8 @@ export function assertPinned(dir:string, signed?:string) {
 export function restorePinned(dir:string) {
   if (!lstatSync(dir).isDirectory()) throw new Error('工作副本不是普通目录')
   const changed = changedPinned(dir)
-  for (const name of changed) {
+  const absent = ownedFiles.filter(name=>!lstatSync(join(dir,name),{throwIfNoEntry:false}))
+  for (const name of [...changed,...absent]) {
     let folder = dir
     for (const part of dirname(name).split('/')) {
       folder = join(folder,part)
@@ -70,7 +82,7 @@ export function restorePinned(dir:string) {
     copyFileSync(join(base,name),join(dir,name))
   }
   assertPinned(dir)
-  return changed
+  return [...changed,...absent]
 }
 
 export function foundationDigest() {

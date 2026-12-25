@@ -45,16 +45,25 @@ function sandbox(t:TestContext) {
 test('the CLI exposes its operations and rejects unsupported options before creation',t=>{
   const {cli,game}=sandbox(t)
   const usage=cli(0,'--help').stdout
-  for (const verb of ['make','resume','wait','check','status','play','publish','cover','recommend','login','revise']) assert.match(usage,new RegExp('  '+verb+' '))
+  for (const verb of ['make','probe','resume','wait','check','status','play','publish','cover','recommend','login','revise']) assert.match(usage,new RegExp('  '+verb+' '))
   assert.match(cli(1,'make',url,'--card',' ').stderr,/缺少实验草稿路径/)
   cli(1,'make',url,'--id',id,'--notify')
   cli(1,'make',url,'--id','../escape')
   cli(1,'make',url,'--local-only','false')
+  cli(1,'make',url,'--iap','false')
   cli(1,'publish',id,'--target','prod')
   cli(1,'blind',id)
   cli(1,'resume',id,'--local-only')
   cli(1,'resume',id,'--detach','--local-only')
   cli(1,'make',url,'--id',id,'--detach','extra')
+  assert.match(cli(1,'make',url,'--id',id,'--blind','--no-blind').stderr,/--blind 与 --no-blind 只能选一个/)
+  cli(1,'make',url,'--id',id,'--blind=false')
+  // The blind choice belongs to make. A resume keeps the recorded one and cannot change it.
+  for (const choice of ['--blind','--no-blind']) {
+    cli(1,'resume',id,choice)
+    cli(1,'resume',id,'--detach',choice)
+    cli(1,'check',id,choice)
+  }
   cli(1,'wait',id)
   cli(1,'wait','..')
   cli(1,'wait','--after','1')
@@ -82,13 +91,13 @@ test('the make-game skill routes dispatch through real commands and keeps AGENTS
   // Every dispatched command and option must still exist, so the skill cannot drift from the CLI.
   const spans=[...skill.matchAll(/`([^`\n]+)`/g)].map(m=>m[1])
   const commands=spans.filter(s=>s.startsWith('npm run -s v4 -- '))
-  for (const verb of ['make','resume','wait','check','status','play','publish','login'])
+  for (const verb of ['make','probe','resume','wait','check','status','play','publish','login'])
     assert.ok(commands.some(s=>s.split(' ')[5]===verb),verb)
   for (const s of commands) assert.match(usage,new RegExp('  '+s.split(' ')[5]+' '),s)
   const options=spans.filter(s=>!s.startsWith('python3 ')).flatMap(s=>s.match(/--[a-z][a-z-]*/g)??[])
-  assert.ok(options.includes('--local-only') && options.includes('--card'))
+  assert.ok(options.includes('--local-only') && options.includes('--card') && options.includes('--iap'))
   // Dispatch runs in the background and the skill waits milestone by milestone.
-  for (const option of ['--detach','--after','--timeout']) assert.ok(options.includes(option),option)
+  for (const option of ['--detach','--after','--timeout','--blind','--no-blind']) assert.ok(options.includes(option),option)
   assert.ok(commands.some(s=>/^npm run -s v4 -- make .* --detach$/.test(s)) && commands.some(s=>/^npm run -s v4 -- resume <编号> --detach$/.test(s)))
   assert.ok(commands.includes('npm run -s v4 -- wait <编号> --after <序号>'))
   for (const option of options) assert.ok(usage.includes(option),option)
@@ -110,6 +119,22 @@ test('make rejects invalid inputs and ambiguous links before starting a game',t=
   cli(1,'make',url+','+url)
   const invalid=cli(1,'make',url+'?token=do-not-print')
   assert.doesNotMatch(invalid.stdout+invalid.stderr,/do-not-print/)
+  assert.deepEqual(readdirSync(games),[])
+})
+
+test('probe takes exactly one public HTTPS link', {skip:process.platform==='win32'},t=>{
+  const {home,games,cli,review}=sandbox(t)
+  const clip=join(home,'review.mp4')
+  writeFileSync(clip,'clip')
+  for(const link of ['http://example.org/review',clip,'https://localhost/review',url+'?token=do-not-print',url+' '+url]){
+    const {stderr}=cli(1,'probe',link)
+    assert.match(stderr,/需要一条无凭据的公开 HTTPS 测评链接|不能包含凭据/)
+    assert.doesNotMatch(stderr,/do-not-print/)
+  }
+  assert.match(cli(1,'probe',url,url).stderr,/只接受一条/)
+  assert.match(cli(1,'probe',url,'--detach').stderr,/只接受一条/)
+  cli(1,'probe')
+  assert.equal(review.probes(),0)
   assert.deepEqual(readdirSync(games),[])
 })
 
@@ -322,9 +347,11 @@ else finished('${thread}','done')
   assert.equal(status.localOnly,true)
   assert.equal(status.resume,undefined)
   // Without --local-only the publishing mode is recorded for resume as well.
+  assert.equal(status.iap,undefined)
   writeFileSync(mode,'drop')
   const other='game_1217_0002'
-  assert.equal(JSON.parse(cli(1,'make',url,'--id',other).stdout).localOnly,false)
+  assert.equal(JSON.parse(cli(1,'make',url,'--iap','--id',other).stdout).localOnly,false)
+  assert.equal(JSON.parse(cli(0,'status',other).stdout).iap,true)
   assert.equal(JSON.parse(readFileSync(join(games,other,'game.json'),'utf8')).localOnly,false)
 })
 

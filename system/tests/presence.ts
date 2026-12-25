@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
-import { chromium, type Browser, type Locator, type Page } from 'playwright'
+import { chromium, type Browser, type BrowserContext, type Locator, type Page } from 'playwright'
 import { cleanEnv } from '../workshop/runtime.ts'
 
 // 底座回归，只跑 writeProbe 的样例。连接、练习和回座都由固定的底座文件实现，
@@ -64,6 +64,41 @@ async function reconnect(page:Page, link:Link, offlineMs:number, timeout?:number
   const after = roomId(page)
   assert.ok(after, '恢复联网后缺少实际房间号')
   return {before, after}
+}
+
+// 登录和昵称接口的替身。RoomKit 只认宿主给的登录信息，再按它请求资料接口，两处都换成本机应答，不访问平台。
+type Profile = {nickname?:string, anonymous?:boolean, domainname?:string, wait?:Promise<void>, fail?:boolean}
+const profileHost = 'profiles.test'
+async function signIn(context:BrowserContext, profile:Profile) {
+  const asked:unknown[] = []
+  await context.addInitScript(({domainname, isAnonymous}) => {
+    const host = window as unknown as {__LoopitRuntime__?:{exports?:object}}
+    host.__LoopitRuntime__ = {...host.__LoopitRuntime__, exports:{leapBridgeAuth:{
+      getAuthInfo:async () => ({data:{userId:'1001', token:'local-token', domainname, isAnonymous}}),
+    }}}
+  }, {domainname:profile.domainname ?? profileHost, isAnonymous:profile.anonymous === true})
+  await context.route(url => url.pathname === '/api/v1/game_state/profiles', async route => {
+    const request = route.request()
+    asked.push({url:request.url(), auth:request.headers().authorization, body:request.postDataJSON()})
+    await profile.wait
+    const headers = {'access-control-allow-origin':'*'}
+    if (profile.fail) return route.fulfill({status:500, headers, body:'{}'})
+    await route.fulfill({headers, json:{data:{profiles:[{user_id:'1001', nickname:profile.nickname}]}}})
+  })
+  return asked
+}
+const ownHead = (page:Page) => page.locator('[data-lp-head][data-own=true]')
+// 每台手机都看到同一份昵称，各自的那一个带 data-own。
+async function names(pages:Page[], expected:string[]) {
+  const sorted = [...expected].sort()
+  for (const [i, page] of pages.entries()) {
+    await page.waitForFunction(({all, own}) => {
+      const heads = [...document.querySelectorAll<HTMLElement>('[data-lp-head]')]
+      return JSON.stringify(heads.map(el => el.innerText).sort()) === JSON.stringify(all) &&
+        heads.find(el => el.dataset.own === 'true')?.innerText === own
+    }, {all:sorted, own:expected[i]}, {timeout:8000}).catch(async () => assert.fail('第 ' + (i + 1) + ' 台手机应看到 ' + sorted.join('、') +
+      '，自己是 ' + expected[i] + '，实际是 ' + (await page.locator('[data-lp-head]').allInnerTexts()).join('、')))
+  }
 }
 
 // 只断开这个临时开发服的游戏连接，页面、Vite 和本机网络保持在线。
@@ -180,10 +215,14 @@ function managedRuntime() {
 async function managedRetry(browser:Browser, url:string, link:Link) {
   const context = await browser.newContext(phone)
   await context.addInitScript(managedRuntime)
+  await signIn(context, {nickname:'雪糕'})
   const page = await context.newPage()
   try {
     await page.goto(url, {waitUntil:'domcontentloaded', timeout:45000})
     await mode(page, 'live')
+    // 同一开发服上可能还留着前面用例的座位，这里只看本机的昵称。
+    const named = (text:RegExp) => ownHead(page).filter({hasText:text}).waitFor({state:'visible',timeout:8000})
+    await named(/^雪糕$/)
     await link('drop')
     await mode(page, 'practice', 8000)
     await link('online')
@@ -192,7 +231,46 @@ async function managedRetry(browser:Browser, url:string, link:Link) {
     const calls = await page.evaluate(() => (window as unknown as {__managed_calls:{ignored:number,retries:number}}).__managed_calls)
     assert.ok(calls.retries > 0, '会话等待重试时底座没有调用 retry')
     assert.equal(calls.ignored, 0, '会话等待重试时底座仍在发 start')
+    // 替身不恢复原座位。旧座位在保留期内还占着这个名字，房间会给重新入座的自己加编号。
+    await named(/^雪糕 #\d+$/)
   } finally { await context.close() }
+}
+
+// 读不到昵称的几种情况都照常进房，保留房间按座位起的名字。重名由房间加编号区分。
+export async function checkNicknames(cwd:string, home:string) {
+  const {url,close} = await openLinked(cwd)
+  const browser = await chromium.launch({
+    channel:process.env.CONTENT_RSI_V4_BROWSER || 'chrome', env:{...cleanEnv(),HOME:home,TMPDIR:home},
+  }).catch(async error => { await close(); throw error })
+  const contexts:BrowserContext[] = [], pages:Page[] = [], expected:string[] = []
+  const enter = async (profile:Profile | undefined, name:string) => {
+    const context = await browser.newContext(phone)
+    contexts.push(context)
+    const asked = profile ? await signIn(context, profile) : []
+    const page = await context.newPage()
+    pages.push(page)
+    expected.push(name)
+    await page.goto(url, {waitUntil:'domcontentloaded', timeout:45000})
+    await names(pages, expected)
+    return asked
+  }
+  try {
+    const asked = await enter({nickname:'  松果🍃  '}, '松果🍃')
+    assert.deepEqual(asked, [{url:'https://' + profileHost + '/api/v1/game_state/profiles', auth:'Bearer local-token',
+      body:{user_ids:[], include_self:true}}])
+    await enter({nickname:'松果🍃'}, '松果🍃 #2')
+    await enter(undefined, 'Player 3')
+    assert.deepEqual(await enter({nickname:'游客', anonymous:true}, 'Player 4'), [], '游客不应请求资料')
+    assert.deepEqual(await enter({nickname:'明文', domainname:'http://' + profileHost}, 'Player 5'), [], '非 https 地址不应带着登录信息请求')
+    assert.equal((await enter({fail:true}, 'Player 6')).length, 1)
+    assert.equal((await enter({nickname:'   '}, 'Player 7')).length, 1)
+    // 一位离开后，其余手机同时去掉这个昵称。
+    await contexts.splice(1, 1)[0].close()
+    pages.splice(1, 1)
+    expected.splice(1, 1)
+    await names(pages, expected)
+    console.log('昵称替身回归通过：随进房带上、入座后补上、重名加编号，游客、读取失败、空昵称和非 https 保留座位名')
+  } finally { await browser.close(); await close() }
 }
 
 // 角色在舞台上的比例坐标，与 SharedScene 的 left、top 一致。
@@ -221,6 +299,17 @@ async function scene(page:Page, own:string, actors:Actor[]) {
   }, {own,actors}, {timeout:8000})
 }
 
+// 昵称在角色脚下，留在屏幕内，不碰右上 200×68 的官方胶囊。
+async function below(page:Page, id:string, {x,y}:Actor) {
+  await page.waitForFunction(({id,x,y}) => {
+    const label = document.querySelector('[data-lp-head="'+id+'"]')!.getBoundingClientRect()
+    const body = document.querySelector('[data-actor="'+id+'"]')!.getBoundingClientRect()
+    return Math.abs(body.left + body.width / 2 - x * innerWidth) < 2 && Math.abs(body.top - y * innerHeight) < 2 &&
+      label.width > 0 && label.top >= body.bottom && label.left >= 0 && label.right <= innerWidth &&
+      (label.right <= innerWidth - 200 || label.top >= 68)
+  }, {id,x,y}, {timeout:8000})
+}
+
 async function move(page:Page, actor:Actor) {
   const {width,height} = page.viewportSize()!
   await page.touchscreen.tap(Math.round(actor.x * width), Math.round(actor.y * height))
@@ -236,36 +325,43 @@ export async function checkSharedScene(cwd:string, home:string) {
     })
     try {
       const errors:string[] = []
-      async function join(width:number, height:number) {
-        const page = await browser.newPage({viewport:{width,height}, isMobile:true, hasTouch:true})
+      const entries:string[] = []
+      async function join(width:number, height:number, profile:Profile) {
+        const context = await browser.newContext({viewport:{width,height}, isMobile:true, hasTouch:true})
+        await signIn(context, profile)
+        const page = await context.newPage()
         page.on('pageerror', e => errors.push(e.message))
+        page.on('request', request => { if (request.url().includes('/matchmake/')) entries.push(request.postDataJSON()?.name) })
         await page.goto(url, {waitUntil:'domcontentloaded'})
-        const label = page.locator('[data-lp-head][data-own=true]')
+        const label = ownHead(page)
         await label.waitFor({state:'visible'})
         const id = await label.getAttribute('data-lp-head')
         assert.ok(id)
         // 出生点随机错开，以画面上的实际位置为准。
         return {page,id,...await position(page.locator('[data-actor="'+id+'"]'))}
       }
-      const {page:a,id:first,...home} = await join(400,580)
+      const {page:a,id:first,...home} = await join(400,580,{nickname:'松果🍃'})
       const score = (page:Page, value:number) => page.locator('[data-probe-tap]')
         .filter({hasText:new RegExp('^'+value+'$')}).waitFor({state:'visible',timeout:8000})
-      const one = {id:first, name:'Player 1', ...home}
+      const one = {id:first, name:'松果🍃', ...home}
       await scene(a,first,[one])
       one.x = .66
       one.y = .56
       await move(a,one)
       await a.locator('[data-probe-tap]').tap()
       await score(a,1)
-      one.name = '松果🍃'
       await scene(a,first,[one])
-      const {page:b,id:second,...away} = await join(320,568)
+      // B 的资料在入座后才到，先显示座位名，随后两台手机同时换成昵称。
+      let arrive!:() => void
+      const {page:b,id:second,...away} = await join(320,568,{nickname:'Orbit',wait:new Promise<void>(ok => { arrive = ok })})
       assert.notEqual(first,second)
       const two = {id:second, name:'Player 2', ...away}
       const both = () => Promise.all([scene(a,first,[one,two]),scene(b,second,[one,two])])
       await both()
       await b.locator('[data-probe-tap]').tap()
       await score(b,1)
+      await both()
+      arrive()
       two.name = 'Orbit'
       two.x = .26
       two.y = .72
@@ -285,6 +381,13 @@ export async function checkSharedScene(cwd:string, home:string) {
       await a.locator('[data-probe-tap]').tap()
       await score(a,2)
       await score(b,1)
+      // 走到右上角，昵称让开官方胶囊并改到脚下。走到左上角，头顶放不下也改到脚下。走回来恢复在头顶。
+      for (const [x,y] of [[.9,.06],[.25,.05]]) {
+        one.x = x
+        one.y = y
+        await move(a,one)
+        await below(a,first,one)
+      }
       one.x = .38
       one.y = .32
       await move(a,one)
@@ -294,13 +397,15 @@ export async function checkSharedScene(cwd:string, home:string) {
       // 仅在底座样例上等待最后一位玩家的 20 秒保座期真实过期。
       const {before,after} = await reconnect(a,local.link,23600,60000)
       assert.notEqual(after,before,'座位失效后没有自动重连进新房间')
-      await a.locator('[data-lp-head][data-own=true]').waitFor({state:'visible'})
+      // 已读到的昵称随重新进房一起带上。
+      await names([a],['松果🍃'])
+      assert.equal(entries.at(-1),'松果🍃','重新进房时没有带上已读到的昵称')
       // 同一标签页重开地址栏里的地址。上一间房随自己离开而销毁，它不是朋友的邀请，应直接重新入座。
       const address = a.url()
       await a.goto(address, {waitUntil:'domcontentloaded'})
       await mode(a,'live')
       assert.equal(await a.locator('[data-lp-notice="invite"]').count(),0,'重开自己的页面不应停在邀请失败')
-      await a.locator('[data-lp-head][data-own=true]').waitFor({state:'visible'})
+      await names([a],['松果🍃'])
       await a.close()
       assert.deepEqual(errors,[])
       console.log('双端通过触控计分、昵称、双向移动、断网恢复、进度保留和离座检查')
@@ -310,7 +415,7 @@ export async function checkSharedScene(cwd:string, home:string) {
       await deadInvite(browser, address)
       console.log('朋友的邀请失效时停在邀请失败，点“匹配其他房间”后入座')
       await managedRetry(browser, url, local.link)
-      console.log('Runtime 会话等待重试时，底座用 retry 重新入座')
+      console.log('Runtime 会话等待重试时，底座用 retry 重新入座，昵称不变')
     } finally { await browser.close() }
   } finally { await local.close() }
 }

@@ -12,7 +12,7 @@ import { fakeHub } from './fake-hub.ts'
 import { fakeReview } from './fake-review.ts'
 
 // make/resume --detach 和 wait。会话是替身：每个回合停在闸门前，测试放行后才结束，
-// 以此模拟长时间的制作。盲玩需要 pnpm，沙盒里没有，续作会在那里按本机环境问题停下。
+// 以此模拟长时间的制作。盲玩需要 pnpm，沙盒里没有，开启盲玩的作品续作会在那里按本机环境问题停下。
 const id='game_1217_0001'
 const url='https://example.org/review'
 const cliFile=join(repo,'system/cli.ts')
@@ -78,7 +78,7 @@ const gate = home+'/go-'+turn
 test('make --detach hands the production to a background process that outlives its caller, and wait returns each milestone once', {skip:process.platform==='win32'}, async t=>{
   const {home,game,env,cli,json,waiting,release,gone,track}=sandbox(t)
   // The caller is its own process group, like a tool call that is cleaned up when it returns.
-  const caller=spawn(process.execPath,['--experimental-strip-types',cliFile,'make',url,'--local-only','--id',id,'--detach'],
+  const caller=spawn(process.execPath,['--experimental-strip-types',cliFile,'make',url,'--local-only','--blind','--id',id,'--detach'],
     {cwd:home,env,detached:true,stdio:['ignore','pipe','pipe']})
   let printed=''
   caller.stdout.on('data',chunk=>{printed+=chunk})
@@ -145,6 +145,7 @@ test('make --detach hands the production to a background process that outlives i
   cli(1,'wait','..')
 
   // resume --detach continues in the background the same way and appends to the same numbering.
+  // It needs no option of its own: the blind play chosen at make still comes after the integration.
   const again=json(0,'resume',id,'--detach')
   assert.equal(again.running,true)
   assert.equal(again.seq,two.seq)
@@ -163,6 +164,40 @@ test('make --detach hands the production to a background process that outlives i
   await gone(again.pid)
   assert.equal(progress(game).seq,cursor)
 })
+
+// 默认和 --no-blind 建档的作品，后台制作和后台续作都从接入直接进入验收。替身成品缺少交付文件，返修一次后停下。
+for (const choice of [[],['--no-blind']]) {
+  test('a background production made with '+(choice[0] ?? 'no blind option')+' is never played blind, also after a background resume', {skip:process.platform==='win32'}, async t=>{
+    const {home,game,json,waiting,release,gone,track}=sandbox(t)
+    release(1)
+    release(2,'drop')
+    const first=json(0,'make',url,'--local-only',...choice,'--id',id,'--detach')
+    track(first.pid)
+    const follow=async (cursor:number)=>{
+      const actions:string[]=[]
+      for (;;) {
+        const seen=await waiting(cursor).done
+        actions.push(...seen.milestones.map((m:{action:string})=>m.action))
+        cursor=seen.seq
+        if (!seen.running) return {actions,seen}
+      }
+    }
+    const dropped=await follow(first.seq)
+    assert.deepEqual(dropped.actions,['prototype','blocked'])
+    assert.ok(!('blind' in JSON.parse(readFileSync(join(game,'method.json'),'utf8'))))
+    await gone(first.pid)
+    release(3)
+    release(4)
+    const again=json(0,'resume',id,'--detach')
+    track(again.pid)
+    const {actions,seen}=await follow(again.seq)
+    assert.deepEqual(actions,['integrate','repair-started','repair','failed'])
+    assert.equal(seen.result.blind,undefined)
+    assert.doesNotMatch(readFileSync(join(game,'runs.jsonl'),'utf8'),/"action":"blind/)
+    assert.deepEqual(readFileSync(join(home,'calls'),'utf8').trim().split('\n'),['run','reply','reply','reply'])
+    await gone(again.pid)
+  })
+}
 
 test('a detached production stops on SIGTERM as an interruption, and a quick refusal is reported by --detach itself', {skip:process.platform==='win32'}, async t=>{
   const {home,game,env,json,waiting,gone,track}=sandbox(t)

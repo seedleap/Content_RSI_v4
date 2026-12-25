@@ -1,0 +1,17 @@
+{
+  "schema_version": 2,
+  "assets": [
+    { "asset_id": "gold_crown", "type": "balance", "name": "Gold crown" }
+  ],
+  "products": [
+    {
+      "product_id": "gold_crown",
+      "product_version": 1,
+      "title": "Gold Crown",
+      "description": "A crown everyone in the room can see. Yours forever.",
+      "price_platform_coins": 79,
+      "enabled": false,
+      "reward": { "effect_key": "add_coins", "effect_version": 1, "params": { "asset_id": "gold_crown", "amount": 1 } }
+    }
+  ]
+}

@@ -125,7 +125,8 @@ for(const interrupt of ['sigint','kill'] as const){
   test('resume continues a first round stopped by '+(interrupt==='sigint'?'Ctrl+C':'a crash')+' in the same session and draft',posix,t=>{
     const f=sandbox(t)
     f.queue([{write:{'notes.md':'half'},interrupt}])
-    const stopped=f.run('make',review,'--id',id,'--local-only')
+    const blind=interrupt==='sigint'
+    const stopped=f.run('make',review,'--id',id,'--local-only',...(blind?['--blind']:[]))
     if(interrupt==='kill')assert.equal(stopped.signal,'SIGKILL',stopped.stderr)
     else {
       assert.equal(stopped.status,130,stopped.stderr+stopped.stdout)
@@ -134,8 +135,9 @@ for(const interrupt of ['sigint','kill'] as const){
     const before=readGame(f.dir)
     assert.equal(before.threadId,A)
     assert.equal(before.localOnly,true)
-    // make fixes blind play with its verbatim prompt when the game is created.
-    assert.equal(readMethod(f.dir,before.run.methodId).blind,'请你从竖屏手机玩家视角（400*580）试玩这个游戏，给出你的修改建议。核心是单人视角，补充一点多人视角即可。')
+    // make fixes the blind choice when the game is created: the verbatim prompt with --blind, nothing by default.
+    const prompt=blind?'请你从竖屏手机玩家视角（400*580）试玩这个游戏，给出你的修改建议。核心是单人视角，补充一点多人视角即可。':undefined
+    assert.equal(readMethod(f.dir,before.run.methodId).blind,prompt)
     assert.equal(before.status,interrupt==='kill'?'creating':'interrupted')
     assert.ok(before.draft && !before.prototype && !before.current)
     assert.equal(existsSync(join(f.dir,'.writer')),interrupt==='kill')
@@ -170,6 +172,8 @@ for(const interrupt of ['sigint','kill'] as const){
     assert.ok(!existsSync(join(f.dir,'.writer')))
     const after=readGame(f.dir)
     assert.equal(after.run.runId,before.run.runId)
+    assert.equal(after.run.methodId,before.run.methodId)
+    assert.equal(readMethod(f.dir,after.run.methodId).blind,prompt)
     assert.equal(after.threadId,A)
     assert.equal(after.status,'blocked')
     assert.match(after.problem??'',/预留的 loopit/)

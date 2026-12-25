@@ -17,16 +17,18 @@ import { coverFile, readPin, replaceCover } from './release/pin.ts'
 import { launchPaths, refreshCatalog } from './trial.ts'
 import { noRevision, revise } from './revision.ts'
 import { recommend } from './recommend/index.ts'
-import { probeReview } from './review/client.ts'
+import { playReview, probeReview } from './review/client.ts'
 import { login, loginPage } from './review/login.ts'
 
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
-  make <公开测评链接或本地视频路径> [--local-only] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--detach]
+  make <公开测评链接或本地视频路径> [--local-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap] [--detach]
        有首发实验时传 --card，接入轮才注入对应实验配置。
-       每次新建一款游戏。接入后另开新会话盲玩，报告交原会话自行决定是否优化，
-       验收后默认公开发布到测试号和正式号。
+       --iap 开启内购，接入轮要求做商店。商品随正式发布真实上架。不传时不接内购。
+       每次新建一款游戏，验收后默认公开发布到测试号和正式号。
+       默认不盲玩。--blind 在接入后另开新会话盲玩一次，报告交原会话自行决定是否优化。
+       --no-blind 显式跳过，与默认相同。选择在建档时固定，后台制作和 resume 都沿用。
        首个核心操作未经回放证实时只做本地成品，不自动公开。
        --local-only 仅做本地成品。--id 指定未使用的新编号。
        --detach 建档后转入后台制作，立即返回编号、进程号和序号，之后用 wait 等待。
@@ -45,6 +47,9 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   cover <编号> <图片路径|--redraw>
        人工更换已固定的封面：指定 2:3 竖版图片，或按实机画面重新绘制。
        只换本机封面，已发布的作品再运行 publish 同步两端。
+  probe <公开 HTTPS 视频链接>
+       只测这一条能否观看：从头连续播放到结尾，抽查画面有效才通过，耗时约等于视频全长。
+       不建档，不制作。make 自带的快速试看不变
   recommend (<编号> | --pid <PID>) [--status | --apply [--vv 500]]
        给已上线的正式版申请推荐。默认只做本机预检，--status 查询线上名单，
        --apply 实际写入推荐名单（默认 500 VV）。
@@ -80,6 +85,7 @@ function acceptance(g:Game) {
   else if (legacy) self.push('单指玩法声明')
   if (e.core==='verified') tool.push('首个核心操作')
   else unverified.unshift('首个核心操作')
+  if (g.iap) unverified.push('真实扣币和到账')
   return {evidence,tool,self,unverified}
 }
 
@@ -99,7 +105,7 @@ function blindOf(dir:string, g:Game) {
 function summary(dir:string, g:Game) {
   const {gameId,status,current,problem,threadId} = g
   const play = current ? 'npm run -s v4 -- play '+gameId : undefined
-  const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,
+  const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,iap:g.iap,
     problem,play,resume:hint(dir,g),acceptance:acceptance(g),blind:blindOf(dir,g),...launchPaths(dir,g)}
   try {
     const staging = latest(dir,'staging'), prod = latest(dir,'prod')
@@ -190,11 +196,32 @@ async function watchable(url:string) {
   if (seen.login===false) log('B 站未登录：只能以游客身份观看，画质受限且可能没有字幕。登录请运行 npm run -s v4 -- login')
 }
 
+// 只测一条链接，不建档，不调用制作。通过和失败都输出一行结果，失败时退出码为 1。
+async function probe(value:string, args:string[]) {
+  if (args.length) throw new Error('probe 只接受一条公开 HTTPS 视频链接')
+  const url = reviewLink(value)
+  log('从头播放到结尾，耗时约等于视频全长')
+  let row:{playable:boolean, title?:string, duration?:number, frames?:number, problem?:string}
+  try {
+    const {title,duration,frames} = await playReview(url,{signal})
+    row = {playable:true,title,duration,frames}
+  } catch (e) {
+    if (signal.aborted) throw new Error('已取消')
+    process.exitCode = 1
+    row = {playable:false,problem:message(e)}
+  }
+  if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
+  console.log(row.playable ? ['可观看',row.title && '《'+row.title+'》','全长 '+clock(row.duration!)+'，已从头播到结尾','抽查画面 '+row.frames+' 张'].filter(Boolean).join('  ')
+    : '无法观看  '+row.problem)
+}
+
 async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
-    'local-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},detach:{type:'boolean'},
+    'local-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},iap:{type:'boolean'},detach:{type:'boolean'},
+    blind:{type:'boolean'},'no-blind':{type:'boolean'},
   }})
   if (positionals.length) throw new Error('make 只接受一条公开测评链接或一个本地视频文件')
+  if (values.blind && values['no-blind']) throw new Error('--blind 与 --no-blind 只能选一个')
   const id = values.id
   if (id!==undefined && !newGameId.test(id))
     throw new Error('--id 格式为 game_MMDD_0001 至 game_MMDD_9999')
@@ -203,7 +230,7 @@ async function make(value:string, args:string[]) {
   installedRoomCheck()
   if(values.card!==undefined && !values.card.trim())throw new Error('缺少实验草稿路径')
   if(url)await watchable(url)
-  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,card:values.card,blind:true})
+  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,card:values.card,iap:values.iap,blind:values.blind===true})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
   if (values.detach) return detach(dir,'make')
@@ -379,6 +406,7 @@ async function main([command,value,...args]:string[]) {
   if (command==='login') return signIn(value ? [value,...args] : [])
   if (!value || value.startsWith('-')) throw new Error(help)
   if (command==='make') return make(value,args)
+  if (command==='probe') return probe(value,args)
   if (command==='revise'){
     const dir=gamePath(root,value)
     if(args.length===1 && args[0]==='--status')return console.log(JSON.stringify(await revise(dir,args,signal,log)))

@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
-import { checkSharedScene } from './presence.ts'
+import { checkNicknames, checkSharedScene } from './presence.ts'
 import { checkQa } from './qa.ts'
 import { repo, digestSource } from '../workshop/files.ts'
 import { cleanEnv } from '../workshop/runtime.ts'
@@ -139,7 +139,8 @@ try{
   // stops the repair. Each time `resume` continues the same game in the same
   // session and workspace, until the single repair passes the real checks.
   writeFileSync(join(root,'interrupts'),'create kill\nintegrate drop\nrepair sigint\n')
-  const crashed=start('make',review,'--local-only')
+  // The recorded --blind carries through every resume below.
+  const crashed=start('make',review,'--local-only','--blind')
   assert.equal(crashed.signal,'SIGKILL')
   const [gameId,...others]=readdirSync(games)
   assert.deepEqual(others,[])
@@ -205,7 +206,7 @@ try{
   for(const cwd of [project,join(project,'server')]){
     execFileSync('pnpm',['install','--offline','--frozen-lockfile','--ignore-scripts'],{cwd,env:{...env,CI:'true'}})
   }
-  await checkSharedScene(project,env.HOME)
+  await Promise.all([checkSharedScene(project,env.HOME), checkNicknames(project,env.HOME)])
 
   const interrupted=cli(1,'publish',game.gameId)
   assert.equal(interrupted.publication,'incomplete')
