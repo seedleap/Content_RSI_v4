@@ -262,7 +262,7 @@ test('a different thread can neither integrate nor repair the prototype',async t
   assert.equal(readGame(dir).threadId,a)
   assert.ok(!readGame(dir).current)
 })
-test('one automatic repair at most, with both failures recorded',async t=>{
+test('one command sends one repair at most, with both failures recorded',async t=>{
   const {dir,g,author,events}=setup(t)
   const calls:Request[]=[]
   let attempts=0
@@ -360,7 +360,7 @@ test('a repaired build is checked from scratch and archived once',async t=>{
   await assert.rejects(runTurns(dir,done,signal,noop,author,passed),/重复执行/)
   assert.throws(()=>integrate(dir,done),/新作/)
 })
-test('repair invocation failure cannot start an extra repair on restart',async t=>{
+test('a repair that could not be sent stays the current one',async t=>{
   const {dir,g,author}=setup(t)
   await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
     if(req.prompt.includes('bad build'))throw Error('writer failed')
@@ -435,7 +435,7 @@ test('a changed method or template cannot skip checks on an in-flight work copy'
   await assert.rejects(check(dir,g,signal,noop,passed),/方法记录已变更/)
   assert.ok(!readGame(dir).current)
 })
-test('an unverified first core action uses the one repair, then signs off without automatic publication',async t=>{
+test('an unverified first core action gets one repair, then signs off without automatic publication',async t=>{
   const {dir,g,author}=setup(t)
   const prompts:string[]=[]
   let checks=0
@@ -554,7 +554,7 @@ test('a changed foundation file is restored before the checks and costs no repai
     assert.equal(done.run.repairs,0)
     assert.equal(readFileSync(join(dir,'current','src/events.ts'),'utf8'),original)
   }
-  // Another failure still takes the one repair, and the repair learns what was put back.
+  // Another failure still starts a repair, and the repair learns what was put back.
   const {dir,g,author}=setup(t)
   const prompts:string[]=[]
   let n=0

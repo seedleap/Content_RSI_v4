@@ -191,6 +191,41 @@ test('an interrupted game resumes twice under its own number, then fails; three 
   assert.equal(f.calls.length,before,'暂停后不派发也不发布')
 })
 
+test('a game that failed after its repair waits for a person, and a retry sends one more resume',async t => {
+  const f = setup(t,{daily:0})
+  f.add(1)
+  await f.tick()
+  const id = f.item(1).gameId!, dir = f.dir(id)
+  // 返修已完成，复验仍未通过。status 给得出 resume，队列也不自动接着返修。
+  const failed = (repairs:number) => {
+    const g = readGame(dir), run = join(dir,'runs',g.run.runId)
+    Object.assign(g.run,{phase:'integrate',repairs})
+    g.status = 'failed'
+    logState(dir,g,'failed')
+    mkdirSync(run,{recursive:true})
+    writeFileSync(join(run,repairs>1 ? 'repair-'+repairs+'.md' : 'repair.md'),'ok')
+    f.end(1,{...stopped('首个核心操作回放未通过'),status:'failed',repairs})
+  }
+  for (const repairs of [1,2]) {
+    failed(repairs)
+    await f.ticks(4,10*minute)
+    assert.deepEqual([f.item(1).state,f.item(1).problem],['failed','首个核心操作回放未通过'])
+    assert.equal(f.did('resume').length,repairs-1)
+    f.store.request({op:'retry',item:'0001'})
+    await f.ticks(2)
+    assert.equal(f.item(1).state,'making')
+    assert.deepEqual(f.did('resume').at(-1),['resume',id,'--detach'])
+    assert.equal(f.did('resume').length,repairs)
+  }
+  // 返修刚记下、会话还没派出就中断的，照常自动续办。
+  const g = readGame(dir)
+  g.run.repairs = 3
+  logState(dir,g,'repair-started')
+  f.end(1,stopped('首个核心操作回放未通过'))
+  await f.tick()
+  assert.equal(f.item(1).state,'retry')
+})
+
 test('a usage limit pauses the queue without spending retries, and a reboot does not count either',async t => {
   for (const text of ['Claude 回合未完成 Claude usage limit reached, resets 3pm','You\'ve hit your weekly limit','已达到用量限额','API Error: 429 rate_limit_error']) assert.ok(limited(text),text)
   for (const text of ['首个核心操作回放未通过','返修次数已用完','Claude 回合未完成 退出 3','src/view.ts:429 error TS2304']) assert.ok(!limited(text),text)

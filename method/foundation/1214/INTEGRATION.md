@@ -10,7 +10,7 @@
 - **提示**　连接、读档和恢复的五语提示由底座统一处理。正式局用 `game.playState.notify(文案, 毫秒, 去重键)` 排队显示反馈，用 `explain(文案)` 短暂解释操作要求。`--lp-notice-y` 和 `--lp-notice-width` 可让出操作区。
 - **顶部胶囊与安全区**　背景铺满，两个 `data-lp-hud` 安全区同级，右上避开官方胶囊，不再整体减一行。胶囊固定占右上角 200×68 px，全屏时从刘海下方算起，不随屏宽缩放。左上区高 60 px，宽为屏宽减 216 px，360 宽时只有 144 px，超出部分会被裁掉。弹窗不在安全区内时要自己让开胶囊，标题、内容和关闭按钮都放在它下方。只给短指引标 `data-lp-guide`，联网提示会临时隐藏它。
 - **昵称**　底座以空名字进房，RoomKit 读取 Loopit 昵称并同步到两端。作品不查资料、不调用 `setName`。
-- **清晰度**　`src/renderQuality.ts` 统一渲染倍率和抗锯齿，保留它和 main.tsx 里最先的导入。three.js 不必再设像素比，2D 画布和其他引擎按 `window.devicePixelRatio` 原值设后备尺寸，不要再封顶。Runtime 画布辅助传 `maxPixelRatio: 3`。帧率不足时精简模型、阴影和后处理，不降分辨率。
+- **清晰度**　`src/renderQuality.ts` 统一渲染倍率和抗锯齿，所有设备固定按 2 倍渲染，保留它和 main.tsx 里最先的导入。three.js 不必再设像素比，2D 画布和其他引擎按 `window.devicePixelRatio` 原值设后备尺寸，不要再封顶。Runtime 画布辅助传 `maxPixelRatio: 2`。帧率不足时精简模型、阴影和后处理，不降分辨率。
 
 ## 创作者接入
 

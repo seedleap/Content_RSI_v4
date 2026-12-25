@@ -194,7 +194,7 @@ export function integrate(dir:string,g:Game) {
   logState(dir,g,'integrating')
 }
 
-// final 为假时还有返修机会，首个核心操作未证实也交给原会话修。返修后仍未证实则签收，
+// final 为假时本作还没返修过，首个核心操作未证实也交给原会话修。返修后仍未证实则签收，
 // 记录证据并停在本机，由人工决定是否公开。底座固定文件有改动时先放回原版再验收，
 // 不单独占用返修。验收仍失败时，返修说明附上恢复过的文件。
 export type Verifier=(cwd:string,signal:AbortSignal,log:Report)=>Promise<Evidence>

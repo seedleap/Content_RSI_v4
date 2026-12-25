@@ -10,6 +10,7 @@ import { finished, productionActor, resumeCheck, runTurns } from './workshop/pro
 import { background, forgetBackground, noteBackground, progress, stopping, writer, type Background } from './workshop/progress.ts'
 import { canResume, resumePoint, resumeTurns } from './workshop/resume.ts'
 import { installedRoomCheck } from './workshop/roomCheck.ts'
+import { restoreSnapshot, snapshots } from './workshop/snapshot.ts'
 import { safeLine } from './workshop/runtime.ts'
 import { autoRelease } from './release/automatic.ts'
 import { latest, type Receipt } from './release/index.ts'
@@ -41,10 +42,14 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   revise <编号> --status | --check | --cancel | --publish   --publish 实际提交原双号
   resume <编号> [--detach]
        制作中断后按原会话、原工作区和已完成阶段续作，沿用原发布模式。--detach 转入后台续作
+       返修后仍未通过的作品先按当前验收复验，不通过再由原会话返修一次。每条命令最多返修一次
   wait <编号> [--after 序号] [--timeout 分钟]
        只读等待：有新的关键节点或本作的操作结束时返回，期间不输出。--after 传上次返回的序号，
        省略时从头列出。--timeout 到点仍无新节点就返回，可照原样再等
-  check <编号>    按原编号复验接入完成但未签收的作品，不重做，不发布
+  check <编号>    按原编号复验接入完成但未签收的作品，不通过时最多由原会话返修一次。不重做，不发布
+  restore <编号> [快照]
+       把未签收作品的工作副本换回返修前自动留的快照，默认最近一次返修前，也可填返修次数。
+       换下的副本另存为快照。只换文件，之后用 resume 续作
   status <编号>   查本机制作记录与两端最近回执
   play <编号>     启动本地试玩，按 Ctrl+C 停止
   publish <编号>  公开发布已验收成品或核对上次未决任务。首发前按实机画面让 AI 绘制封面并固定
@@ -63,7 +68,7 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   queue pause | status | drop <条目>... | retry <条目>...
        暂停派发和发布，查看进度与待处理条目，移出条目，重试失败的条目。在途制作都不受影响
   tidy [编号] [--apply]
-       列出已签收作品和已结束改版里可重新安装的依赖，--apply 才删除
+       列出已签收作品和已结束改版里可重新安装的依赖，以及改版证据里要抽稀的连拍帧，--apply 才删除
   recommend (<编号> | --pid <PID>) [--status | --apply [--vv 500]]
        给已上线的正式版申请推荐。默认只做本机预检，--status 查询线上名单，
        --apply 实际写入推荐名单（默认 500 VV）。
@@ -119,8 +124,9 @@ function blindOf(dir:string, g:Game) {
 function summary(dir:string, g:Game) {
   const {gameId,status,current,problem,threadId} = g
   const play = current ? 'npm run -s v4 -- play '+gameId : undefined
+  const kept = snapshots(dir)
   const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,iap:g.iap,merged:g.merged,
-    problem,play,resume:hint(dir,g),acceptance:acceptance(g),blind:blindOf(dir,g),...launchPaths(dir,g)}
+    problem,play,resume:hint(dir,g),snapshots:kept.length ? kept : undefined,acceptance:acceptance(g),blind:blindOf(dir,g),...launchPaths(dir,g)}
   try {
     const staging = latest(dir,'staging'), prod = latest(dir,'prod')
     const both = [staging,prod]
@@ -358,7 +364,7 @@ async function resume(dir:string) {
   })
 }
 
-// 只复验原工作副本。作品错误且返修额度未用时由原会话返修一次。成品不自动发布。
+// 复验原工作副本。作品错误时由原会话返修，每条命令最多一次。成品不自动发布。
 async function recheck(dir:string) {
   recoverLock(dir)
   await withLock(dir,async () => {
@@ -375,8 +381,21 @@ async function recheck(dir:string) {
       // 复验已开始时以档案记录的原因为准，否则报告拒绝复验的原因。
       const now = readGame(dir)
       const problem = now.updatedAt!==before && now.problem || message(e)
-      print({gameId:now.gameId,status:now.status,repairs:now.run.repairs,problem})
+      print({gameId:now.gameId,status:now.status,repairs:now.run.repairs,problem,resume:hint(dir,now)})
     }
+  })
+}
+
+// 只在用户要求时运行：换回返修前的工作副本，不派发会话，不改返修次数。
+async function restore(dir:string, args:string[]) {
+  if (args.length>1 || args[0]?.startsWith('-')) throw new Error(help)
+  recoverLock(dir)
+  await withLock(dir,async () => {
+    recoverSwitch(dir)
+    const g = readGame(dir)
+    const {snapshot,replaced} = restoreSnapshot(dir,g,args[0])
+    log('工作副本已换回快照 '+snapshot+(replaced ? '，换下的副本存为 '+replaced : ''))
+    print(summary(dir,g))
   })
 }
 
@@ -424,7 +443,8 @@ async function tidyUp(args:string[]) {
     const dir = gamePath(root,id)
     try {
       const seen = values.apply ? (recoverLock(dir),await withLock(dir,async () => tidy(settled(dir),true))) : tidy(settled(dir),false)
-      if (seen.found.length || seen.kept.length || seen.busy.length) games.push({gameId:id,mb:seen.found.reduce((sum,d) => sum+d.mb,0),...seen})
+      if (seen.found.length || seen.frames.length || seen.kept.length || seen.busy.length)
+        games.push({gameId:id,mb:[...seen.found,...seen.frames].reduce((sum,d) => sum+d.mb,0),...seen})
     } catch (e) { skipped.push({gameId:id,problem:message(e)}) }
   }
   console.log(JSON.stringify({applied:values.apply===true,mb:games.reduce((sum,x) => sum+x.mb,0),games,skipped},null,process.stdout.isTTY ? 2 : undefined))
@@ -463,6 +483,7 @@ async function main([command,value,...args]:string[]) {
     return console.log(JSON.stringify(result))
   }
   if (command==='cover') return cover(gamePath(root,value),args)
+  if (command==='restore') return restore(gamePath(root,value),args)
   if (command==='wait') return wait(gamePath(root,value),args)
   // --detach 启动的后台进程：make 建档后的制作，或与前台相同的续作。
   if (command==='__work' && args.length===1 && (value==='make' || value==='resume')) {

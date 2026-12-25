@@ -26,7 +26,8 @@ export type Game = {
   status:'creating'|'prototype'|'integrating'|'checking'|'ready'|'failed'|'blocked'|'interrupted',
   run:{
     runId:string, methodId:string, phase:'create'|'integrate'|'done',
-    repairs:number, inputTokens:number|null, outputTokens:number|null
+    // restored 是工作副本换回的快照，下一次返修完成后清除。
+    repairs:number, restored?:string, inputTokens:number|null, outputTokens:number|null
   },
   prototype?:Snapshot, current?:Snapshot, problem?:string, evidence?:Evidence & Legacy & {digest:string},
   launchTrial?:{runId:string,hash:string,clientHashes:Record<string,string>},
@@ -45,12 +46,7 @@ export function checkHash(){
 }
 // 底座更新只影响本机自测、不改变成品内容和验收标准时，在新摘要下登记仍可续作的旧摘要。
 // 底座再次变化后新摘要不在表里，旧作照常拒绝，须重新判断能否兼容。没有这样的在途作品时留空。
-const sameFoundation:Record<string,readonly string[]>={
-  // 昵称改由平台原版 RoomKit 同步。换过的都是固定文件，验收会整套补齐，旧副本里多余的 src/player.ts 不再被引用
-  '1ed65a1b3666d4a1a47686c977f3a437d28f766df7d1ecb0d496e9d7cad041c1':[
-    'bab40e3d97e96f691c218cdce4be318815a08cc2eac1c29503df499fc6b694ee', // d53e531，精简前
-  ],
-}
+const sameFoundation:Record<string,readonly string[]>={}
 export const priorFoundations=()=>sameFoundation[foundationDigest()]??[]
 export const knownFoundation=(hash:string)=>hash===foundationDigest() || priorFoundations().includes(hash)
 export function evidenceOf(g:Game){

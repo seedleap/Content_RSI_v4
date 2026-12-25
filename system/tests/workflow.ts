@@ -138,7 +138,7 @@ const ledger=(id:string)=>JSON.parse(readFileSync(join(games,id,'game.json'),'ut
 async function single(){
   // The machine dies in round one, the connection drops during integration and Ctrl+C
   // stops the repair. Each time `resume` continues the same game in the same
-  // session and workspace, until the single repair passes the real checks.
+  // session and workspace, until the repair passes the real checks.
   writeFileSync(join(root,'interrupts'),'create kill\nintegrate drop\nrepair sigint\n')
   // The recorded --blind carries through every resume below.
   const crashed=start('make',review,'--local-only','--blind')
@@ -166,6 +166,9 @@ async function single(){
   assert.equal(game.gameId,gameId)
   assert.equal(game.status,'ready')
   assert.equal(game.repairs,1)
+  // The copy the repair started from is still there, before the action was fixed.
+  assert.deepEqual(game.snapshots,['repair-1'])
+  assert.notEqual(digestSource(join(home,'snapshots','repair-1','loopit')),game.current.digest)
   assert.equal(game.threadId,session)
   assert.equal(game.publication,'local-only')
   assert.equal(game.localOnly,true)
@@ -294,6 +297,7 @@ function merged(){
   assert.deepEqual([dropped.status,dropped.resume],['blocked','npm run -s v4 -- resume '+dropped.gameId])
   const game=cli(0,'resume',dropped.gameId), home=join(games,game.gameId)
   assert.deepEqual([game.status,game.merged,game.repairs,game.publication],['ready',true,1,'local-only'])
+  assert.deepEqual(game.snapshots,['repair-1'])
   assert.deepEqual(game.acceptance.evidence,{core:'verified',action:'tap',steps:1})
   assert.ok(game.acceptance.tool.includes('双端独立进入同一房间'))
   assert.deepEqual(readFileSync(turns,'utf8').trim().split('\n'),['create drop','create','repair'])
