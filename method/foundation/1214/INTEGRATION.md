@@ -32,6 +32,7 @@ play?.finish()  // 动作结束或取消时
 
 6. 试玩和练习不扣道具、记分、领奖、购买、升级或写档，恢复后也不补发。提交后断线时底座显示“结果待确认”，只读服务端快照里的最终结果：完成就保留一次，确认未收到就告知未计入。服务器明确拒绝且可当场重试时用 `play.reject()`。晚到的结果用 `play.confirm()` 和 notify，不打断正在进行的练习。
 7. 震动用 `@seedleap/loopit-runtime` 的 `const { vibrate } = useVibration()`，调用 `vibrate('light')`，可选 light、medium、heavy、success、warning、error。
+8. 沿用原作的 CSS，注意底座 Tailwind 的样式重置，以及原有类名与它的工具类冲突。
 
 ## 试玩转正式
 
@@ -155,7 +156,7 @@ game.track('action_result', 'drop', { height })
 
 ## 验收
 
-- 五种语言（zh-CN、en-US、pt-BR、es-ES、id-ID）覆盖所有屏上文字、画布、操作、帮助、结果与报错。优先使用宿主 language，其次浏览器，未知回退 en-US，设置 document.documentElement.lang。全程可触屏操作，不出现 WASD 等键鼠提示。
+- 五种语言（zh-CN、en-US、pt-BR、es-ES、id-ID）覆盖所有屏上文字、画布、操作、帮助、结果与报错。语言优先取 `window.__Game_Context__?.language`，其次 `navigator.language`，兜底 en-US，并在首帧前设置 `html.lang`。全程可触屏操作，不出现 WASD 等键鼠提示。
 - 在 400×580、390×844、430×932 逐项检查卡片和全屏。对照当前联机版截图，核对主体构图、官方胶囊、顶部留空、提示与按钮遮挡、长译文和触屏操作。`pnpm -s qa layout` 的拼图覆盖这些组合的首屏，画布内的文字和构图仍要逐格看图。
 - 运行 pnpm install --frozen-lockfile、pnpm build、pnpm dev。pnpm dev 每次启动都换端口，以终端打印的地址为准。服务端规则不会热更新，改完要重启并重新打开页面。页面一直停在“重连中”，通常是开发服已停止或页面还是旧地址。
 - 由制作会话自测并写入 README：按住操作时转正式不跳位、不闪、不用重按，试玩动作中途读档成功，正式首操只记一次，本作的断线表现。只有房间人数、榜单或固定替身不算同房通过，要看到双方模型和昵称跟随、离开后一起消失。
