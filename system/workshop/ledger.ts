@@ -31,7 +31,7 @@ export type Game = {
   },
   prototype?:Snapshot, current?:Snapshot, problem?:string, evidence?:Evidence & Legacy & {digest:string},
   launchTrial?:{runId:string,hash:string,clientHashes:Record<string,string>},
-  // 建档时用 --iap 要求接入内购。没有这个标记的新作不允许自带商品表。
+  // 建档时开启内购，make 默认开启，--no-iap 关闭。没有这个标记的作品不允许自带商品表。
   iap?:true,
   // 建档时用 --merged 选择一步到位：首轮直接在底座上做完，不再单独接入。没有这个标记的走两轮。
   merged?:true,

@@ -11,6 +11,7 @@ import { verify } from '../workshop/check.ts'
 import { verifyPlay } from '../workshop/touch.ts'
 import { repo } from '../workshop/files.ts'
 import { spellTitle } from '../release/cover.ts'
+import { enableCommerce } from './commerce.ts'
 import { testPng } from './png.ts'
 
 // The cover session runs in an empty studio with the attached live screenshots only.
@@ -123,6 +124,13 @@ export function mockOpus(review:string,root:string) {
   // Builds and joins, but never records the first core action and edits a pinned file. The
   // workshop puts the file back, and the one repair fixes the action.
   const events = join(project, 'src/events.ts')
+  // make opens a shop by default. The request for one follows the prompt of the round that builds on the foundation.
+  const build = (name:string) => {
+    const [base, shop] = prompt.split('\n\n本作开启内购。')
+    assert.equal(base, template(name).trim().replace('{{review_url}}', review))
+    writeProbe(project)
+    if (shop) enableCommerce(project)
+  }
   const flawed = () => {
     writeFileSync(component, readFileSync(component, 'utf8').replace('score === 1) game.firstAction', 'score === -1) game.firstAction'))
     if (!readFileSync(events, 'utf8').startsWith('// edited\n')) writeFileSync(events, '// edited\n' + readFileSync(events, 'utf8'))
@@ -133,8 +141,7 @@ export function mockOpus(review:string,root:string) {
     else {
       assert.ok(resume < 0)
       assert.deepEqual(readdirSync(work).sort(), ['.tmp', 'loopit'])
-      assert.equal(prompt, template('merged').trim().replace('{{review_url}}', review))
-      writeProbe(project)
+      build('merged')
     }
     flawed()
   } else if (firstRound) {
@@ -167,10 +174,7 @@ export function mockOpus(review:string,root:string) {
       appendFileSync(join(project, 'README.md'), '\n\nBlind play: the counter now explains itself.')
     } else if (phase === 'integrate') {
       if (resumed) assert.ok(existsSync(join(project, 'server/probe.test.ts')), '续作应保留中断前的接入改动')
-      else {
-        assert.equal(prompt, template('integrate').trim())
-        writeProbe(project)
-      }
+      else build('integrate')
       flawed()
     } else {
       assert.match(prompt, /工坊已把 src\/events\.ts 恢复为 1214 原版/)

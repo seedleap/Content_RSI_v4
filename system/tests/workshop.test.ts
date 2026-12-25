@@ -302,7 +302,7 @@ test('a failed room check hands its redacted excerpt to the repair, other failur
   assert.ok(!existsSync(join(other.dir,'runs',other.g.run.runId,'repair-detail.md')))
 })
 // 商品随正式发布真实上架，所以两个方向都要拦：要求了却没做，没要求却自带。
-test('only a production created with --iap is asked for a shop, and only such a production may carry a catalog',async t=>{
+test('only a production created with a shop is asked for one, and only such a production may carry a catalog',async t=>{
   const catalog='public/commerce.json'
   const sell=(req:Request,enabled=true)=>writeFileSync(join(req.cwd,'loopit',catalog),JSON.stringify({products:[{enabled}]}))
   const {root}=setup(t)
