@@ -1,72 +1,105 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { finished, fresh, levels, observe, type Ramp } from '../queue/ramp.ts'
+import { drained, fresh, observe, paced, perGame, rested, restore, roomFor, slipped, type Ramp, type Reading } from '../queue/ramp.ts'
 
 const minute = 60*1000
-// 在当前级别跑完一批，每款都在进入本级之后派发。
-function batch(r:Ramp, now:number, sample:{pace?:number,late?:number} = {}, max=30) {
-  const {level} = r
-  observe(r,{running:level,max,now})
-  for (let n=0; n<level; n++) finished(r,{item:String(n),late:0,pace:100,...sample},{startedAt:now,max,now})
-}
+// 默认是余量充足、名额用满、还有作品在等。
+const see = (r:Ramp, at:number, s:Partial<Reading> = {}) =>
+  observe(r,{load:4,limit:18,running:r.level,waiting:true,room:20,max:30,now:at*minute,...s})
 
-test('the number of games made at once climbs one step per steady batch and stops at the ceiling',() => {
-  assert.deepEqual(levels(30),[3,6,10,15,20,30])
-  assert.deepEqual(levels(12),[3,6,10,12])
-  assert.deepEqual(levels(2),[2])
-  const r = fresh(30,1)
+test('a full queue with room to spare gets two more every ten minutes, up to the ceiling',() => {
+  const r = fresh(30,0), seen:number[] = []
   assert.equal(r.level,3)
-  const seen = [r.level]
-  for (let now=2; now<9; now++) { batch(r,now); seen.push(r.level) }
-  assert.deepEqual(seen,[3,6,10,15,20,30,30,30])
-  assert.equal(r.baseline,100)
-  // 调低上限立刻收紧，在途作品不归它管。
-  observe(r,{running:30,max:8,now:20})
+  for (let at=0; at<=150; at+=0.25) { see(r,at); if (r.level!==seen.at(-1)) seen.push(r.level) }
+  assert.deepEqual(seen,[3,5,7,9,11,13,15,17,19,21,23,25,27,29,30])
+  assert.equal(r.history[1].at,new Date(20.25*minute).toISOString())
+  assert.match(see(r,200)!,/上限 30 款/)
+  // 调低上限立刻收紧，在途作品不归它管。调高后接着加。
+  see(r,201,{max:8})
   assert.equal(r.level,8)
   assert.equal(r.history.at(-1)?.why,'调整了上限')
+  assert.equal(fresh(2,0).level,2)
+  const small = fresh(1,0)
+  see(small,1,{running:1})
+  assert.equal(small.level,3)
 })
 
-test('a step up needs a full batch started at this level while it was really full',() => {
-  const r = fresh(30,1000)
-  for (let n=0; n<6; n++) finished(r,{item:'x',late:0,pace:100},{startedAt:1001,max:30,now:1002})
-  assert.equal(r.level,3,'没有跑满过，不能说明这一级稳')
-  observe(r,{running:3,max:30,now:1003})
-  finished(r,{item:'old',late:0,pace:100},{startedAt:999,max:30,now:1004})
-  assert.equal(r.level,3,'上一级派发的不算')
-  finished(r,{item:'y',late:0,pace:100},{startedAt:1003,max:30,now:1005})
-  assert.equal(r.level,6)
-  // 大多没有做完的一批不能用来升级。
-  batch(r,1006,{pace:undefined})
-  assert.equal(r.level,6)
-  assert.equal(r.batch.length,0)
-})
-
-test('timeouts or a pace over 1.2 times the first level step back down',() => {
-  const r = fresh(30,1)
-  batch(r,2)
-  batch(r,3,{pace:119})
-  assert.equal(r.level,10)
-  batch(r,4,{pace:121})
-  assert.equal(r.level,6)
-  assert.match(r.history.at(-1)!.why,/121 分钟.*100 分钟/)
-  batch(r,5,{late:1})
-  assert.equal(r.level,3)
-  assert.match(r.history.at(-1)!.why,/6 次超时/)
-  batch(r,6,{late:1})
-  assert.equal(r.level,3,'最低一级不再往下退')
-})
-
-test('strain has to last a minute, and each further step down waits ten',() => {
+test('nothing is added while the queue is not full, nothing waits, or the machine has little left',() => {
   const r = fresh(30,0)
-  for (let now=1; now<4; now++) batch(r,now)
-  assert.equal(r.level,15)
+  for (let at=0; at<60; at++) see(r,at,{running:2})
+  for (let at=60; at<90; at++) see(r,at,{waiting:false})
+  assert.equal(r.level,3)
+  assert.match(see(r,91,{load:12})!,/负载 12\.0，低于 12 才加款/)
+  see(r,92,{room:0})
+  assert.equal(r.level,3)
+  see(r,93,{room:1})
+  assert.equal(r.level,4,'只剩一款的余量就只加一款')
+})
+
+test('strain has to last a minute, then takes two off what is running and holds for twenty',() => {
+  const r:Ramp = {...fresh(30,0),level:16,full:0}
   const strain = '可用内存 20 GB，低于 32 GB'
-  const at = (now:number, why?:string) => { observe(r,{strain:why,running:5,max:30,now}); return r.level }
-  assert.equal(at(10*minute,strain),15)
-  assert.equal(at(10.5*minute),15)
-  assert.equal(at(11*minute,strain),15,'中间恢复过，重新计时')
-  assert.equal(at(12*minute,strain),10)
-  assert.equal(at(15*minute,strain),10)
-  assert.equal(at(22*minute,strain),6)
+  const at = (now:number, why?:string, running=16) => { see(r,now,{strain:why,running}); return r.level }
+  assert.equal(at(1,strain),16)
+  assert.equal(at(1.5,undefined,12),16)
+  assert.equal(at(2,strain),16,'中间恢复过，重新计时')
+  assert.equal(at(3,strain),14)
   assert.equal(r.history.at(-1)!.why,strain)
+  assert.equal(at(8,strain,12),14,'十分钟内不接着减')
+  assert.equal(at(14,strain,12),10)
+  // 最后一次减在第 14 分钟，第 34 分钟才重新加。
+  for (let now=15; now<34; now++) assert.equal(at(now,undefined,10),10)
+  assert.equal(at(34,undefined,10),12)
+  for (let now=40; now<200; now+=11) at(now,strain,1), at(now+2,strain,1)
+  assert.equal(r.level,3,'最低 3 款')
+})
+
+test('a timeout takes two off at once, and a slow run of games only stops the rise',() => {
+  const r:Ramp = {...fresh(30,0),level:10,full:0}
+  slipped(r,'条目 0001 出现超时',{running:10,max:30,now:minute})
+  slipped(r,'条目 0002 出现超时',{running:10,max:30,now:2*minute})
+  assert.equal(r.level,8,'同一阵超时只减一次')
+  for (const pace of [100,104,96]) paced(r,pace)
+  for (const pace of [131,140,90,135,150]) paced(r,pace)
+  see(r,30)
+  see(r,41)
+  assert.equal(r.level,10,'还不到六款，看不出变慢')
+  paced(r,133)
+  see(r,42)
+  assert.match(see(r,53)!,/最近 6 款用时 134 分钟，比最先做完的 100 分钟慢三成以上/)
+  assert.equal(r.level,10)
+  for (const pace of [110,110,110,110]) paced(r,pace)
+  assert.equal(r.recent.length,6)
+  see(r,54)
+  assert.equal(r.level,12)
+  rested(r)
+  assert.deepEqual([r.first,r.recent,r.full,r.level],[[],[],undefined,12])
+})
+
+test('a usage limit starts over from the lowest number, and an old record keeps its number',() => {
+  const r:Ramp = {...fresh(30,0),level:12,full:0}
+  drained(r,30,minute)
+  see(r,2)
+  assert.deepEqual([r.level,r.history.at(-1)?.why],[3,'模型用量到顶'])
+  see(r,11)
+  assert.equal(r.level,3)
+  see(r,12)
+  assert.equal(r.level,5)
+  const history = [{at:'2026-12-25T15:40:18.942Z',from:3,to:10,why:'人工调整'}]
+  const old = restore({level:10,since:5,full:true,history},30,minute)
+  assert.deepEqual(old,{level:10,since:5,full:5,first:[],recent:[],history})
+  assert.equal(restore(old,30,0),old)
+  assert.equal(restore(undefined,30,0).level,3)
+})
+
+test('memory is kept for what running games will still use before a new one is let in',() => {
+  assert.equal(perGame([0.8,0.8],[0.5]),3,'做完三款之前按 3 GB')
+  assert.equal(perGame([1,2,1.5],[0.5]).toFixed(1),'2.4')
+  assert.equal(perGame([0.1,0.1,0.1],[]),1)
+  assert.equal(perGame([1,2,1.5],[5]),5,'在途作品已超出时以它为准')
+  assert.equal(perGame([9,...Array(10).fill(2)],[]),2.4,'只看最近十款')
+  // 84 GB 可用，10 款各用了 0.5 GB，还要给它们留 25 GB。
+  assert.equal(roomFor(84,32,3,Array(10).fill(0.5)),9)
+  assert.equal(roomFor(30,32,3,[]),0)
+  assert.equal(roomFor(40,32,3,[8]),2)
 })

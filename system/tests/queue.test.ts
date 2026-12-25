@@ -106,7 +106,7 @@ test('three games start one per round, and each finished one makes room for the 
   assert.equal(f.did('publish').length,0,'仅本地的不发布')
 })
 
-test('low memory or a high load stops new games, leaves running ones alone, and fresh games reserve memory',async t => {
+test('low memory or a high load stops new games, leaves running ones alone, and every game keeps its memory reserved',async t => {
   const f = setup(t)
   f.add(6)
   f.machine.freeGB = 31
@@ -117,11 +117,19 @@ test('low memory or a high load stops new games, leaves running ones alone, and 
   await f.tick()
   assert.equal(f.calls.length,0)
   f.machine.load = 2
-  // 36 GB 只够再派一款，第二款要等前一款的占用显现出来。
+  // 每款按 3 GB 留到做完，过多久都不提前放掉。36 GB 只够一款。
   f.machine.freeGB = 36
   await f.ticks(4)
-  assert.equal(f.calls.length,2)
   await f.tick(11*minute)
+  assert.equal(f.calls.length,1)
+  assert.match(f.runner.memory.hold!,/可用内存 36 GB.*不够再开一款（按 3\.0 GB）/)
+  // 在途作品已经用掉的部分不重复预留。
+  f.deps.usage = running => new Map(running.map(r => [r.id,{memoryMB:2900,cores:1}]))
+  await f.tick(31000)
+  await f.tick()
+  assert.equal(f.calls.length,2)
+  f.machine.freeGB = 100
+  await f.ticks(2)
   assert.equal(f.calls.length,3)
   f.machine.freeGB = 20
   await f.ticks(8)
@@ -389,7 +397,101 @@ test('drop forgets an entry without stopping its game, and retry picks a failed 
   assert.equal(f.did('make').length,3)
 })
 
-test('turn lengths, timeouts and the peak use of each game are kept, and a steady batch raises the limit',async t => {
+test('a usage limit tries one game every half hour and recovers by itself, unlike a pause made by a person',async t => {
+  const f = setup(t), limit = stopped('Claude 回合未完成 usage limit reached')
+  f.add(8)
+  await f.ticks(3)
+  f.runner.memory.ramp.level = 6
+  await f.ticks(3)
+  for (const n of [1,2]) f.end(n,limit)
+  await f.tick()
+  assert.equal(f.runner.memory.ramp.level,3)
+  assert.equal(f.runner.memory.ramp.history.at(-1)?.why,'模型用量到顶')
+  const calls = () => f.calls.length, before = calls()
+  await f.ticks(4,7*minute)
+  assert.equal(calls(),before,'半小时内不试')
+  // 队列重启不影响试跑的时间。
+  f.restart()
+  await f.ticks(2,2*minute)
+  assert.equal(calls(),before+1,'只放一款，续办优先')
+  assert.deepEqual(f.calls.at(-1),['resume',f.item(1).gameId,'--detach'])
+  assert.equal(f.store.paused()?.probe?.item,'0001')
+  // 又到顶，再等半小时。
+  f.end(1,limit)
+  await f.tick()
+  assert.deepEqual([f.store.paused()?.kind,f.store.paused()?.probe,f.item(1).retries],['limit',undefined,0])
+  await f.ticks(4,7*minute)
+  assert.equal(calls(),before+1)
+  // 因别的原因没跑成，说明不了额度，马上换一款。
+  await f.tick(3*minute)
+  assert.equal(calls(),before+2)
+  f.end(1,stopped('网络断开'))
+  await f.ticks(2)
+  assert.deepEqual(f.calls.at(-1),['resume',f.item(2).gameId,'--detach'])
+  await f.tick(9*minute)
+  assert.equal(f.store.paused()?.kind,'limit')
+  await f.tick(minute)
+  assert.equal(f.store.paused(),undefined,'试跑十分钟没再到顶就恢复')
+  assert.equal(f.runner.memory.ramp.level,3)
+  // 人工暂停期间再到顶，仍等人处理。
+  f.store.pause({at:new Date(f.now).toISOString(),kind:'user',reason:'人工暂停'})
+  f.end(2,limit)
+  await f.tick()
+  const last = calls()
+  await f.ticks(5,31*minute)
+  assert.deepEqual([f.store.paused()?.kind,calls()],['user',last])
+})
+
+test('a usage limit met while publishing lifts by itself once no game is left to try',async t => {
+  const f = setup(t)
+  f.add(1)
+  await f.tick()
+  f.end(1,signed)
+  f.act.publish = args => { f.status.set(args[1],released(null,null,'usage limit reached')); return {code:1,problem:'usage limit reached'} }
+  await f.ticks(2)
+  assert.deepEqual([f.store.paused()?.kind,f.item(1).state],['limit','signed'])
+  f.act.publish = args => { f.status.set(args[1],live); return {code:0} }
+  await f.ticks(2,16*minute)
+  assert.deepEqual([f.store.paused(),f.item(1).state],[undefined,'live'])
+})
+
+test('a full queue adds two games every ten minutes, and a timeout in a running game takes them back at once',async t => {
+  const f = setup(t,{max:20})
+  // 旧版队列留下的记录：直接调到 10 款，按批升级的字段作废。
+  const old = {level:10,since:f.now-60*minute,full:true,batch:[],history:[{at:'2026-12-25T15:40:18.942Z',from:3,to:10,why:'人工调整'}]}
+  writeJSON(join(f.store.dir,'state.json'),{ramp:old,fails:{make:1,publish:0}})
+  f.restart()
+  assert.deepEqual([f.runner.memory.ramp.level,f.runner.memory.fails.make],[10,1])
+  f.add(24)
+  f.machine.freeGB = 100
+  const making = () => f.states().filter(s => s==='making').length
+  await f.ticks(10)
+  assert.equal(making(),10)
+  await f.ticks(3)
+  assert.deepEqual([f.runner.memory.ramp.level,making()],[12,12])
+  assert.match(f.runner.memory.hold!,/^同时 12 款，\d\d:\d\d 后再看能不能加$/)
+  await f.ticks(3,5*minute)
+  await f.ticks(3)
+  assert.equal(making(),14)
+  // 负载高就停在这里，还没到停派线。
+  f.machine.load = 13
+  await f.ticks(3,10*minute)
+  assert.equal(making(),14)
+  assert.match(f.runner.memory.hold!,/负载 13\.0，低于 12 才加款/)
+  f.machine.load = 5
+  await f.ticks(3)
+  assert.equal(making(),16)
+  // 第 3 款验收超时重试，制作还在继续。
+  const runs = join(f.dir(f.item(3).gameId!),'runs.jsonl')
+  writeFileSync(runs,readFileSync(runs,'utf8')+JSON.stringify({action:'check-retry',at:new Date(f.now).toISOString()})+'\n')
+  await f.tick(31000)
+  assert.deepEqual([f.item(3).late,f.runner.memory.ramp.level,making()],[1,14,16])
+  assert.match(f.log.at(-1)!,/16 → 14：条目 0003 .* 出现超时/)
+  await f.ticks(3,31000)
+  assert.equal(f.runner.memory.ramp.level,14,'同一次超时只算一回')
+})
+
+test('turn lengths, timeouts and the peak use of each game are kept, and finished games set the memory each one needs',async t => {
   const f = setup(t)
   f.add(8)
   let peak = 1000
@@ -407,14 +509,19 @@ test('turn lengths, timeouts and the peak use of each game are kept, and a stead
     f.end(n,{...signed,localOnly:true})
   }
   await f.ticks(2)
-  assert.deepEqual(f.item(1).turns,{create:40,integrate:60})
-  assert.equal(f.runner.memory.ramp.level,6)
-  assert.equal(f.runner.memory.ramp.baseline,100)
-  await f.ticks(8)
-  assert.equal(f.states().filter(s => s==='making').length,5)
-  // 队列重启后沿用已经跑出来的级别。
+  assert.deepEqual([f.item(1).turns,f.item(1).late],[{create:40,integrate:60},0])
+  assert.deepEqual(f.runner.memory.ramp.first,[100,100,100])
+  // 三款的峰值都是 2.6 GB，加两成按 3.1 GB 留。
+  f.machine.freeGB = 35.1
+  await f.tick()
+  assert.match(f.runner.memory.hold!,/按 3\.1 GB/)
+  f.machine.freeGB = 100
+  await f.ticks(5)
+  await f.ticks(3,5*minute)
+  assert.equal(f.runner.memory.ramp.level,5)
+  // 队列重启后沿用已经跑出来的款数。
   f.restart()
-  assert.equal(f.runner.memory.ramp.level,6)
+  assert.equal(f.runner.memory.ramp.level,5)
   const slow = join(f.library,'slow')
   mkdirSync(slow)
   writeFileSync(join(slow,'runs.jsonl'),[row('session',1),row('create',9),row('session',10),row('blocked',20,{problem:'Claude 回合未完成 执行超时，进度已保留'}),
