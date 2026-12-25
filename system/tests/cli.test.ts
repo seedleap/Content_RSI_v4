@@ -69,8 +69,10 @@ test('the CLI exposes its operations and rejects unsupported options before crea
   cli(1,'make',url,'--id',id,'--detach','extra')
   assert.match(cli(1,'make',url,'--id',id,'--blind','--no-blind').stderr,/--blind 与 --no-blind 只能选一个/)
   cli(1,'make',url,'--id',id,'--blind=false')
-  // The blind choice belongs to make. A resume keeps the recorded one and cannot change it.
-  for (const choice of ['--blind','--no-blind']) {
+  assert.match(cli(1,'make',url,'--id',id,'--iap','--no-iap').stderr,/--iap 与 --no-iap 只能选一个/)
+  assert.match(cli(1,'queue','add',url,'--iap','--no-iap').stderr,/--iap 与 --no-iap 只能选一个/)
+  // The blind and shop choices belong to make. A resume keeps the recorded ones and cannot change them.
+  for (const choice of ['--blind','--no-blind','--iap','--no-iap']) {
     cli(1,'resume',id,choice)
     cli(1,'resume',id,'--detach',choice)
     cli(1,'check',id,choice)
@@ -106,7 +108,7 @@ test('the make-game skill routes dispatch through real commands and keeps AGENTS
     assert.ok(commands.some(s=>s.split(' ')[5]===verb),verb)
   for (const s of commands) assert.match(usage,new RegExp('  '+s.split(' ')[5]+' '),s)
   const options=spans.filter(s=>!s.startsWith('python3 ')).flatMap(s=>s.match(/--[a-z][a-z-]*/g)??[])
-  assert.ok(options.includes('--local-only') && options.includes('--card') && options.includes('--iap'))
+  assert.ok(options.includes('--local-only') && options.includes('--card') && options.includes('--no-iap'))
   // Dispatch runs in the background and the skill waits milestone by milestone.
   for (const option of ['--detach','--after','--timeout','--blind','--no-blind','--merged','--no-tag']) assert.ok(options.includes(option),option)
   assert.ok(commands.some(s=>/^npm run -s v4 -- make .* --detach$/.test(s)) && commands.some(s=>/^npm run -s v4 -- resume <编号> --detach$/.test(s)))
@@ -268,7 +270,9 @@ process.exitCode=1
   cli(1,'resume',merged.gameId,'--merged')
   assert.deepEqual(turns().map(c=>[c.verb,c.base]),[['run',false],['run',true],['reply',true]])
   const [a,b,c]=turns().map(call=>split(call.prompt).request.trim())
-  assert.deepEqual([a,b],[request('create'),request('merged')])
+  // The shop is on by default. Two rounds hear of it at the integration, one step in its only prompt.
+  assert.equal(a,request('create'))
+  assert.ok(b.startsWith(request('merged')+'\n\n本作开启内购。'))
   assert.ok(c!==b && c.endsWith('\n\n'+b))
   const status=(id:string)=>JSON.parse(cli(0,'status',id).stdout)
   assert.deepEqual([status(plain.gameId).merged,status(merged.gameId).merged],[undefined,true])
@@ -384,11 +388,15 @@ else finished('${thread}','done')
   assert.equal(status.localOnly,true)
   assert.equal(status.resume,undefined)
   // Without --local-only the publishing mode is recorded for resume as well.
-  assert.equal(status.iap,undefined)
+  // A shop is part of every new game unless --no-iap says otherwise. The choice survives the resume above.
+  assert.equal(status.iap,true)
   writeFileSync(mode,'drop')
   const other='game_1217_0002'
   assert.equal(JSON.parse(cli(1,'make',url,'--iap','--id',other).stdout).localOnly,false)
   assert.equal(JSON.parse(cli(0,'status',other).stdout).iap,true)
+  const plain='game_1217_0003'
+  cli(1,'make',url,'--no-iap','--local-only','--id',plain)
+  assert.equal(JSON.parse(cli(0,'status',plain).stdout).iap,undefined)
   assert.equal(JSON.parse(readFileSync(join(games,other,'game.json'),'utf8')).localOnly,false)
 })
 

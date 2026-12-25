@@ -171,7 +171,7 @@ test('整批关闭写进每个条目，已公开但没登记完的在队列状�
   await ask('add','https://example.org/1','https://example.org/2','--no-tag','--blind')
   await ask('add','https://example.org/3')
   const item=(n:number)=>join(f.games,'.queue/items/000'+n+'.json')
-  assert.deepEqual([1,2,3].map(n=>readJSON<{options:object}>(item(n)).options),[{blind:true,noTag:true},{blind:true,noTag:true},{}])
+  assert.deepEqual([1,2,3].map(n=>readJSON<{options:{noTag?:true}}>(item(n)).options.noTag),[true,true,undefined])
   assert.equal('untagged' in await ask('status'),false)
   for(const [n,status] of [[1,'synced'],[2,'failed'],[3,undefined]] as const){
     const gameId='game_1217_000'+n, dir=f.game(gameId)

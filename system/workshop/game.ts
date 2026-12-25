@@ -99,7 +99,7 @@ export function instructions(dir:string,g:Game){
   return {phase,work,prompt:(method.integrate??'')+extra(),actor}
 }
 const iapInstruction='\n\n本作开启内购。按 loopit/INTEGRATION.md 的“内购（按需）”接入商店，至少上架一件永久商品，卖什么由你按玩法决定。免费玩家也要能完整玩到核心循环。用 pnpm -s qa shop 跑通取消、购买、生效和重进。'
-// 商品会随正式发布真实上架，只有明确要求内购的作品才能带。
+// 商品会随正式发布真实上架，只有建档时开启内购的作品才能带。
 function checkIap(g:Game,work:string){
   const file=join(work,'public/commerce.json'), sells=existsSync(file)
   if(g.iap && !sells)throw new Error('本作要求内购，但没有 public/commerce.json。请按 INTEGRATION.md 的“内购（按需）”接入')
