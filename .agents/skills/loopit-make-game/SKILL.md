@@ -22,6 +22,7 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 | 用户意图 | 操作 |
 | --- | --- |
 | 给链接或本地视频做新作（默认） | `npm run -s v4 -- make '<公开测评链接或本地视频路径>'`。每次新建一款，验收通过后默认双号公开 |
+| 一次给出多条链接或视频，或要求批量、排队制作 | 按下文「批量队列」处理，不逐条 `make` |
 | 仅本地、仅试玩或暂不发布 | 追加 `--local-only` |
 | 用户要求盲玩 | 追加 `--blind`。默认不盲玩，用户明确说不要时可追加 `--no-blind`，两者不能同用。选择在建档时固定，之后不能更改 |
 | 已有明确的首发实验草稿 | 先 `python3 system/feedback.py plan --first --card '<草稿路径>'` 只读预检，再追加 `--card '<草稿路径>'`。未指定时沿用普通首发 |
@@ -32,7 +33,7 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 | 用户明确要求登录测评网站 | `npm run -s v4 -- login`，由用户在工坊浏览器窗口中登录 B 站。其他网站用 `npm run -s v4 -- login '<网址>'` |
 | 试玩已签收的作品 | `npm run -s v4 -- play <编号>`，按 Ctrl+C 停止 |
 
-链接或路径原样放进单引号，含单引号时写成 `'\''`。一次 `make` 只接收一条链接或一个本地视频，多条输入各自新建。两者都没有时再向用户要。`--id` 只在用户指定新编号时使用。
+链接或路径原样放进单引号，含单引号时写成 `'\''`。一次 `make` 只接收一条链接或一个本地视频。两者都没有时再向用户要。`--id` 只在用户指定新编号时使用。
 
 ## 流程说明（用于先讲计划）
 
@@ -66,6 +67,17 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 - **两端回执**　`releases.staging` 与 `releases.prod` 的状态、项目号和失败原因。已公开时附分享链接，有封面时附 `cover.file`。
 
 默认模式下首个核心操作未证实时，作品停在本地 `ready` 并以退出码 1 结束。如实说明未公开，人工试玩确认首个核心操作后再运行 `npm run -s v4 -- publish <编号>`。
+
+## 批量队列
+
+1. **加入**　`npm run -s v4 -- queue add '<链接或视频>' '<链接或视频>'`，条目多时用 `npm run -s v4 -- queue add --file '<清单路径>'`，每行一条。按意图追加 `--local-only`、`--blind` 或 `--iap`，对这次加入的全部条目生效。没有 `--local-only` 时，验收通过后会自动双号公开。
+2. **运行**　返回里有 `next` 时执行 `npm run -s v4 -- queue run --detach`。同时款数由机器决定，从 3 款起步，最多 30 款。用户指定时用 `--max`、`--daily`（每天最多发布的款数）、`--memory` 和 `--load` 调整。
+3. **报告**　告诉用户加入的条目数和跳过的重复输入，然后结束，不逐款等待。用户询问时运行一次 `npm run -s v4 -- queue status`，报告 `counts`、`making`、`paused` 和 `attention`，后者附原因和 `next`。
+4. **处理**　`paused` 有值时先说明 `reason`，用户确认已处理后再执行 `npm run -s v4 -- queue run --detach`。电脑重启后同样执行这条接着跑。重试条目用 `npm run -s v4 -- queue retry <条目>`，移出用 `npm run -s v4 -- queue drop <条目>`，用户要求暂停时用 `npm run -s v4 -- queue pause`。
+
+队列里的作品由队列续办和发布，不另起 `make` 或 `resume`。
+
+用户要求清理旧依赖时，先运行 `npm run -s v4 -- tidy` 报告目录和大小，用户确认后再加 `--apply`。
 
 ## 按原编号续办
 

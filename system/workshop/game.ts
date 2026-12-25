@@ -1,12 +1,14 @@
 import { constants, copyFileSync, realpathSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { assertDigest, copySource, digestSource, nextGameId, validGame } from './files.ts'
 import { checkHash, knownFoundation, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
 import { foundationDigest, installBase, restorePinned } from './foundation.ts'
 import { verify } from './check.ts'
 import { verifyPlay } from './touch.ts'
-import { SetupError, environmentFailure, safeLine, type Report } from './runtime.ts'
+import { heavy } from './heavy.ts'
+import { SetupError, environmentFailure, isLate, safeLine, type Report } from './runtime.ts'
+import { tidyQuietly } from './tidy.ts'
 import { checkLaunch, installLaunch, launchInstruction, registerLaunch } from '../trial.ts'
 import { discardDraft, workPath } from './workspace.ts'
 
@@ -42,7 +44,7 @@ export function bind(g:Game, id?:string){
 }
 
 // blind 在接入后盲玩一次，仅 make --blind 开启。选择和提示词都随方法记录固定，后台制作与续作照此执行。
-export function create(root:string,link:string,actor:Actor,opts:{id?:string,localOnly?:boolean,card?:string,blind?:boolean,iap?:boolean}={}){
+export function create(root:string,link:string,actor:Actor,opts:{id?:string,localOnly?:boolean,card?:string,blind?:boolean,iap?:boolean,queue?:string}={}){
   const video=localVideo(link), url=video?'':reviewLink(link)
   mkdirSync(root,{recursive:true})
   const at=now(), gameId=opts.id??nextGameId(root,new Date(at))
@@ -60,6 +62,7 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,loca
     if(opts.localOnly===true)g.pendingLocalMake=g.run.runId
     if(opts.card)registerLaunch(temp,g,opts.card)
     if(opts.iap)g.iap=true
+    if(opts.queue)g.queue=opts.queue
     logState(temp,g,'started')
     renameSync(temp,dir)
     return g
@@ -197,11 +200,21 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
     let evidence:Evidence
     try{
       checkIap(g,temp)
-      if(verifier)evidence=await verifier(temp,signal,log)
-      else {
+      const examine=()=>heavy(dirname(dir),signal,log,async()=>{
+        if(verifier)return verifier(temp,signal,log)
         await verify(temp,signal,log)
-        evidence=await verifyPlay(temp,signal,log)
-      }
+        return verifyPlay(temp,signal,log)
+      })
+      evidence=await examine().catch(e=>{
+        if(signal.aborted || !isLate(e))throw e
+        // 换一份干净的副本，从安装依赖开始重来。仍超时才算作品的问题。
+        log('验收超时，可能是本机太慢，原样重试一次：'+safeLine(String((e as Error).message)))
+        logState(dir,g,'check-retry')
+        rmSync(temp,{recursive:true,force:true})
+        copySource(input,temp)
+        assertDigest(temp,digest)
+        return examine()
+      })
     }catch(e){
       if(note && e instanceof Error && !signal.aborted && !environmentFailure(e))e.message=note+e.message
       throw e
@@ -217,7 +230,9 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
     }
     g.evidence={...evidence,digest}
     logState(dir,g,'evidence')
-    return accept(dir,g,temp,digest)
+    const signed=accept(dir,g,temp,digest)
+    tidyQuietly([join(dir,'work')],log)
+    return signed
   }catch(e){
     if(!existsSync(join(dir,'.switch','intent.json')))fail(dir,g,e,false,signal.aborted)
     throw e

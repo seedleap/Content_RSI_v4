@@ -229,7 +229,7 @@ type Deps = {shoot:typeof captureShots, engine:typeof draw, normalize:typeof nor
 // Fresh session in an empty studio: the reference shots and one output file.
 // A rejected picture gets one redraw in the same session.
 export async function generateCover(source:string, digest:string, info:CoverInfo, signal:AbortSignal, log:Report,
-  deps:Deps={shoot:captureShots,engine:draw,normalize:normalizeCover}) {
+  deps:Deps={shoot:captureShots,engine:draw,normalize:normalizeCover}, turn:<T>(work:()=>Promise<T>)=>Promise<T> = work => work()) {
   signal.throwIfAborted()
   const template = readCoverTemplate()
   coverPrompt(info,1,template)
@@ -239,7 +239,8 @@ export async function generateCover(source:string, digest:string, info:CoverInfo
     copySource(source,game)
     assertDigest(game,digest)
     mkdirSync(studio,{mode:0o700})
-    const shots = await deps.shoot(game,join(studio,'refs'),signal,log)
+    // 截图要在本机跑游戏，按重活排队。绘制在云端，不占名额。
+    const shots = await turn(() => deps.shoot(game,join(studio,'refs'),signal,log))
     check(shots.length>=1 && shots.length<=3,'实机截图数量异常')
     let thread:string|undefined, reason = ''
     for (let attempt=0; attempt<2; attempt++) {

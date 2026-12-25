@@ -23,6 +23,7 @@ const env={
   CONTENT_RSI_V4_ROOM_CHECK:join(root,'check-room.cjs'),
   // The mock sessions stand in for the viewer and only check its binding. A stand-in broker answers make's probe.
   CONTENT_RSI_V4_REVIEW_PROFILE:join(root,'review-profile'),
+  CONTENT_RSI_V4_QUEUE_TICK_MS:'300',
 }
 function installMocks(){
   for(const dir of [testHome,officialHome,env.HOME,env.TMPDIR])mkdirSync(dir)
@@ -130,11 +131,11 @@ function cli(expectedExit:number,...args:string[]){
   assert.equal(result.status,expectedExit,args.join(' ')+'\n'+result.stdout)
   return JSON.parse(result.stdout)
 }
+// 工坊自己的记录在 .queue/ 下，不算作品。
+const library=()=>readdirSync(games).filter(id=>!id.startsWith('.'))
 const ledger=(id:string)=>JSON.parse(readFileSync(join(games,id,'game.json'),'utf8'))
-let viewer:{stop:()=>void}|undefined
-try{
-  installMocks()
-  viewer=fakeReview(env.CONTENT_RSI_V4_REVIEW_PROFILE,join(root,'probe.json'))
+// 单款全程，从首轮崩溃续作到双号发布。
+async function single(){
   // The machine dies in round one, the connection drops during integration and Ctrl+C
   // stops the repair. Each time `resume` continues the same game in the same
   // session and workspace, until the single repair passes the real checks.
@@ -142,7 +143,7 @@ try{
   // The recorded --blind carries through every resume below.
   const crashed=start('make',review,'--local-only','--blind')
   assert.equal(crashed.signal,'SIGKILL')
-  const [gameId,...others]=readdirSync(games)
+  const [gameId,...others]=library()
   assert.deepEqual(others,[])
   const home=join(games,gameId)
   const session=ledger(gameId).threadId
@@ -169,7 +170,7 @@ try{
   assert.equal(game.publication,'local-only')
   assert.equal(game.localOnly,true)
   assert.equal(game.current.digest,digestSource(join(home,'current')))
-  assert.deepEqual(readdirSync(games),[gameId])
+  assert.deepEqual(library(),[gameId])
   const history=readFileSync(turns,'utf8')
   // After integration a new session was given the running game copy, and the original
   // session read its report before the first check. Neither is repeated by resume.
@@ -246,6 +247,54 @@ try{
   console.log('实机截图、模拟绘制封面和模拟双号发布通过，封面只画一次，断网后查原任务再发正式号，重复执行未重发、未重做')
   // 放在最后：封面截图要在新副本启动后立刻进行，前面不插入耗时步骤。
   checkQa(project,env)
+}
+
+// 批量队列用同一套替身：真实底座的构建、验收和截图，签收后由队列发布。模拟平台收下测试号的提交，
+// 但回应丢失，队列不得重发，要停下来交给人。人工 publish 核对后，队列自己认出已公开。
+async function queued(){
+  for(const id of library())rmSync(join(games,id),{recursive:true,force:true})
+  for(const account of [testHome,officialHome])for(const file of ['submitted','workspace'])rmSync(join(account,file),{force:true})
+  for(const file of [calls,turns,join(root,'interrupts')])writeFileSync(file,'')
+  assert.equal(cli(0,'queue','add',review).added,1)
+  const {pid}=cli(0,'queue','run','--detach','--memory','4','--load','1000')
+  try{
+    const entry=async(state:string)=>{
+      for(const end=Date.now()+240000;;await new Promise(done=>setTimeout(done,500))){
+        const item=JSON.parse(readFileSync(join(games,'.queue/items/0001.json'),'utf8'))
+        if(item.state===state)return item
+        assert.ok(!['failed','dropped'].includes(item.state) && Date.now()<end,JSON.stringify(item)+readFileSync(join(games,'.queue/queue.log'),'utf8'))
+      }
+    }
+    const held=await entry('held')
+    assert.match(held.problem,/队列不会重发/)
+    assert.ok(held.turns.create>=0 && held.turns.integrate>=0 && held.late===0)
+    assert.deepEqual(library(),[held.gameId])
+    const queued=cli(0,'status',held.gameId)
+    assert.deepEqual([queued.status,queued.localOnly,queued.publication],['ready',false,'incomplete'])
+    assert.equal(queued.acceptance.evidence.core,'verified')
+    assert.ok(!existsSync(join(games,held.gameId,'work/loopit/node_modules')),'签收后清掉依赖')
+    const sent=readFileSync(calls,'utf8')
+    assert.equal(sent.split('\n').filter(line=>line==='stage-account release').length,1)
+    await new Promise(done=>setTimeout(done,1500))
+    assert.equal(readFileSync(calls,'utf8'),sent)
+    assert.equal(cli(0,'publish',held.gameId).publication,'live')
+    await entry('live')
+    assert.equal(cli(0,'queue','status').counts.live,1)
+    assert.equal(readFileSync(calls,'utf8').split('\n').filter(line=>line.endsWith(' release')).length,2)
+  }finally{ process.kill(pid,'SIGTERM') }
+  console.log('批量队列用真实底座完成制作、验收、截图和模拟发布。提交结果不明时没有重发，人工核对后自动认出已公开')
+}
+
+// 不带参数时两段依次运行，也可以只跑 single 或 queue。
+const only=process.argv[2]
+let viewer:{stop:()=>void}|undefined
+try{
+  assert.ok([undefined,'single','queue'].includes(only))
+  mkdirSync(games)
+  installMocks()
+  viewer=fakeReview(env.CONTENT_RSI_V4_REVIEW_PROFILE,join(root,'probe.json'))
+  if(only!=='queue')await single()
+  if(only!=='single')await queued()
 }finally{
   viewer?.stop()
   rmSync(root,{recursive:true,force:true})
