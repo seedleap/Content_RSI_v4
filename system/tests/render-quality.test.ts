@@ -1,4 +1,4 @@
-// 底座的画面清晰度：渲染倍率取设备原生像素比并限定在 2 到 3，WebGL 一律开抗锯齿。
+// 底座的画面清晰度：渲染倍率的下限和上限都是 2，WebGL 一律开抗锯齿。
 // 浏览器部分用与 three.js r187 构造方式相同的替身，在真实 Chrome 的不同像素比下核对。
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
@@ -13,9 +13,8 @@ const binary = process.platform === 'darwin' ? '/Applications/Google Chrome.app/
   : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'].find(existsSync) ?? ''
 const skip = (!existsSync(binary) || process.platform === 'win32') && '需要本机 Chrome'
 
-test('render scale keeps the native ratio between 2 and 3', () => {
-  const cases:[number, number][] = [[1, 2], [1.5, 2], [2, 2], [2.625, 2.625], [2.75, 2.75], [3, 3], [3.5, 3], [4, 3], [0, 2], [NaN, 2]]
-  for (const [native, scale] of cases) assert.equal(clampRenderScale(native), scale, String(native))
+test('render scale is 2 on every native ratio', () => {
+  for (const native of [1, 1.5, 2, 2.625, 2.75, 3, 3.5, 4, 0, NaN]) assert.equal(clampRenderScale(native), 2, String(native))
 })
 
 test('the entry loads render quality before anything else', () => {
@@ -71,12 +70,12 @@ out.twoD = document.createElement('canvas').getContext('2d') instanceof CanvasRe
 window.result = out
 `
 
-test('three.js renders at the clamped native ratio with antialiasing', {skip, timeout: 60000}, async t => {
+test('three.js renders at the base scale with antialiasing', {skip, timeout: 60000}, async t => {
   const source = readFileSync(join(base, 'src/renderQuality.ts'), 'utf8')
   const module = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020}}).outputText
   const browser = await chromium.launch({executablePath: binary})
   t.after(() => browser.close())
-  for (const [native, scale] of [[1, 2], [2.625, 2.625], [3.5, 3]]) {
+  for (const [native, scale] of [[1, 2], [2.625, 2], [3, 2], [3.5, 2]]) {
     const context = await browser.newContext({viewport: {width: 390, height: 844}, deviceScaleFactor: native, isMobile: true, hasTouch: true})
     const page = await context.newPage()
     const errors:string[] = []
@@ -90,7 +89,7 @@ test('three.js renders at the clamped native ratio with antialiasing', {skip, ti
     assert.deepEqual(out.capped, [scale, Math.floor(390 * scale), Math.floor(844 * scale), true], label + ' three.js 封顶与关闭抗锯齿不生效')
     assert.deepEqual(out.plain, [scale, Math.floor(300 * scale)], label + ' three.js 未设像素比')
     assert.deepEqual(out.buffer, [scale, Math.floor(100 * scale)], label + ' setDrawingBufferSize')
-    assert.equal(out.raised, scale, label + ' 不超过 3')
+    assert.equal(out.raised, scale, label + ' 不超过 2')
     assert.deepEqual(out.other, [5, 'setPixelRatio', undefined], label + ' 其他对象照常赋值')
     assert.equal(out.twoD, true)
     await context.close()
