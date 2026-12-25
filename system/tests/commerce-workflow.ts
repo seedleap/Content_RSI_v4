@@ -34,11 +34,20 @@ try {
 }
 `)
   execFileSync('pnpm', ['install', '--prefer-offline', '--frozen-lockfile'], {cwd, env})
+  // guides/bridge.md 点名的能力都要是锁定版 Runtime 真有的。这个文件只参加类型检查，没有被引用。
+  const table = readFileSync(join(cwd, 'guides/bridge.md'), 'utf8').split('\n').filter(line => line.startsWith('| '))
+  const names = [...new Set(table.flatMap(line => line.split('|')[2].match(/\b(?:use[A-Z]\w+|copyText|getCurrentProjectShareUrl)\b/g) ?? []))]
+  assert.equal(names.length, 10, names.join(' '))
+  writeFileSync(join(cwd, 'src/abilities.ts'), `import { ${names.join(', ')} } from '@seedleap/loopit-runtime'\nexport { shareGame } from './bridge'\nexport const abilities = [${names.join(', ')}]\n`)
   execFileSync('pnpm', ['build'], {cwd, env, stdio:['ignore', 'ignore', 'inherit']})
   const script = readFileSync(join(cwd, 'dist/index.html'), 'utf8')
   assert.equal(readFileSync(join(cwd, 'dist/commerce.json'), 'utf8'), readFileSync(join(cwd, 'public/commerce.json'), 'utf8'))
   assert.ok(existsSync(join(cwd, 'dist/assets/image/shop@r1.png')), '商品图没有进成品')
   assert.ok(existsSync(join(cwd, 'dist/server/commerce.js')))
+  // 没有引用的 App 能力不进成品。
+  const graph = JSON.parse(readFileSync(join(cwd, 'dist/.vite/loopit-modules.json'), 'utf8'))
+  assert.ok(!graph.modules.some((m:{path:string}) => ['src/bridge.ts', 'src/abilities.ts'].includes(m.path)))
+  assert.deepEqual(graph.runtime_imports.filter((name:string) => [...names, 'openGameSharePanel'].includes(name)), [])
   // 模拟平台只活在开发服里。
   assert.doesNotMatch(script, /local_dock|loopit\.local\.uid/)
   assert.ok(!existsSync(join(cwd, 'dist/dock-binding.json')))
