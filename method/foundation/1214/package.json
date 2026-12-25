@@ -48,7 +48,6 @@
       "@seedleap/loopit-codegen": "npm:@seedleap-ai/loopit-codegen@4.0.3"
     },
     "patchedDependencies": {
-      "vite@5.4.10": "patches/vite@5.4.10.patch",
       "@colyseus/sdk@0.18.2": "patches/@colyseus__sdk@0.18.2.patch"
     }
   }

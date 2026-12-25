@@ -18,8 +18,9 @@ export default {
   },
   ledger: page => score(page),
   async together({ a, b }, kit) {
+    const total = () => b.locator('[data-probe-tap]').getAttribute('data-probe-total').then(Number), before = await total()
     await kit.tap(a, '[data-probe-tap]')
-    await kit.until(async () => (await kit.stage(b)).heads.some(h => h.name === '松果🍃'), '对方没有看到改名')
+    await kit.until(async () => await total() === before + 1, '对方没有看到得分')
   },
   screens: [{ name: 'counter', open: async (page, kit) => { await kit.tap(page, '[data-probe-tap]') } }],
 }

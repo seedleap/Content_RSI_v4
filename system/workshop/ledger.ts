@@ -41,10 +41,9 @@ export function checkHash(){
 // 底座更新只影响本机自测、不改变成品内容和验收标准时，在新摘要下登记仍可续作的旧摘要。
 // 底座再次变化后新摘要不在表里，旧作照常拒绝，须重新判断能否兼容。没有这样的在途作品时留空。
 const sameFoundation:Record<string,readonly string[]>={
-  // 加入可选内购。没开内购的作品页面成品逐字节相同，验收会补齐新增的固定文件和默认后端扩展口
-  'bab40e3d97e96f691c218cdce4be318815a08cc2eac1c29503df499fc6b694ee':[
-    'c05db6d90b5b7e4e37980de4cc9f3acaef6109753fc29a7a9e39427ab8d66af4', // fe5c08c，加入内购前
-    'ef22b0698a59859463bf2a44ec0f82038449ae9bb06bd93c5d325f8e59611248', // a469a0b，去掉 Babylon 和角色模型脚本前。旧作沿用副本里的原构建脚本
+  // 昵称改由平台原版 RoomKit 同步。换过的都是固定文件，验收会整套补齐，旧副本里多余的 src/player.ts 不再被引用
+  '1ed65a1b3666d4a1a47686c977f3a437d28f766df7d1ecb0d496e9d7cad041c1':[
+    'bab40e3d97e96f691c218cdce4be318815a08cc2eac1c29503df499fc6b694ee', // d53e531，精简前
   ],
 }
 export const priorFoundations=()=>sameFoundation[foundationDigest()]??[]

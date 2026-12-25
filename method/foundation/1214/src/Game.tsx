@@ -9,7 +9,7 @@ import { SharedScene } from './SharedScene'
 // game.canMove 包括本地试玩和断线练习，game.canAct 表示本人进度和房间都可用。
 // 可移动游戏在场景初始化时调用 game.createMotion({ spawn, advance, live })，每帧用 motion.frame(nowMs)。
 // motion.bindPointer(element, read) 可绑定摇杆或拖动，键盘用 hold/release。重连由 live 接管位置。
-// 同时操作用 game.bindAction(button, press, end)，每个按钮独立绑定并在卸载时解绑。见 INTEGRATION.md 双指验收。
+// 同时操作用 game.bindAction(button, press, end)，每个按钮独立绑定并在卸载时解绑。见 INTEGRATION.md 的“触控与移动”。
 // 连续方向可用 game.presence.steering.sample，点地移动见 SharedScene。移动不等结算回执。
 // 本地步行用 game.advanceLocal(dt秒, walk)，再用同一位置绘制人物和跟随镜头。
 // 摇杆与镜头共用画面时，第三个参数传 game.createJoystickZone(底盘元素)。仅在按下时分配操作，区外拖动留给镜头。

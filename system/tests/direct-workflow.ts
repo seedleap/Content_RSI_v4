@@ -19,9 +19,11 @@ try {
   writeProbe(dir)
   writeFileSync(join(dir,'qa/game.mjs'),`export default {
     async together({ a, b }, kit) {
-      for(const [player,peer,name] of [[a,b,'松果🍃'],[b,a,'Orbit']]){
+      const total = page => page.locator('[data-probe-tap]').getAttribute('data-probe-total').then(Number)
+      for(const [player,peer] of [[a,b],[b,a]]){
+        const before = await total(peer)
         await kit.tap(player,'[data-probe-tap]')
-        await kit.until(async () => (await kit.stage(peer)).heads.some(h=>h.name===name), '对方没有看到操作')
+        await kit.until(async () => await total(peer)===before+1, '对方没有看到操作')
       }
     }
   }`)
