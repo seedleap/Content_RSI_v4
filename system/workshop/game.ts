@@ -223,7 +223,11 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
         if(verifier)return verifier(temp,signal,log)
         await verify(temp,signal,log)
         const played=await verifyPlay(temp,signal,log)
-        if(g.iap)await verifyShop(temp,signal,log)
+        // 首个核心操作也未证实时一起报，原会话一次修完。
+        if(g.iap)await verifyShop(temp,signal,log).catch(e=>{
+          if(e instanceof Error && played.core!=='verified')e.message=played.problem+'；'+e.message
+          throw e
+        })
         return played
       })
       evidence=await examine().catch(e=>{

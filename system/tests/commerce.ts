@@ -187,6 +187,8 @@ export function enableCommerce(cwd:string) {
   edit('backend/src/extend.ts', 'consume: []', "consume: ['coin_ticket']")
   writeFileSync(join(cwd, 'server/rules.ts'), rules)
   writeFileSync(join(cwd, 'server/save.test.ts'), saves)
+  // 花费按钮就在首屏，不用打开别的界面。
+  writeFileSync(join(cwd, 'qa/game.mjs'), 'export default { short: [async () => {}] }\n')
   edit('src/view.ts', "import type { Progress } from './continuity'", "import type { Progress } from './continuity'\nimport { purchasesOf } from '../server/shared/purchases'")
   edit('src/view.ts', 'toView(_state: unknown, _sessionId: string): { progress: Progress } {\n  return { progress: \'ready\' }',
     `toView(state: any, id: string) {
