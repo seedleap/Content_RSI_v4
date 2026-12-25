@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
-import { checkSharedScene } from './presence.ts'
+import { checkNicknames, checkSharedScene } from './presence.ts'
 import { checkQa } from './qa.ts'
 import { repo, digestSource } from '../workshop/files.ts'
 import { cleanEnv } from '../workshop/runtime.ts'
@@ -206,7 +206,7 @@ try{
   for(const cwd of [project,join(project,'server')]){
     execFileSync('pnpm',['install','--offline','--frozen-lockfile','--ignore-scripts'],{cwd,env:{...env,CI:'true'}})
   }
-  await checkSharedScene(project,env.HOME)
+  await Promise.all([checkSharedScene(project,env.HOME), checkNicknames(project,env.HOME)])
 
   const interrupted=cli(1,'publish',game.gameId)
   assert.equal(interrupted.publication,'incomplete')

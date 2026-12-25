@@ -101,7 +101,7 @@ test('the kit’s default phone is the workshop’s acceptance viewport, and the
   const doc = readFileSync(join(repo, 'method/foundation/1214/INTEGRATION.md'), 'utf8')
   const size = acceptanceViewport.width + '×' + acceptanceViewport.height
   const part = (from:string, to:string) => doc.slice(doc.indexOf(from), doc.indexOf(to))
-  assert.ok(part('## 首个核心操作回放', '## 同房角色和昵称').includes('工坊签收前用 ' + size + ' 竖屏'))
+  assert.ok(part('## 首个核心操作回放', '## 实局埋点').includes('工坊签收前用 ' + size + ' 竖屏'))
   assert.ok(part('## 本机自测套件', '## 验收').includes('默认 ' + size))
   assert.ok(part('## 验收', '以下底座文件须与原版逐字节一致').includes('在 400×580、390×844、430×932 逐项检查卡片和全屏'))
 })

@@ -73,6 +73,104 @@ export const rules = withPresence(withCommerce(gameplay, {
   },
 }))
 `
+// 底座的共用测试工具在这里实跑：登录同房用本作规则，读写失败用一份只存计数的小规则。
+const saves = `import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createDockSaveAdapter, createSaver } from './cloudSave.js'
+import { PresenceState, withPresence } from './presence.js'
+import type { GameRules } from './room/foundation.js'
+import { createCloud, driveRules, openRoom, own, reconnect, settle, until } from './tests/kit.js'
+
+test('signed-in players each get their own save in one room', { timeout: 20_000 }, async t => {
+  const cloud = await createCloud()
+  await cloud.put('1001', { coins: 5, claimed: {} })
+  const room = await openRoom(t, cloud), [a, b] = await room.pair({ uid: '1001' }, { uid: '1002' })
+  await until(() => own(a).save?.coins === 5 && own(b).save?.coins === 0, 'saves did not load')
+  assert.equal(a.state.details.get(b.sessionId), undefined)
+  await reconnect(a)
+  await until(() => own(a).save?.coins === 5, 'the save was lost on return')
+  const guest = await room.join()
+  await until(() => own(guest).save, 'a guest was not seated')
+  assert.deepEqual(new Set(cloud.calls.filter(c => c.path.endsWith('/save/load')).map(c => c.uid)), new Set(['1001', '1002']))
+})
+
+type Save = { n: number }
+function counter() {
+  const seats = new Map<string, { n: number; saver: ReturnType<typeof createSaver<Save>> }>()
+  const show = (state: PresenceState, id: string, st: string) => {
+    if (state.players.has(id)) state.personal(id).save = JSON.stringify({ st, n: seats.get(id)!.n })
+  }
+  const game: GameRules<PresenceState, 'add'> = {
+    start: 'auto', minPlayers: 1, maxPlayers: 9, createState: () => new PresenceState(), setupRound() {}, addPlayer() {}, result: () => undefined,
+    isInput: (raw): raw is 'add' => raw === 'add',
+    applyInput(state, id) {
+      const seat = seats.get(id)!
+      if (!seat.saver.isLoaded()) return { reject: 'loading' }
+      seat.n++; seat.saver.markDirty(); seat.saver.commit(); show(state, id, 'ready')
+    },
+    async playerJoined(state, player, dock) {
+      const id = player.sessionId, seat = { n: 0 } as { n: number; saver: ReturnType<typeof createSaver<Save>> }
+      seats.set(id, seat)
+      seat.saver = createSaver<Save>({
+        ...createDockSaveAdapter<Save>(dock, { uid: player.uid!, scopeId: id, encode: data => ({ score: data.n, data }), decode: row => row && row.data as Save }),
+        snapshot: () => ({ n: seat.n }), restore(saved) { seat.n = saved?.n ?? 0; show(state, id, 'ready') },
+        onError: (_error, phase) => { if (phase === 'load') show(state, id, 'retrying') },
+      })
+      await seat.saver.load()
+    },
+    tick(state) { for (const [id, seat] of seats) if (seat.saver?.isSuperseded()) show(state, id, 'failed') },
+    removePlayer(_state, id) { void seats.get(id)?.saver?.flush(); seats.delete(id) },
+  }
+  return withPresence(game)
+}
+
+test('empty first visit, saved on leave, read back, never crossed between players', async () => {
+  const cloud = await createCloud(), one = driveRules(counter(), cloud)
+  one.join('a', '1'); one.join('b', '2')
+  assert.equal(one.state.phase, 'playing')
+  assert.deepEqual([...one.state.players.values()].map(p => p.seat), [0, 1])
+  await settle()
+  assert.deepEqual(one.own('a').save, { st: 'ready', n: 0 })
+  assert.equal(await cloud.saved('1'), undefined)
+  one.send('a', 'add'); one.send('a', 'add')
+  assert.throws(() => one.send('a', 'other'))
+  one.leave('a'); one.leave('b')
+  await settle()
+  assert.deepEqual(await cloud.saved('1'), { n: 2 })
+  const two = driveRules(counter(), cloud)
+  two.join('c', '1'); two.join('d', '2')
+  await settle()
+  assert.deepEqual([two.own('c').save.n, two.own('d').save.n], [2, 0])
+})
+
+test('a failed or stalled read is not an empty save, and a newer session wins', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_800_000_000_000 })
+  const cloud = await createCloud()
+  await cloud.put('1', { n: 7 })
+  cloud.mode = 'down'
+  const here = driveRules(counter(), cloud)
+  here.join('a', '1'); await settle()
+  assert.equal(here.own('a').save.st, 'retrying')
+  assert.deepEqual(here.send('a', 'add'), { reject: 'loading' })
+  cloud.mode = 'hang'
+  t.mock.timers.tick(2_000); await settle()
+  t.mock.timers.tick(8_000); await settle()
+  assert.equal(here.own('a').save.st, 'retrying')
+  cloud.mode = 'ok'
+  t.mock.timers.tick(30_000); await settle()
+  assert.deepEqual(here.own('a').save, { st: 'ready', n: 7 })
+
+  const there = driveRules(counter(), cloud)
+  there.join('z', '1'); await settle()
+  there.send('z', 'add'); await settle()
+  here.send('a', 'add'); await settle()
+  here.run(50)
+  assert.equal(here.own('a').save.st, 'failed')
+  assert.deepEqual(await cloud.saved('1'), { n: 8 })
+  here.leave('a'); there.leave('z'); await settle()
+  assert.deepEqual(await cloud.saved('1'), { n: 8 })
+})
+`
 /** cwd 是刚写入 writeProbe 样例的底座副本。按 INTEGRATION.md 的步骤接上内购。 */
 export function enableCommerce(cwd:string) {
   const made = spawnSync(process.execPath, ['scripts/commerce.mjs', 'init'], {cwd, encoding:'utf8'})
@@ -88,6 +186,7 @@ export function enableCommerce(cwd:string) {
     {asset_id:'gold_crown', type:'balance', name:'Gold crown'}, {asset_id:'coin_ticket', type:'balance', name:'Coin pouch'}], products}, null, 2))
   edit('backend/src/extend.ts', 'consume: []', "consume: ['coin_ticket']")
   writeFileSync(join(cwd, 'server/rules.ts'), rules)
+  writeFileSync(join(cwd, 'server/save.test.ts'), saves)
   edit('src/view.ts', "import type { Progress } from './continuity'", "import type { Progress } from './continuity'\nimport { purchasesOf } from '../server/shared/purchases'")
   edit('src/view.ts', 'toView(_state: unknown, _sessionId: string): { progress: Progress } {\n  return { progress: \'ready\' }',
     `toView(state: any, id: string) {

@@ -57,6 +57,89 @@ function clearInvite() {
 
 const EMPTY_ROOM: RoomView = toRoomView(undefined, '');
 
+type BridgeAuthInfo = { data?: { token?: unknown; domainname?: unknown; isAnonymous?: unknown } };
+type ProfileAuth = { getAuthInfo(): Promise<BridgeAuthInfo> };
+
+function runtimeBridgeAuth(): ProfileAuth | undefined {
+  return (globalThis as typeof globalThis & {
+    __LoopitRuntime__?: { exports?: { leapBridgeAuth?: ProfileAuth } };
+  }).__LoopitRuntime__?.exports?.leapBridgeAuth;
+}
+
+const PROFILE_TIMEOUT_MS = 12_000;
+
+type ProfileOutcome = { name?: string; settled: boolean };
+
+async function readProfileOutcome(
+  auth: ProfileAuth | undefined = runtimeBridgeAuth(),
+  signal?: AbortSignal,
+): Promise<ProfileOutcome> {
+  if (typeof auth?.getAuthInfo !== 'function') return { settled: true };
+  if (signal?.aborted) return { settled: false };
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal?.addEventListener('abort', abort, { once: true });
+  const timer = setTimeout(abort, PROFILE_TIMEOUT_MS);
+  try {
+    const { data } = await auth.getAuthInfo() ?? {};
+    if (controller.signal.aborted) return { settled: false };
+    if (data?.isAnonymous === true) return { settled: true };
+    const token = typeof data?.token === 'string' ? data.token.trim() : '';
+    const domain = typeof data?.domainname === 'string' ? data.domainname.trim() : '';
+    if (!token || !domain) return { settled: false };
+    const base = new URL(/^https?:\/\//i.test(domain) ? domain : `https://${domain}`);
+    if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) {
+      return { settled: true };
+    }
+    const url = new URL(`${base.origin}${base.pathname.replace(/\/+$/, '')}/api/v1/game_state/profiles`);
+    const rawProjectId = typeof window !== 'undefined'
+      ? (window as Window & { __ENV__?: { project_id?: unknown } }).__ENV__?.project_id
+      : undefined;
+    const projectId = typeof rawProjectId === 'string' && rawProjectId.trim() ? rawProjectId.trim() : 'default';
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'X-Game-ID': projectId,
+        'X-Scene': 'Loopit-Sdk',
+      },
+      body: JSON.stringify({ user_ids: [], include_self: true }),
+      signal: controller.signal,
+    });
+    if (!response.ok) return { settled: false };
+    const payload = await response.json() as unknown;
+    const inner = payload && typeof payload === 'object' && 'data' in payload
+      ? (payload as { data?: unknown }).data
+      : payload;
+    const profiles = inner && typeof inner === 'object' ? (inner as { profiles?: unknown }).profiles : undefined;
+    if (!Array.isArray(profiles)) return { settled: false };
+    const first = profiles[0] as { nickname?: unknown } | undefined;
+    const nickname = typeof first?.nickname === 'string' ? first.nickname.trim() : '';
+    return { settled: true, ...(nickname ? { name: nickname } : {}) };
+  } catch {
+    return { settled: false };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+  }
+}
+
+/**
+ * Read the signed-in player's Loopit nickname directly from the authenticated HTTPS profile endpoint,
+ * without mounting `useSocial` or touching its blocking CapabilityGate overlay.
+ * Returns undefined outside the App, for a guest, on non-HTTPS endpoints, or on any failure.
+ */
+export async function readProfileNickname(
+  auth: ProfileAuth | undefined = runtimeBridgeAuth(),
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  return (await readProfileOutcome(auth, signal)).name;
+}
+
+/** A room entered with an empty name shows the Loopit nickname; a name the game chose is kept. */
+export const syncsProfileName = (requestedName: string | undefined) => !requestedName?.trim();
+
 /**
  * Call once in the game root, above screens and Canvas. They consume the same session.
  * - `status`: the connection. `status.phase` is exactly one of `idle` (before an entry call,
@@ -71,6 +154,8 @@ const EMPTY_ROOM: RoomView = toRoomView(undefined, '');
  * - `latest()`: both snapshots for a requestAnimationFrame loop (no re-render needed).
  * - Entry: `play` (opened invite link, else random match), `quickPlay`, `create`, `join`.
  *   The game designs its own entry screen; `<Lobby>` is one optional ready-made screen.
+ * Enter with an empty name to show each player's Loopit nickname: the kit passes it with the join when
+ * already loaded, otherwise sends it once seated (`Player N` outside the App). A non-empty name is kept.
  * Never read `room.state` in components. Show `code` (the current room's ID) unchanged;
  * pass what the player typed to `join` unchanged. A code names a room in the player's own Region.
  */
@@ -95,6 +180,55 @@ export function useGameRoom<V, I, F = V, Action = I>(roomName: string, toView: T
   const entryPermit = useRef(options.canEnter);
   entryPermit.current = options.canEnter;
   const canEnter = () => entryPermit.current?.() !== false;
+  const profile = useRef<{
+    name?: string;
+    settled?: boolean;
+    inFlight?: boolean;
+    entry: number;
+    triedEntry: number;
+    wantEntry: number;
+    abort?: AbortController;
+  }>({ entry: 0, triedEntry: 0, wantEntry: 0 });
+  /** The name the active or last connection attempt actually sent to the room. */
+  const sentName = useRef<string>();
+  const needsProfileName = useRef(false);
+  const syncProfileName = (store = session.current?.adapter) => {
+    const name = profile.current.name;
+    if (store && name && needsProfileName.current) {
+      needsProfileName.current = false;
+      store.setName?.(name);
+    }
+  };
+  const loadProfileName = () => {
+    const current = profile.current;
+    if (current.settled) return;
+    current.wantEntry = current.entry;
+    if (current.inFlight || current.triedEntry === current.entry) return;
+    const auth = runtimeBridgeAuth();
+    if (typeof auth?.getAuthInfo !== 'function') return;
+    current.triedEntry = current.entry;
+    current.inFlight = true;
+    const controller = new AbortController();
+    current.abort = controller;
+    void readProfileOutcome(auth, controller.signal).then(outcome => {
+      current.inFlight = false;
+      if (controller.signal.aborted) return;
+      if (outcome.settled) current.settled = true;
+      if (outcome.name) {
+        current.name = outcome.name;
+        syncProfileName();
+        return;
+      }
+      if (!current.settled && current.wantEntry === current.entry && current.triedEntry < current.entry) {
+        loadProfileName();
+      }
+    });
+  };
+  /** Fill an empty entry name once when storing an intent so `request.current` keeps a stable reference. */
+  const withLoadedProfileName = (next: JoinRequest): JoinRequest => {
+    const name = profile.current.name;
+    return name && syncsProfileName(next.name) && name !== next.name ? { ...next, name } as JoinRequest : next;
+  };
   const session = useRef<ReturnType<typeof createRoomKitSession<GameStore<V, I, F, Action>>> | null>(null);
   if (!session.current) {
     const bind = (joinedRoom: Room<any>, connection?: RoomKitConnection) => {
@@ -117,6 +251,10 @@ export function useGameRoom<V, I, F = V, Action = I>(roomName: string, toView: T
       };
       store.subscribe(publish);
       publish();
+      const entryName = sentName.current ?? request.current.name;
+      needsProfileName.current = syncsProfileName(entryName);
+      if (needsProfileName.current) loadProfileName();
+      syncProfileName(store);
       const endpoint = connection?.endpoint ?? endpointUsed.current;
       if (endpoint) setJoined({ roomId: store.roomId, endpoint });
       return store;
@@ -128,6 +266,8 @@ export function useGameRoom<V, I, F = V, Action = I>(roomName: string, toView: T
       else if (value.phase === 'connected') autoEntryFailure.current = undefined;
       setStatus(value);
       if (value.phase !== 'connected') {
+        needsProfileName.current = false;
+        if (value.phase === 'failed' || value.phase === 'disconnected') profile.current.wantEntry = 0;
         setJoined(undefined); setRoomView(EMPTY_ROOM); setView(undefined); setNotice(undefined); setSynchronized(false);
       }
     };
@@ -141,6 +281,8 @@ export function useGameRoom<V, I, F = V, Action = I>(roomName: string, toView: T
       request: () => request.current,
       onAttempt: next => {
         attempted.current = next;
+        sentName.current = next.name;
+        if (syncsProfileName(next.name)) loadProfileName();
         if (!next.invite) clearInvite();
       },
       isReady: joinedRoom => {
@@ -166,6 +308,7 @@ export function useGameRoom<V, I, F = V, Action = I>(roomName: string, toView: T
         if (!canEnter()) throw new DOMException('Room entry cancelled', 'AbortError');
         const next = request.current;
         attempted.current = next;
+        if (syncsProfileName(next.name)) loadProfileName();
         if (!next.invite) clearInvite();
         let connectedEndpoint: string | undefined;
         let sandbox: Awaited<ReturnType<typeof prepareDockSandbox>>;
@@ -183,7 +326,9 @@ export function useGameRoom<V, I, F = V, Action = I>(roomName: string, toView: T
             if (invited) assertDockSandboxInvite(endpoint, import.meta.env.VITE_LOOPIT_COLYSEUS_GAME_ID);
             dockScope.current = sandbox.scope;
           }
-          const options = { name: next.name, ...dockOptions };
+          const entryName = syncsProfileName(next.name) && profile.current.name ? profile.current.name : next.name;
+          sentName.current = entryName;
+          const options = { name: entryName, ...dockOptions };
           connectedEndpoint = endpoint;
           const matchStartedAt = Date.now();
           try {
@@ -253,14 +398,17 @@ export function useGameRoom<V, I, F = V, Action = I>(roomName: string, toView: T
       },
     });
   }
-  useEffect(() => () => { autoEntry.current = undefined; session.current?.stop(); }, []);
+  useEffect(() => () => { autoEntry.current = undefined; profile.current.abort?.abort(); session.current?.stop(); }, []);
 
   // Actions only touch refs and state setters, so they are created once and keep
   // the same identity across renders: safe in effect dependencies and handlers.
   const actions = useMemo(() => {
     const submit = (next: JoinRequest) => {
       if (!canEnter()) return;
-      request.current = next;
+      sentName.current = undefined;
+      profile.current.entry += 1;
+      profile.current.wantEntry = 0;
+      request.current = withLoadedProfileName(next);
       return session.current!.start();
     };
     const start = (next: JoinRequest) => { void submit(next); };
@@ -282,19 +430,29 @@ export function useGameRoom<V, I, F = V, Action = I>(roomName: string, toView: T
       queueAutoPlay: (name: string, quick = false, intent: 'foreground' | 'browser' = 'foreground') => {
         if (autoEntry.current || autoEntryFailure.current || currentStatus.current.phase !== 'idle') return false;
         if (!canEnter()) return false;
-        const next = playRequest(name, quick);
+        const next = withLoadedProfileName(playRequest(name, quick));
         const owner = session.current!;
         const previous = request.current;
         // A legacy Runtime may auto-start in Feed only when the existing
         // capability probe has allowed it. Recheck before calling legacy start.
         if (!owner.requestAutoStart && isNativeRoomHost() &&
           (intent !== 'foreground' || !legacyNativeAutoEntryEnabled())) return false;
+        const previousEntry = profile.current.entry;
+        const previousWant = profile.current.wantEntry;
         let pending: Promise<void> | undefined;
         if (owner.requestAutoStart) {
+          sentName.current = undefined;
+          profile.current.entry += 1;
+          profile.current.wantEntry = 0;
           request.current = next;
           pending = owner.requestAutoStart(intent);
         } else pending = submit(next);
-        if (!pending) { request.current = previous; return false; }
+        if (!pending) {
+          request.current = previous;
+          profile.current.entry = previousEntry;
+          profile.current.wantEntry = previousWant;
+          return false;
+        }
         autoEntry.current = pending;
         const settle = () => {
           if (autoEntry.current !== pending) return;
@@ -312,17 +470,20 @@ export function useGameRoom<V, I, F = V, Action = I>(roomName: string, toView: T
       retry: () => {
         if (!canEnter()) return;
         // An action ignored by the SDK while waiting for Retry did not enter a room.
-        if (attempted.current) request.current = attempted.current;
+        sentName.current = undefined;
+        profile.current.entry += 1;
+        profile.current.wantEntry = 0;
+        request.current = withLoadedProfileName(attempted.current ?? request.current);
         void session.current!.retry();
       },
       cancelPendingEntry: () => { if (!session.current?.adapter) session.current?.stop(); },
       /** Toggle readiness in the lobby or after a round; all ready starts the next round. */
       ready: (value = true) => session.current?.adapter?.setReady(value),
-      /** Sync a late-arriving Loopit App nickname once seated in the room. */
+      /** Send a Loopit nickname once seated. Not needed after an empty-name entry: the kit already does it. */
       setName: (name: string) => session.current?.adapter?.setName?.(name),
       /** Send a discrete gameplay action while the room is playing. */
       send: (input: Action) => session.current?.adapter?.send(input),
-      leave: () => { attempted.current = undefined; session.current?.stop(); clearInvite(); setJoined(undefined); },
+      leave: () => { attempted.current = undefined; sentName.current = undefined; needsProfileName.current = false; profile.current.wantEntry = 0; session.current?.stop(); clearInvite(); setJoined(undefined); },
     };
   }, []);
   return {

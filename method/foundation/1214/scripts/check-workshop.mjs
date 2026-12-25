@@ -7,12 +7,12 @@ const graph = JSON.parse(readFileSync(resolve(root, 'dist/.vite/loopit-modules.j
 const built = new Set(graph.modules.map(module => module.path))
 const missing = [
   'src/main.tsx', 'src/App.tsx', 'src/useSession.ts', 'src/room/useGameRoom.ts',
-  'src/player.ts', 'src/events.ts', 'src/activity.ts', 'src/loopitLayout.ts', 'src/prejoinPractice.ts',
+  'src/events.ts', 'src/activity.ts', 'src/loopitLayout.ts', 'src/prejoinPractice.ts',
   'src/startupTiming.ts',
 ].filter(file => !built.has(file))
 
 if (graph.mode === 'external') {
-  for (const name of ['useSocialCurrentUserProfileQuery', 'reportCustomProjectEvent', 'useGameReady', 'setGameMenu']) {
+  for (const name of ['ensureUserId', 'reportCustomProjectEvent', 'useGameReady', 'setGameMenu']) {
     if (!graph.runtime_imports.includes(name)) missing.push(name)
   }
 }

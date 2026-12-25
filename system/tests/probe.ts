@@ -226,46 +226,19 @@ export function Game({ game }: { game: Session }) {
     if (score === 2) game.milestone('pair')
   }, [score, game])
   return <><SharedScene game={game} /><button data-probe-tap data-lp-core="tap"
+    data-probe-total={game.room.players.reduce((n, p) => n + p.score, 0)}
     style={{position:"relative", minWidth:44, minHeight:44}}
-    disabled={!game.canAct} onClick={() => {
-      game.setName(game.room.me?.seat === 0 ? '松果🍃' : 'Orbit')
-      game.send('tap')
-    }}>{score}</button></>
+    disabled={!game.canAct} onClick={() => { game.send('tap') }}>{score}</button></>
 }
 `)
-  writeFileSync(testPath, `import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { createServer } from 'node:http'
-import { test } from 'node:test'
-import { setTimeout as delay } from 'node:timers/promises'
-import { Server } from '@colyseus/core'
-import { WebSocketTransport } from '@colyseus/ws-transport'
-import { Client } from '@colyseus/sdk'
-import { gamePlugin } from './game.js'
-import { ROOM_NAME } from './rules.js'
+  writeFileSync(testPath, `import { test } from 'node:test'
+import { openRoom, until } from './tests/kit.js'
 
 test('two clients see both server-side scores', { timeout: 15000 }, async t => {
-  const http = createServer()
-  const server = new Server({ transport: new WebSocketTransport({ server: http }), greet: false, gracefullyShutdown: false })
-  gamePlugin.registerRooms(server)
-  await server.listen(0, '127.0.0.1')
-  t.after(() => server.gracefullyShutdown(false))
-  const addr = http.address()
-  assert.ok(addr && typeof addr !== 'string')
-  const endpoint = 'ws://127.0.0.1:' + addr.port
-  const a = await new Client(endpoint).joinOrCreate(ROOM_NAME)
-  const b = await new Client(endpoint).joinById(a.roomId)
-  const waitFor = async (ok: () => boolean) => {
-    const end = Date.now() + 5000
-    while (!ok()) {
-      assert.ok(Date.now() < end, 'state did not synchronize')
-      await delay(30)
-    }
-  }
-  await waitFor(() => [a,b].every(c => c.state?.phase === 'playing' && c.state.players?.size === 2))
+  const room = await openRoom(t), [a, b] = await room.pair()
   a.send('input', 'tap')
   b.send('input', 'tap')
-  await waitFor(() => [a,b].every(c => [a,b].every(p => c.state.players.get(p.sessionId)?.score === 1)))
+  await until(() => [a,b].every(c => [a,b].every(p => c.state.players.get(p.sessionId)?.score === 1)), 'scores did not synchronize')
   await Promise.all([a.leave(), b.leave()])
 })
 `, { flag: 'wx' })
