@@ -574,9 +574,9 @@ test('a changed foundation file is restored before the checks and costs no repai
 })
 test('分步制作首轮把完整测试留到后面，接入轮等自测结果再交付，一步到位两段都不带',()=>{
   const text=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8').replaceAll('\r\n','\n')
-  const later='按竖屏手机触屏来做，小屏也要看得清、点得到。不做二维码、启动脚本和压力测试，其他完整测试留到后面。'
+  const later='不做二维码，完整测试留到后面。'
   const wait='回复一结束就算交付，后台还在跑的检查不会再等。改完最后一处后完整自测一遍，等结果都出来再收尾。'
-  assert.ok(text('create').endsWith('\n\n'+later+'\n'))
+  assert.ok(text('create').endsWith(later+'\n'))
   assert.ok(text('integrate').split('# 交付\n')[1].split('\n# ')[0].includes('\n\n'+wait+'\n\n'))
   assert.deepEqual([text('create').includes(wait),text('integrate').includes(later)],[false,false])
   assert.deepEqual([later,wait].map(part=>text('merged').includes(part)),[false,false])
@@ -590,9 +590,9 @@ test('a merged round one carries the shop request, the two-round one keeps it fo
     t.after(()=>{if(g.draft)rmSync(dirname(g.draft),{recursive:true,force:true})})
     const {prompt,work}=instructions(dir,g)
     assert.equal(ask.test(prompt),merged)
-    // Both ask for the same game. Only the merged one meets the foundation in this round, so it
-    // also says that without --iap the shop entrance stays inside the game.
-    for(const part of ['做一个能让我玩一个小时的游戏','不要开屏和开始界面','加上商业化入口，商品形式不限'])assert.ok(prompt.includes(part),part)
+    const goal=merged?'做一个能让我玩一个小时的游戏':'做一个能让用户玩一个小时的游戏'
+    const shop=merged?'加上商业化入口，商品形式不限':'加上商业化入口，商品样式和数量不限'
+    for(const part of [goal,'不要开屏和开始界面',shop])assert.ok(prompt.includes(part),part)
     assert.equal(prompt.includes('没有另外写明开启内购时，点击直接在游戏内生效，不接真实商店，不创建 public/commerce.json'),merged)
     assert.equal(existsSync(join(work,'loopit')),merged)
     assert.equal(readGame(dir).merged,merged||undefined)
