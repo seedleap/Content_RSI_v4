@@ -45,7 +45,7 @@ function sandbox(t:TestContext) {
 test('the CLI exposes its operations and rejects unsupported options before creation',t=>{
   const {cli,game}=sandbox(t)
   const usage=cli(0,'--help').stdout
-  for (const verb of ['make','probe','resume','wait','check','status','play','publish','cover','recommend','login','revise','restore']) assert.match(usage,new RegExp('  '+verb+' '))
+  for (const verb of ['make','probe','resume','wait','check','status','play','publish','cover','recommend','login','revise','restore','queue','tidy']) assert.match(usage,new RegExp('  '+verb+' '))
   assert.match(cli(1,'make',url,'--card',' ').stderr,/缺少实验草稿路径/)
   cli(1,'make',url,'--id',id,'--notify')
   cli(1,'make',url,'--id','../escape')
@@ -53,6 +53,10 @@ test('the CLI exposes its operations and rejects unsupported options before crea
   cli(1,'restore',id,'1','2')
   cli(1,'make',url,'--local-only','false')
   cli(1,'make',url,'--iap','false')
+  cli(1,'make',url,'--queue','x')
+  cli(1,'queue')
+  cli(1,'queue','start')
+  cli(1,'tidy','..')
   cli(1,'publish',id,'--target','prod')
   cli(1,'blind',id)
   cli(1,'resume',id,'--local-only')
@@ -161,10 +165,9 @@ test('make and a first-round resume stop before any model call when the review c
   assert.deepEqual(readdirSync(games),[])
   // An unfinished round one needs the review again. Its record is left as it was.
   const g=create(games,url,actor,{id,localOnly:true})
-  // The draft lives under the CLI's temporary directory, as make would have left it.
-  const temp=process.env.TMPDIR
-  process.env.TMPDIR=home
-  try { openDraft(game,g) } finally { if (temp===undefined) delete process.env.TMPDIR; else process.env.TMPDIR=temp }
+  // The draft lives under the CLI's own home, as make would have left it.
+  process.env.CONTENT_RSI_V4_DRAFTS_DIR=join(home,'.v4-drafts')
+  try { openDraft(game,g) } finally { delete process.env.CONTENT_RSI_V4_DRAFTS_DIR }
   bind(g,'11111111-2222-3333-4444-555555555555')
   g.status='interrupted'
   logState(game,g,'interrupted')
@@ -381,6 +384,12 @@ test('resuming a finished build follows the recorded mode and never rebuilds it'
     assert.deepEqual(readFileSync(file),before)
   }
   const evidence={core:'verified',action:'tap',steps:1,digest:current.digest}
+  // A game the queue dispatched stops at the sign-off. The queue decides when it is published.
+  writeJSON(file,{...ready,localOnly:false,evidence,queue:'0001'})
+  const queued=cli(0,'resume',id)
+  assert.equal(JSON.parse(queued.stdout).publication,'local-only')
+  assert.match(queued.stderr,/由批量队列安排发布/)
+  assert.ok(!existsSync(join(game,'releases')))
   writeJSON(file,{...ready,localOnly:false,evidence})
   const before=readFileSync(file)
   // The release path checks the sealed build before any account or platform is touched.

@@ -1,3 +1,4 @@
+import './drafts.ts'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -11,7 +12,7 @@ import { assertPinned } from '../workshop/foundation.ts'
 import { checkHash, evidenceOf, heldReason, readGame, readMethod, recoverSwitch, type Evidence } from '../workshop/ledger.ts'
 import { brief, type Request } from '../workshop/opus.ts'
 import { resumeCheck, runTurns } from '../workshop/produce.ts'
-import { SetupError } from '../workshop/runtime.ts'
+import { SetupError, late } from '../workshop/runtime.ts'
 import { RoomCheckError } from '../workshop/roomCheck.ts'
 import { noteViewing } from '../review/record.ts'
 
@@ -489,6 +490,44 @@ test('environment failures keep the repair, and the original work copy can be re
   assert.equal(calls[2].thread,a)
   assert.match(calls[2].prompt,/build failed/)
   await assert.rejects(resumeCheck(dir,done,signal,noop,engine,passed),/只有接入回合已完成/)
+})
+test('a check that times out is retried once on a clean copy before it can cost the repair',async t=>{
+  for(const again of [false,true]){
+    const {dir,g,author,events}=setup(t)
+    const calls:Request[]=[], copies:boolean[]=[]
+    let n=0
+    const done=await runTurns(dir,g,signal,noop,async req=>{calls.push(req);return author(req)},async cwd=>{
+      copies.push(existsSync(join(cwd,'half-built')))
+      writeFileSync(join(cwd,'half-built'),'')
+      n++
+      if(n===1 || (again && n===2))throw late(new Error('首位玩家 50 秒内未进入正式局'))
+      rmSync(join(cwd,'half-built'))
+      return verified
+    })
+    assert.equal(done.status,'ready')
+    assert.deepEqual(copies,again?[false,false,false]:[false,false])
+    // Slow once costs nothing. Slow twice in a row is the game's to fix.
+    assert.equal(done.run.repairs,again?1:0)
+    assert.equal(calls.length,again?3:2)
+    if(again)assert.match(calls[2].prompt,/50 秒内未进入正式局/)
+    const actions=events().map(e=>e.action)
+    assert.equal(actions.filter(a=>a==='check-retry').length,1)
+    assert.equal(actions.filter(a=>a==='failed').length,again?1:0)
+  }
+})
+test('signing off clears the dependencies of the work copy and nothing else',async t=>{
+  const {dir,g,author,work}=setup(t)
+  await runTurns(dir,g,signal,noop,async req=>{
+    if(req.thread){
+      mkdirSync(join(req.cwd,'loopit','node_modules','pkg'),{recursive:true})
+      writeFileSync(join(req.cwd,'loopit','node_modules','pkg','index.js'),'')
+      mkdirSync(join(req.cwd,'loopit','.screenshots'),{recursive:true})
+      writeFileSync(join(req.cwd,'loopit','.screenshots','a.png'),'')
+    }
+    return author(req)
+  },passed)
+  assert.ok(!existsSync(join(work,'loopit','node_modules')))
+  assert.ok(existsSync(join(work,'loopit','.screenshots','a.png')) && existsSync(join(work,'loopit','package.json')))
 })
 test('a recheck needs a finished integration turn',async t=>{
   const {dir,g,author}=setup(t)

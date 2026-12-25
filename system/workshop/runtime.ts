@@ -20,6 +20,9 @@ export function environmentFailure(e: unknown) {
   if (systemCodes.has(failure?.code ?? '') || (failure?.code === 'ENOENT' && failure.syscall?.startsWith('spawn'))) return true
   return e instanceof Error && /^browserType\.launch:/.test(e.message)
 }
+// 到点还没等到结果。可能只是本机太慢，验收会先原样重试一次。
+export const late = <T extends Error>(e:T) => Object.assign(e,{late:true})
+export const isLate = (e:unknown) => e instanceof Error && ((e as {late?:boolean}).late===true || e.name==='TimeoutError')
 export function stopGroup(pid?:number, sig: NodeJS.Signals='SIGTERM') {
   if (!pid || pid <= 1) return
   if (windows) {
@@ -60,7 +63,7 @@ export function run(cmd:string,args:string[],cwd:string,signal:AbortSignal,onLin
       killTimer=setTimeout(()=>stopGroup(child.pid,'SIGKILL'),3000)
     }
     const cancel=()=>terminate(new Error('任务已停止'))
-    const timer=setTimeout(()=>terminate(new Error('执行超时，进度已保留')), options.timeout??90*60*1000)
+    const timer=setTimeout(()=>terminate(late(new Error('执行超时，进度已保留'))), options.timeout??90*60*1000)
     signal.addEventListener('abort',cancel,{once:true})
     child.once('error',e=>terminate(e))
     for(const stream of [child.stdout!,child.stderr!]){

@@ -1,7 +1,7 @@
 import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { SetupError, environmentFailure, run, safeLine, type Report } from './runtime.ts'
+import { SetupError, environmentFailure, isLate, late, run, safeLine, type Report } from './runtime.ts'
 
 // 部署时 Creator 会运行同一个官方检查。签收前先跑，未通过的作品还能返修。
 const missing = '找不到 Loopit 官方房间检查 check-room.mjs。请安装匹配的 Creator 工具包，或用 CONTENT_RSI_V4_ROOM_CHECK 指定其绝对路径。'
@@ -143,8 +143,8 @@ export async function verifyRoom(cwd:string, signal:AbortSignal, log:Report) {
       })
     } catch (e) {
       if (signal.aborted || environmentFailure(e)) throw e
-      if (e instanceof Error && e.message.startsWith('执行超时'))
-        throw new RoomCheckError('官方房间检查超过 150 秒，请检查双人入座、同步和回座', roomDetail(output, workspace))
+      if (isLate(e))
+        throw late(new RoomCheckError('官方房间检查超过 150 秒，请检查双人入座、同步和回座', roomDetail(output, workspace)))
       failed = true
     }
     const issues = roomIssues(output)

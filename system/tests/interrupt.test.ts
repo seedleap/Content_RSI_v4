@@ -69,8 +69,11 @@ if(step.interrupt){
   const review=fakeReview(profile,join(home,'probe.json'))
   const original=process.env.TMPDIR
   process.env.TMPDIR=temp
+  // Drafts opened in this process land where the CLI looks for them, never in the real home.
+  process.env.CONTENT_RSI_V4_DRAFTS_DIR=join(home,'.v4-drafts')
   t.after(()=>{
     review.stop()
+    delete process.env.CONTENT_RSI_V4_DRAFTS_DIR
     if(original===undefined)delete process.env.TMPDIR
     else process.env.TMPDIR=original
     rmSync(home,{recursive:true,force:true})

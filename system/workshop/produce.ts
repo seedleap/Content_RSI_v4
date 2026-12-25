@@ -6,6 +6,7 @@ import { bind, check, fail, instructions, integrate, savePrototype, type Verifie
 import { digestSource } from './files.ts'
 import { type Game, logState, readMethod } from './ledger.ts'
 import { type Report, environmentFailure, safeLine } from './runtime.ts'
+import { reclaim, type Carried } from './processes.ts'
 import { openDraft } from './workspace.ts'
 import { keepSnapshot } from './snapshot.ts'
 import { RoomCheckError } from './roomCheck.ts'
@@ -88,6 +89,10 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
       g.run.outputTokens=(g.run.outputTokens??0)+usage.output_tokens
     }
   }
+  const carried:Carried=new Map()
+  // 上一回合结束时还归会话管的服务，验收后会话多半已经退出，再收一次。
+  const examine=(final:boolean)=>check(dir,g,signal,record,verifier,final)
+    .finally(()=>reclaim(join(dir,'work'),record,{patience:0,carried}))
   async function turn(label:Turn,override?:string){
     signal.throwIfAborted()
     const {work,prompt,phase,actor}=instructions(dir,g)
@@ -99,7 +104,7 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
       signal,log:record,onThread:id=>{
         bind(g,id)
         logState(dir,g,'session')
-      }})
+      }}).finally(()=>reclaim(work,record,{carried}))
     bind(g,response.id)
     count(response.tokens)
     g.status=phase==='create'?'creating':'integrating'
@@ -169,7 +174,7 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
   // 返修后仍未通过就停下，是否再修由外层决定，所以这里没有循环。
   if(!g.run.repairs || finished(dir,g,'repair')){
     try{
-      return await check(dir,g,signal,record,verifier,g.run.repairs>0)
+      return await examine(g.run.repairs>0)
     }catch(e){
       if(signal.aborted || existsSync(join(dir,'.switch')) || environmentFailure(e))throw e
       g.run.repairs++
@@ -189,7 +194,7 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
     fail(dir,g,failure,true,signal.aborted)
     throw failure
   }
-  return check(dir,g,signal,record,verifier)
+  return examine(true)
 }
 
 // 从复验开始，不通过时最多返修一次。未完成的回合只能由 resume 接回原会话，盲玩也一样。

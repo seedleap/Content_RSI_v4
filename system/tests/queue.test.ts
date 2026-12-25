@@ -1,0 +1,472 @@
+// 批量队列。前半用替身命令和可拨动的时钟核对调度规则，作品档案由真实的建档函数写在临时游戏库。
+// 最后一例用真实命令行和替身会话，核对队列进程中途退出后接着跑，不重做、不打断在途制作。
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import type { Gauge } from '../queue/gauge.ts'
+import { createRunner, day, limited, timings, type Deps } from '../queue/run.ts'
+import { openStore, type Config } from '../queue/store.ts'
+import { nextGameId, readJSON, repo, writeJSON } from '../workshop/files.ts'
+import { create } from '../workshop/game.ts'
+import { logState, readGame } from '../workshop/ledger.ts'
+import { writer } from '../workshop/progress.ts'
+import { fakeHub } from './fake-hub.ts'
+import { fakeReview } from './fake-review.ts'
+
+const minute = 60*1000
+const link = (n:number) => 'https://example.org/review/'+n
+const actor = {model:'claude-test',effort:'high'}
+
+function setup(t:TestContext, config:Partial<Config> = {}) {
+  const library = realpathSync(mkdtempSync(join(tmpdir(),'v4-queue-')))
+  t.after(() => rmSync(library,{recursive:true,force:true}))
+  const store = openStore(library,{max:30,daily:30,memory:32,load:18,...config})
+  store.ready()
+  let now = Date.now()
+  const machine:Gauge = {freeGB:100,load:1}
+  const calls:string[][] = [], log:string[] = [], env:(Record<string,string>|undefined)[] = []
+  const dir = (id:string) => join(library,id)
+  const busy = (id:string) => writeJSON(join(dir(id),'.writer'),{pid:process.pid,token:'fake'})
+  // 每款作品下一次 status 的结果，由用例设定。
+  const status = new Map<string,object>()
+  // 替身命令。用例可以换掉某一步的行为。
+  const act = {
+    make(args:string[]):{code:number,problem?:string} {
+      const at = (name:string) => args[args.indexOf(name)+1]
+      create(library,args[1],actor,{id:at('--id'),queue:at('--queue'),localOnly:args.includes('--local-only')})
+      busy(at('--id'))
+      return {code:0}
+    },
+    resume(args:string[]):{code:number,problem?:string} { busy(args[1]); return {code:0} },
+    publish(_args:string[]):{code:number,problem?:string}|Promise<{code:number,problem?:string}> { return {code:0} },
+  }
+  const deps:Deps = {
+    gauge:() => machine, usage:() => new Map(), now:() => now, log:s => log.push(s),
+    async call(args,_name,extra) {
+      if (args[0]==='status') return {code:0,out:status.get(args[1])}
+      calls.push(args)
+      env.push(extra)
+      return act[args[0] as keyof typeof act](args)
+    },
+  }
+  let runner = createRunner(library,store,deps)
+  const f = {
+    library,store,machine,calls,log,env,act,status,dir,busy,deps,
+    get runner() { return runner },
+    get now() { return now },
+    add:(count:number, options={}) => { for (let n=0; n<count; n++) store.add(link(store.list().length+1),options,new Date().toISOString()) },
+    // 走一轮并等派出的命令返回。
+    async tick(ms=15000) { now += ms; runner.tick(); await runner.idle() },
+    async ticks(count:number, ms?:number) { for (let n=0; n<count; n++) await f.tick(ms) },
+    restart() { runner = createRunner(library,store,deps) },
+    item:(n:number) => store.list()[n-1],
+    states:() => store.list().map(i => i.state),
+    did:(verb:string) => calls.filter(c => c[0]===verb),
+    // 制作进程结束，留下这份 status。
+    end(n:number, result:object) {
+      const id = f.item(n).gameId!
+      rmSync(join(dir(id),'.writer'),{force:true})
+      writeJSON(join(dir(id),'detached.json'),{kind:'make',pid:1,startedAt:new Date().toISOString(),endedAt:new Date().toISOString()})
+      status.set(id,result)
+    },
+  }
+  return f
+}
+const signed = {status:'ready',current:{digest:'a'},localOnly:false,acceptance:{evidence:{core:'verified'}},publication:'local-only',releases:{staging:null,prod:null}}
+const stopped = (problem:string) => ({status:'blocked',resume:'npm run -s v4 -- resume x',problem})
+const released = (staging:string|null, prod:string|null, problem='') => ({...signed,publication:'incomplete',problem,
+  releases:{staging:staging && {status:staging},prod:prod && {status:prod}}})
+const live = {...released('live','live'),publication:'live'}
+
+test('three games start one per round, and each finished one makes room for the next',async t => {
+  const f = setup(t)
+  f.add(5,{blind:true})
+  await f.tick()
+  assert.deepEqual(f.states(),['making','waiting','waiting','waiting','waiting'])
+  await f.ticks(5)
+  assert.deepEqual(f.states(),['making','making','making','waiting','waiting'])
+  const [first] = f.calls
+  assert.deepEqual(first,['make',link(1),'--id',f.item(1).gameId,'--queue','0001','--detach','--blind'])
+  assert.equal(new Set(f.calls.map(c => c[3])).size,3)
+  f.end(2,{...signed,localOnly:true})
+  await f.ticks(2)
+  assert.deepEqual(f.states(),['making','done','making','making','waiting'])
+  assert.equal(f.did('publish').length,0,'仅本地的不发布')
+})
+
+test('low memory or a high load stops new games, leaves running ones alone, and fresh games reserve memory',async t => {
+  const f = setup(t)
+  f.add(6)
+  f.machine.freeGB = 31
+  await f.ticks(3)
+  assert.equal(f.calls.length,0)
+  f.machine.freeGB = 100
+  f.machine.load = 18.5
+  await f.tick()
+  assert.equal(f.calls.length,0)
+  f.machine.load = 2
+  // 36 GB 只够再派一款，第二款要等前一款的占用显现出来。
+  f.machine.freeGB = 36
+  await f.ticks(4)
+  assert.equal(f.calls.length,2)
+  await f.tick(11*minute)
+  assert.equal(f.calls.length,3)
+  f.machine.freeGB = 20
+  await f.ticks(8)
+  assert.deepEqual(f.states(),['making','making','making','waiting','waiting','waiting'])
+})
+
+test('a crash at any point of a dispatch never makes the same entry twice',async t => {
+  const f = setup(t)
+  f.add(2)
+  // 已建档，队列还没来得及记下就退出。
+  const first = f.item(1), id = nextGameId(f.library,new Date(f.now))
+  create(f.library,first.input,actor,{id,queue:'0001'})
+  f.busy(id)
+  f.store.save({...first,state:'starting',gameId:id})
+  // 编号已定，还没建档就退出。
+  const reserved = id.replace(/\d{4}$/,'0002')
+  f.store.save({...f.item(2),state:'starting',gameId:reserved})
+  f.restart()
+  await f.ticks(3)
+  assert.deepEqual(f.states(),['making','making'])
+  assert.deepEqual(f.calls.map(c => [c[0],c[3]]),[['make',reserved]])
+  assert.equal(readGame(f.dir(id)).queue,'0001')
+})
+
+test('a number taken by a manual game in the meantime is replaced, not adopted',async t => {
+  const f = setup(t), make = f.act.make
+  f.add(1)
+  f.act.make = args => {
+    create(f.library,link(99),actor,{id:args[3]})
+    f.act.make = make
+    return {code:1,problem:'该编号已存在，请换新编号'}
+  }
+  await f.ticks(2)
+  assert.equal(f.did('make').length,2)
+  assert.notEqual(f.did('make')[0][3],f.did('make')[1][3])
+  assert.equal(readGame(f.dir(f.item(1).gameId!)).queue,'0001')
+  assert.equal(f.item(1).retries,0)
+})
+
+test('an interrupted game resumes twice under its own number, then fails; three failures in a row pause the queue',async t => {
+  const f = setup(t,{daily:0})
+  f.add(3)
+  await f.ticks(3)
+  const id = f.item(1).gameId
+  for (const used of [1,2]) {
+    f.end(1,stopped('网络断开'))
+    await f.tick()
+    assert.deepEqual([f.item(1).state,f.item(1).retries],['retry',used])
+    await f.tick()
+    assert.equal(f.did('resume').length,used-1,'稍等再续办')
+    await f.ticks(2,used*5*minute)
+    assert.equal(f.item(1).state,'making')
+  }
+  assert.deepEqual(f.did('resume'),[['resume',id,'--detach'],['resume',id,'--detach']])
+  f.end(1,stopped('网络断开'))
+  await f.tick()
+  assert.deepEqual([f.item(1).state,f.item(1).problem],['failed','网络断开'])
+  assert.equal(f.store.paused(),undefined)
+  // 签收一款就重新计数。
+  f.add(2)
+  f.end(2,signed)
+  await f.tick()
+  for (const n of [3,4,5]) {
+    await f.ticks(2)
+    f.end(n,{status:'failed',problem:'返修后仍未通过'})
+    assert.equal(f.store.paused(),undefined)
+    await f.tick()
+  }
+  assert.equal(f.store.paused()?.kind,'failures')
+  assert.match(f.store.paused()!.reason,/连续 3 款制作失败.*返修后仍未通过/)
+  const before = f.calls.length
+  f.add(1)
+  await f.ticks(3)
+  assert.equal(f.calls.length,before,'暂停后不派发也不发布')
+})
+
+test('a game that failed after its repair waits for a person, and a retry sends one more resume',async t => {
+  const f = setup(t,{daily:0})
+  f.add(1)
+  await f.tick()
+  const id = f.item(1).gameId!, dir = f.dir(id)
+  // 返修已完成，复验仍未通过。status 给得出 resume，队列也不自动接着返修。
+  const failed = (repairs:number) => {
+    const g = readGame(dir), run = join(dir,'runs',g.run.runId)
+    Object.assign(g.run,{phase:'integrate',repairs})
+    g.status = 'failed'
+    logState(dir,g,'failed')
+    mkdirSync(run,{recursive:true})
+    writeFileSync(join(run,repairs>1 ? 'repair-'+repairs+'.md' : 'repair.md'),'ok')
+    f.end(1,{...stopped('首个核心操作回放未通过'),status:'failed',repairs})
+  }
+  for (const repairs of [1,2]) {
+    failed(repairs)
+    await f.ticks(4,10*minute)
+    assert.deepEqual([f.item(1).state,f.item(1).problem],['failed','首个核心操作回放未通过'])
+    assert.equal(f.did('resume').length,repairs-1)
+    f.store.request({op:'retry',item:'0001'})
+    await f.ticks(2)
+    assert.equal(f.item(1).state,'making')
+    assert.deepEqual(f.did('resume').at(-1),['resume',id,'--detach'])
+    assert.equal(f.did('resume').length,repairs)
+  }
+  // 返修刚记下、会话还没派出就中断的，照常自动续办。
+  const g = readGame(dir)
+  g.run.repairs = 3
+  logState(dir,g,'repair-started')
+  f.end(1,stopped('首个核心操作回放未通过'))
+  await f.tick()
+  assert.equal(f.item(1).state,'retry')
+})
+
+test('a usage limit pauses the queue without spending retries, and a reboot does not count either',async t => {
+  for (const text of ['Claude 回合未完成 Claude usage limit reached, resets 3pm','You\'ve hit your weekly limit','已达到用量限额','API Error: 429 rate_limit_error']) assert.ok(limited(text),text)
+  for (const text of ['首个核心操作回放未通过','返修次数已用完','Claude 回合未完成 退出 3','src/view.ts:429 error TS2304']) assert.ok(!limited(text),text)
+  const f = setup(t)
+  f.add(2)
+  await f.ticks(2)
+  f.end(1,stopped('Claude 回合未完成 usage limit reached'))
+  await f.tick()
+  assert.deepEqual([f.store.paused()?.kind,f.item(1).state,f.item(1).retries],['limit','retry',0])
+  assert.equal(f.did('resume').length,0)
+  f.store.unpause()
+  // 重启前的后台进程没有留下结果。
+  const dir = f.dir(f.item(2).gameId!)
+  rmSync(join(dir,'.writer'))
+  writeJSON(join(dir,'detached.json'),{kind:'make',pid:process.pid,startedAt:'2001-01-01T00:00:00.000Z'})
+  f.status.set(f.item(2).gameId!,stopped('制作中断'))
+  await f.ticks(3)
+  assert.deepEqual([f.item(1).state,f.item(2).state,f.item(2).retries],['making','making',0])
+  assert.equal(f.did('resume').length,2)
+})
+
+test('a dead link is tried again later and then given up without leaving a game',async t => {
+  const f = setup(t)
+  f.add(1)
+  f.act.make = () => ({code:1,problem:'测评无法观看：稿件已失效'})
+  await f.ticks(12,3*minute)
+  assert.equal(f.did('make').length,3)
+  assert.equal(new Set(f.did('make').map(c => c[3])).size,1)
+  assert.deepEqual([f.item(1).state,f.item(1).problem],['failed','测评无法观看：稿件已失效'])
+  assert.deepEqual(readdirSync(f.library),['.queue'])
+})
+
+test('signed games are published two at a time up to the daily cap, the rest wait for the next day',async t => {
+  const f = setup(t,{daily:0})
+  f.add(5)
+  for (let n=1; n<=5; n++) { await f.ticks(2); f.end(n,signed) }
+  await f.tick()
+  assert.deepEqual(new Set(f.states()),new Set(['signed']))
+  f.store.configure({daily:3})
+  const gate:(() => void)[] = []
+  f.act.publish = args => new Promise(done => gate.push(() => { f.status.set(args[1],live); done({code:0}) }))
+  f.runner.tick()
+  await sleep(20)
+  f.runner.tick()
+  await sleep(20)
+  assert.equal(gate.length,2)
+  assert.equal(f.states().filter(s => s==='publishing').length,2)
+  assert.equal(f.env.at(-1)?.CONTENT_RSI_V4_REVIEW_WAIT_MS,'120000')
+  f.act.publish = args => { f.status.set(args[1],live); return {code:0} }
+  gate.forEach(open => open())
+  await f.runner.idle()
+  await f.ticks(6)
+  assert.equal(f.did('publish').length,3)
+  assert.deepEqual(f.states().sort(),['live','live','live','signed','signed'])
+  await f.tick(24*60*minute)
+  assert.equal(f.did('publish').length,5)
+  assert.deepEqual(new Set(f.states()),new Set(['live']))
+  assert.equal(day(new Date(2026,0,5,23,59).getTime()),'2026-01-05')
+})
+
+test('an unproven game stays local, a pending review is only checked again, an uncertain release is left to a person',async t => {
+  const f = setup(t,{daily:0})
+  f.add(4)
+  for (let n=1; n<=4; n++) {
+    await f.ticks(2)
+    f.end(n,n===1 ? {...signed,acceptance:{evidence:{core:'unverified'}}} : signed)
+  }
+  await f.tick()
+  f.store.configure({daily:30})
+  const [,review,unknown,cover] = [1,2,3,4].map(n => f.item(n).gameId!)
+  f.act.publish = args => {
+    const next = {[review]:released('in_review',null),[unknown]:released('unknown',null,'publish 阶段未确认'),
+      [cover]:released(null,null,'封面绘制失败')}[args[1]]!
+    f.status.set(args[1],next)
+    return {code:1,problem:(next as {problem?:string}).problem}
+  }
+  await f.ticks(3)
+  assert.deepEqual([f.item(1).state,f.item(2).state,f.item(3).state,f.item(4).state],['held','signed','held','signed'])
+  assert.match(f.item(1).problem!,/首个核心操作未证实/)
+  assert.match(f.item(3).problem!,/不会重发.*publish 阶段未确认/)
+  // 没写过平台的不占当天名额，审核中的一直占着自己那一个。
+  assert.equal(f.item(4).publish!.day,undefined)
+  assert.equal(f.item(2).publish!.day,day(f.now))
+  const count = (id:string) => f.did('publish').filter(c => c[1]===id).length
+  assert.deepEqual([count(review),count(unknown),count(cover)],[1,1,1])
+  await f.ticks(3,11*minute)
+  assert.equal(count(unknown),1)
+  assert.equal(count(cover),3)
+  assert.deepEqual([f.item(4).state,f.item(4).problem],['held','封面绘制失败'])
+  assert.ok(count(review)>=3)
+  await f.ticks(2,25*60*minute)
+  assert.match(f.item(2).problem!,/审核超过 24 小时/)
+  // 人工发布成功后自动认出来。
+  const dir = f.dir(f.item(1).gameId!), g = readGame(dir), digest = 'a'.repeat(64)
+  writeJSON(join(dir,'game.json'),{...g,current:{runId:'r',methodId:'m',digest}})
+  mkdirSync(join(dir,'releases'))
+  for (const target of ['staging','prod']) writeJSON(join(dir,'releases',target+'.json'),{target,releaseId:target,profile:target,digest,status:'live'})
+  await f.tick()
+  assert.equal(f.item(1).state,'live')
+})
+
+test('drop forgets an entry without stopping its game, and retry picks a failed one up where it was',async t => {
+  const f = setup(t)
+  f.add(3)
+  await f.ticks(3)
+  f.store.request({op:'drop',item:'0001'})
+  f.end(2,{status:'failed',problem:'返修后仍未通过'})
+  await f.ticks(2)
+  assert.deepEqual(f.states(),['dropped','failed','making'])
+  assert.equal(writer(f.dir(f.item(1).gameId!)),process.pid)
+  f.end(1,signed)
+  await f.ticks(2)
+  assert.equal(f.item(1).state,'dropped')
+  assert.equal(f.did('publish').length,0)
+  // 修好环境后重试：原作品已能通过，就直接进入发布，不重做。
+  f.status.set(f.item(2).gameId!,signed)
+  f.act.publish = args => { f.status.set(args[1],live); return {code:0} }
+  f.store.request({op:'retry',item:'0002'})
+  await f.ticks(3)
+  assert.equal(f.item(2).state,'live')
+  assert.equal(f.did('make').length,3)
+})
+
+test('turn lengths, timeouts and the peak use of each game are kept, and a steady batch raises the limit',async t => {
+  const f = setup(t)
+  f.add(8)
+  let peak = 1000
+  f.deps.usage = running => new Map(running.map(r => [r.id,{memoryMB:peak,cores:2}]))
+  await f.ticks(4)
+  peak = 2500
+  await f.tick(31000)
+  peak = 900
+  await f.tick(31000)
+  assert.deepEqual(f.item(1).usage,{memoryMB:2500,cores:2})
+  const row = (action:string, at:number, extra={}) => JSON.stringify({action,at:new Date(at*minute).toISOString(),...extra})
+  for (const n of [1,2,3]) {
+    writeFileSync(join(f.dir(f.item(n).gameId!),'runs.jsonl'),[row('started',0),row('session',1),row('create',41),row('session',42),
+      row('integrate',102),row('checking',102),row('accepted',103)].join('\n')+'\n')
+    f.end(n,{...signed,localOnly:true})
+  }
+  await f.ticks(2)
+  assert.deepEqual(f.item(1).turns,{create:40,integrate:60})
+  assert.equal(f.runner.memory.ramp.level,6)
+  assert.equal(f.runner.memory.ramp.baseline,100)
+  await f.ticks(8)
+  assert.equal(f.states().filter(s => s==='making').length,5)
+  // 队列重启后沿用已经跑出来的级别。
+  f.restart()
+  assert.equal(f.runner.memory.ramp.level,6)
+  const slow = join(f.library,'slow')
+  mkdirSync(slow)
+  writeFileSync(join(slow,'runs.jsonl'),[row('session',1),row('create',9),row('session',10),row('blocked',20,{problem:'Claude 回合未完成 执行超时，进度已保留'}),
+    row('resumed',21),row('session',21),row('integrate',30),row('check-retry',31)].join('\n')+'\n{"half')
+  assert.deepEqual(timings(slow),{turns:{create:8,integrate:9},late:2,pace:undefined})
+})
+
+const posix = {skip:process.platform==='win32' && '替身会话需要 POSIX'}
+test('the real commands: a queue stopped midway leaves its games running and picks them up again',posix,async t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(),'v4-queue-cli-')))
+  const games = join(home,'games'), profile = join(home,'review-profile'), room = join(home,'check-room.mjs')
+  mkdirSync(games)
+  writeFileSync(room,"console.log('TWO-PLAYER CHECK PASSED')")
+  const review = fakeReview(profile,join(home,'probe.json'))
+  // 首轮停在闸门前。接入交回空白底座，缺少交付文件，返修一次后以失败结束。
+  fakeHub(home,`
+fs.appendFileSync(home+'/calls',args[0]+' '+cwd+'\\n')
+const id=session??crypto.randomUUID()
+started(id)
+look(3)
+;(function hold() {
+  if (!fs.existsSync(home+'/go')) return setTimeout(hold,40)
+  if (!fs.existsSync('loopit')) fs.writeFileSync('index.html','<p>game</p>')
+  finished(id,'done')
+})()
+`)
+  const env = {HOME:home,PATH:home,TMPDIR:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
+    CONTENT_RSI_V4_REVIEW_PROFILE:profile,CONTENT_RSI_V4_QUEUE_TICK_MS:'150'}
+  const node = (args:string[]) => ['--experimental-strip-types',join(repo,'system/cli.ts'),...args]
+  const cli = (exit:number, ...args:string[]) => {
+    const r = spawnSync(process.execPath,node(args),{cwd:home,env,encoding:'utf8',timeout:40000})
+    assert.equal(r.status,exit,r.stderr+r.stdout)
+    return exit ? r.stderr : JSON.parse(r.stdout)
+  }
+  const pids = new Set<number>()
+  const making = () => readdirSync(games).filter(id => id.startsWith('game_')).flatMap(id => writer(join(games,id)) || [])
+  t.after(() => {
+    writeFileSync(join(home,'go'),'')
+    for (const pid of [...pids,...making()]) if (pid>1) try { process.kill(pid,'SIGKILL') } catch { /* 已退出 */ }
+    review.stop()
+    rmSync(home,{recursive:true,force:true})
+  })
+  const until = async (what:string, done:() => boolean) => {
+    for (let i=0; i<400; i++) { if (done()) return; await sleep(50) }
+    assert.fail(what+' '+readFileSync(join(games,'.queue/queue.log'),'utf8'))
+  }
+  // 清单里有一条不对，整份都不加入。
+  writeFileSync(join(home,'list.txt'),'# 今天的\n'+link(1)+'\n\nhttp://127.0.0.1/x\n')
+  assert.match(cli(1,'queue','add','--file','list.txt','--local-only'),/有 1 条输入不可用，全部未加入/)
+  assert.ok(!existsSync(join(games,'.queue')))
+  writeFileSync(join(home,'list.txt'),'# 今天的\n'+link(1)+'\n\n'+link(2)+'\n')
+  const added = cli(0,'queue','add',link(2),'--file','list.txt','--local-only')
+  assert.deepEqual([added.added,added.skipped,added.running],[2,[link(2)],false])
+  assert.equal(added.next,'npm run -s v4 -- queue run --detach')
+  for (const bad of [['--max','31'],['--max','0'],['--daily','-1'],['--load','x'],['extra']]) cli(1,'queue','run',...bad)
+
+  const started = cli(0,'queue','run','--detach','--memory','4','--load','1000','--max','2')
+  pids.add(started.pid)
+  await until('两款应开始制作',() => cli(0,'queue','status').counts.making===2 && making().length===2)
+  const busy = making()
+  busy.forEach(pid => pids.add(pid))
+  // 再执行一次只更新设置，不会起第二个队列。
+  const again = cli(0,'queue','run','--daily','5')
+  assert.deepEqual([again.pid,again.config.daily,again.config.max],[started.pid,5,2])
+  process.kill(started.pid,'SIGTERM')
+  await until('队列应退出',() => !cli(0,'queue','status').running)
+  for (const pid of busy) process.kill(pid,0)
+  assert.equal(cli(0,'queue','status').next,'npm run -s v4 -- queue run --detach')
+  assert.deepEqual(cli(0,'queue','status').making.map((m:{pid:number}) => m.pid).sort(),busy.toSorted())
+
+  // 前台运行，用 Ctrl+C 停止。
+  const front = spawn(process.execPath,node(['queue','run']),{cwd:home,env,stdio:'ignore'})
+  pids.add(front.pid!)
+  await until('队列应重新运行',() => cli(0,'queue','status').pid===front.pid)
+  writeFileSync(join(home,'go'),'')
+  await until('两款都应结束',() => cli(0,'queue','status').counts.failed===2)
+  const status = cli(0,'queue','status')
+  assert.equal(status.attention.length,2)
+  assert.match(status.attention[0].next,/queue retry 0001$/)
+  const ended = once(front,'exit')
+  front.kill('SIGINT')
+  await ended
+  const ids = readdirSync(games).filter(id => id.startsWith('game_'))
+  assert.equal(ids.length,2,'没有重做')
+  assert.deepEqual(ids.map(id => readGame(join(games,id)).queue).sort(),['0001','0002'])
+  assert.equal(readFileSync(join(home,'calls'),'utf8').split('\n').filter(line => line.startsWith('run ')).length,2)
+  assert.ok(ids.every(id => readGame(join(games,id)).localOnly))
+  assert.deepEqual(readdirSync(join(home,'.v4-drafts')),[])
+  // 队列没在运行时，移出和暂停当场生效。
+  cli(0,'queue','drop','0001')
+  assert.match(cli(1,'queue','drop','0009'),/没有条目 0009/)
+  const last = cli(0,'queue','pause')
+  assert.deepEqual([last.counts,last.paused.kind,last.running],[{dropped:1,failed:1},'user',false])
+  assert.equal(readJSON<{state:string}>(join(games,'.queue/items/0001.json')).state,'dropped')
+})

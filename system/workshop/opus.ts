@@ -64,6 +64,9 @@ function reviewEnv({url,record}:Viewer){
   return env
 }
 
+// 多款并行时回合会变慢。放宽上限，不让只是变慢的回合被中断。
+const turnLimit=150*60*1000
+
 // Read HOME from the environment first, so a test that swaps it can never reach the real launcher.
 export const hub=()=>join(process.env.HOME||homedir(),'.codex/skills/claude-control-hub/scripts/hub.mjs')
 
@@ -96,7 +99,7 @@ export async function invoke(req:Request){
   const {phase}=req
   const launcher=hub()
   if(!lstatSync(launcher,{throwIfNoEntry:false})?.isFile())throw new SetupError('未安装 Claude 制作工具 claude-control-hub')
-  const timeout=req.timeout??90*60*1000
+  const timeout=req.timeout??turnLimit
   const args=[launcher,...(req.thread?['reply','--session',req.thread]:['run']),
     '--owner','codex','--cwd',req.cwd,'--model',req.actor.model,'--effort',req.actor.effort,
     '--title','V4 '+phase,'--timeout-sec',String(Math.ceil(timeout/1000)),'--text','-']

@@ -45,6 +45,10 @@ export function resumePoint(dir:string, g:Game) {
   return {step,resumed}
 }
 
+// 返修后验收仍未通过。可以按原编号再返修一次，但要由人决定，自动续办的一方不该接着派。
+export const needsDecision = (dir:string, g:Game) =>
+  g.status==='failed' && g.run.phase==='integrate' && g.run.repairs>0 && finished(dir,g,'repair')
+
 export function canResume(dir:string, g:Game) {
   try { resumePoint(dir,g); return true } catch { return false }
 }

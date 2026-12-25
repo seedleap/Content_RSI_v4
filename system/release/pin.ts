@@ -1,7 +1,8 @@
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { readJSON, sha, writeJSON } from '../workshop/files.ts'
 import type { Game } from '../workshop/ledger.ts'
+import { heavy } from '../workshop/heavy.ts'
 import type { Report } from '../workshop/runtime.ts'
 import { latest, type Receipt } from './index.ts'
 import { readListing } from './listing.ts'
@@ -77,7 +78,8 @@ async function draw(dir:string, g:Game, signal:AbortSignal, log:Report) {
   regular(file,'根目录 README.md',65536)
   const readme = new TextDecoder('utf-8',{fatal:true}).decode(readFileSync(file))
   const {generateCover} = await import('./cover.ts')
-  return generateCover(source,g.current.digest,{title:listing.title,description:listing.description,readme},signal,log)
+  return generateCover(source,g.current.digest,{title:listing.title,description:listing.description,readme},signal,log,
+    undefined,work => heavy(dirname(dir),signal,log,work))
 }
 
 // Called before any platform write. Never redraws a cover that was already pinned or sent.

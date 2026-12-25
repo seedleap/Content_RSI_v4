@@ -32,6 +32,8 @@ export type Game = {
   launchTrial?:{runId:string,hash:string,clientHashes:Record<string,string>},
   // 建档时用 --iap 要求接入内购。没有这个标记的新作不允许自带商品表。
   iap?:true,
+  // 由批量队列派发时的队列条目。签收后由队列安排发布，制作进程自己不发。
+  queue?:string,
   blind?:BlindRecord
 }
 export const now = ()=>new Date().toISOString()
