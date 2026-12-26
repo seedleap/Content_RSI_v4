@@ -50,6 +50,8 @@ def sources(method, path, headers, payload):
             return int(step), {}, json.dumps({"detail": SECRET})
         if step == "down":
             raise ConnectionError("connection reset " + SECRET)
+        if step == "broken":
+            raise TypeError("unexpected argument " + SECRET)
         if step == "odd":
             return 200, {}, json.dumps({"rows": [SECRET]})
         state = json.loads(file.read_text())
@@ -77,7 +79,12 @@ def sources(method, path, headers, payload):
 
 
 def _default_http_call(method, url, headers, payload, timeout):
+    """与真实客户端一致，请求体只收编码后的 JSON 字节，字典要由调用方先转换。"""
     assert headers["User-Agent"].startswith("Content-RSI-V4/")
+    if payload is not None:
+        if not isinstance(payload, bytes):
+            raise TypeError("request body must be bytes " + SECRET)
+        payload = json.loads(payload)
     if url.startswith("https://admin.invalid/sources/"):
         return sources(method, url.removeprefix("https://admin.invalid"), headers, payload)
     with open(ROOT / "calls", "a") as log:
@@ -107,8 +114,9 @@ class AdminExploreClient:
         self.http_call = http_call
 
     def _request(self, method, payload=None):
+        data = None if payload is None else json.dumps(payload).encode()
         status, _, body = self.http_call(method, "https://admin.invalid/explore",
-                                         {"Authorization": "Bearer " + SECRET}, payload, 30)
+                                         {"Authorization": "Bearer " + SECRET}, data, 30)
         if status == 409:
             raise VersionConflictError(SECRET)
         if status != 200:
