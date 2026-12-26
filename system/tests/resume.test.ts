@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { bind, create, instructions, integrate, savePrototype } from '../workshop/game.ts'
 import { openDraft } from '../workshop/workspace.ts'
 import { brief, type Request } from '../workshop/opus.ts'
-import { productionActor, resumeCheck, runTurns } from '../workshop/produce.ts'
+import { resumeCheck, runTurns } from '../workshop/produce.ts'
 import { canResume, resumePoint, resumeTurns } from '../workshop/resume.ts'
 import { RoomCheckError } from '../workshop/roomCheck.ts'
 import { SetupError } from '../workshop/runtime.ts'
@@ -735,60 +735,4 @@ test('a merged production that failed after its repair is checked again, then re
   assert.deepEqual([done.status,done.run.repairs],['ready',2])
   const kept=(name:string)=>readFileSync(join(dir,name,'README.md'),'utf8')
   assert.deepEqual([kept('snapshots/repair-1/loopit'),kept('snapshots/repair-2/loopit'),kept('current')],['made','repair 1','repair 2'])
-})
-
-test('分步新作首次接入前中断可重试，接入绑定后只续接 Codex，返修累计用量不重复',async t=>{
-  const root=mkdtempSync(join(tmpdir(),'v4-authors-'))
-  t.after(()=>rmSync(root,{recursive:true,force:true}))
-  const g=create(root,link,productionActor,{id:'sample'})
-  const dir=gamePath(root,g.gameId)
-  const b='bb000000-1234-1234-1234-123456789abc'
-  const method=readMethod(dir,g.run.methodId)
-  assert.deepEqual(method.actor,{model:'claude-opus-5-6',effort:'xhigh'})
-  assert.deepEqual(method.integrationActor,{model:'gpt-6.3-astra',effort:'xhigh'})
-  await assert.rejects(runTurns(dir,g,signal,noop,async req=>{
-    if(req.phase==='integrate')throw Error('CLI 未启动')
-    assert.deepEqual(req.actor,method.actor)
-    req.onThread(a)
-    watch(req)
-    writeFileSync(join(req.cwd,'index.html'),html)
-    return {id:a,result:'首轮',tokens:{input_tokens:8,output_tokens:2}}
-  },passed),/CLI 未启动/)
-  const pending=readGame(dir)
-  assert.deepEqual(resumePoint(dir,pending),{step:'integrate',resumed:undefined})
-  const partial=join(dir,'work','loopit','notes.md')
-  writeFileSync(partial,'unbound')
-  assert.throws(()=>resumePoint(dir,pending),/已有改动/)
-  rmSync(partial)
-  await assert.rejects(resumeTurns(dir,pending,signal,noop,async req=>{
-    assert.deepEqual([req.phase,req.actor,req.thread,req.prompt],['integrate',method.integrationActor,undefined,integration])
-    assert.throws(()=>req.onThread(a),/独立会话/)
-    req.onThread(b)
-    writeFileSync(partial,'half')
-    throw Error('接入中断')
-  },passed),/接入中断/)
-  const bound=readGame(dir)
-  assert.deepEqual([bound.threadId,bound.run.integration?.threadId],[a,b])
-  for(const wrong of [undefined,a,'--last']){
-    const broken=structuredClone(bound)
-    broken.run.integration!.threadId=wrong
-    assert.equal(canResume(dir,broken),false)
-  }
-  let calls=0
-  const author=async(req:Request)=>{
-    assert.deepEqual([req.thread,req.phase,req.actor,req.cwd],[b,'integrate',method.integrationActor,join(dir,'work')])
-    req.onThread(b)
-    assert.equal(readFileSync(partial,'utf8'),'half')
-    if(++calls===1)assert.ok(continued(req,integration))
-    else assert.match(req.prompt,/房间未通过/)
-    return {id:b,result:'done',tokens:{input_tokens:calls*10,output_tokens:calls*3}}
-  }
-  const fail=async():Promise<never>=>{throw Error('房间未通过')}
-  await assert.rejects(resumeTurns(dir,bound,signal,noop,author,fail),/房间未通过/)
-  let checks=0
-  const done=await resumeCheck(dir,readGame(dir),signal,noop,author,()=>++checks===1?fail():passed())
-  assert.equal(calls,3)
-  assert.equal(done.threadId,a)
-  assert.deepEqual(done.run.integration,{threadId:b,inputTokens:30,outputTokens:9})
-  assert.deepEqual([done.run.inputTokens,done.run.outputTokens],[38,11])
 })

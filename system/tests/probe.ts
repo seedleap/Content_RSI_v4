@@ -61,10 +61,9 @@ function completeTurn(text:string, sessionId?:string) {
   console.log(JSON.stringify({type:'turn.completed'}))
 }
 
-const integrationThread = '44444444-4444-4444-4444-444444444444'
-export function mockCodex(review:string) {
+// The cover is the only turn that runs on Codex. Every other turn is mockOpus below.
+export function mockCodex() {
   const args=process.argv.slice(2)
-  if(args.includes('--effort'))return mockWriter(review,dirname(process.argv[1]),true)
   assert.equal(args[args.indexOf('-m') + 1], 'gpt-6.3-astra')
   assert.ok(args.includes('model_reasoning_effort="max"'))
   assert.equal(args[args.indexOf('--sandbox') + 1], 'workspace-write')
@@ -80,47 +79,32 @@ export function mockCodex(review:string) {
 // of the work is on disk: the machine dies, the connection drops or Ctrl+C reaches
 // the CLI. Only `resume` may finish the round: same thread, same workspace, and the
 // original request after a continuation note. A finished round is never sent again.
-export async function mockWriter(review:string,root:string,codex=false) {
+export function mockOpus(review:string,root:string) {
   const args = process.argv.slice(2)
   if(args[0]==='stop')return
   const input=readFileSync(0,'utf8')
   const at=input.indexOf('\n\n')
   const instructions=input.slice(0,at),prompt=input.slice(at+2)
-  const resume = args.indexOf(codex?'resume':'--session')
+  const resume = args.indexOf('--session')
   const work = process.cwd()
-  assert.equal(args[args.indexOf('--model')+1],codex?'gpt-6.3-astra':'claude-opus-5-6')
+  assert.equal(args[args.indexOf('--cwd')+1],work)
+  assert.equal(args[args.indexOf('--model')+1],'claude-opus-5-6')
   assert.equal(args[args.indexOf('--effort')+1],'xhigh')
-  if(!codex){
-    assert.equal(args[args.indexOf('--cwd')+1],work)
-    assert.equal(args[0],resume>=0?'reply':'run')
-  }
+  assert.equal(args[0],resume>=0?'reply':'run')
   assert.ok(instructions.endsWith('请不要查看当前工作目录以外的文件。'))
   const game=instructions.match(/试玩地址 (http:\/\/localhost:\d+\/)/)?.[1]
   if(game)return mockBlind(args,prompt,game,join(root,'turns.log'))
   const template = (phase:string) => readFileSync(join(repo, 'method/prompts', phase + '.md'), 'utf8')
-  const thread = codex ? integrationThread : '11111111-1111-1111-1111-111111111111'
+  const thread = '11111111-1111-1111-1111-111111111111'
   const project = join(work, 'loopit')
   const component = join(project, 'src/Game.tsx')
   const turns = join(root, 'turns.log')
   const firstRound = !instructions.includes('封存')
   // --merged 的首轮直接在底座上做，之后只有返修。
   const merged = firstRound ? instructions.includes('loopit/') : readFileSync(join(root, 'prompt-create'), 'utf8').includes('1214')
-  assert.equal(codex,!firstRound && !merged)
   const viewer=instructions.match(/node (\.tmp\/[^ ]+review.mjs)/)?.[1]
   assert.ok(viewer && existsSync(viewer),'制作回合应能观看测评')
-  if(firstRound || codex)execFileSync(process.execPath,[viewer,'frame','2','1'])
-  if(codex && process.platform==='darwin' && resume<0){
-    // Playwright 发出与自测相同的启动请求。只访问本回合的临时无头浏览器。
-    const key='shell_environment_policy.set.SELENIUM_REMOTE_URL='
-    process.env.SELENIUM_REMOTE_URL=JSON.parse(args.find(arg=>arg.startsWith(key))!.slice(key.length))
-    const {chromium}=await import('playwright')
-    const browser=await chromium.launch({channel:'chrome'})
-    try{
-      const page=await browser.newPage()
-      await page.setContent('<title>local</title>')
-      assert.equal(await page.title(),'local')
-    }finally{await browser.close()}
-  }
+  if(firstRound)execFileSync(process.execPath,[viewer,'frame','2','1'])
   // Only a repair quotes the failed check, also when it is resumed.
   const phase = firstRound ? 'create' : prompt.includes('在原接入范围内修复以下验收问题') ? 'repair'
     : prompt.includes('试玩会话 ID：') ? 'reply' : 'integrate'
@@ -179,8 +163,7 @@ export async function mockWriter(review:string,root:string,codex=false) {
     // Round one already hands in a LAN game. Integration follows with no round in between.
     if (!stop) writeFileSync('lan.mjs', 'export {}')
   } else {
-    if(phase==='integrate' && !resumed)assert.equal(resume,-1)
-    else assert.equal(args[resume + 1], thread)
+    assert.equal(args[resume + 1], thread)
     assert.ok(!prompt.includes(review))
     assert.match(instructions, /封存/)
     assert.ok(existsSync(join(project, 'INTEGRATION.md')))
@@ -204,20 +187,16 @@ export async function mockWriter(review:string,root:string,codex=false) {
     }
   }
   appendFileSync(turns, phase + (stop ? ' ' + stop : '') + '\n')
-  if(codex)console.log(JSON.stringify({type:'thread.started',thread_id:thread}))
-  else started(thread)
+  started(thread)
   if (stop) return interrupt(join(root, 'games'), thread, stop)
-  completeTurn('Local fixture ' + phase,codex?undefined:thread)
+  completeTurn('Local fixture ' + phase,thread)
 }
 
 // Wait until the CLI has recorded the session, then crash it, drop the stream or press Ctrl+C.
 function interrupt(games:string, thread:string, how:string) {
   const pause = (ms:number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
   const bound = () => existsSync(games) && readdirSync(games).some(id => {
-    try {
-      const g=JSON.parse(readFileSync(join(games, id, 'game.json'), 'utf8'))
-      return (thread===integrationThread?g.run.integration?.threadId:g.threadId)===thread
-    }
+    try { return JSON.parse(readFileSync(join(games, id, 'game.json'), 'utf8')).threadId === thread }
     catch { return false }
   })
   for (let i = 0; i < 400 && !bound(); i++) pause(25)
