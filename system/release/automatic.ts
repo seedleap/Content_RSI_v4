@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { assertDigest, sha } from '../workshop/files.ts'
 import type { Game } from '../workshop/ledger.ts'
 import type { Report } from '../workshop/runtime.ts'
-import { configureAccounts } from './accounts.ts'
+import { configureAccounts, stagingAccount } from './accounts.ts'
 import { readListing } from './listing.ts'
 import { clearance } from './guest.ts'
 import { latest, pace, publishTarget } from './index.ts'
@@ -22,6 +22,7 @@ export async function autoRelease(dir:string,g:Game,signal:AbortSignal,log:Repor
   assertDigest(source,digest)
   const staging=latest(dir,'staging'), prod=latest(dir,'prod')
   const singleProd=!!prod && !staging
+  check(!g.stagingOnly || !prod,'档案标为仅测试号，但已有正式号回执，请人工核对')
   inspectSource(source,{singleProd})
   const hasListing=!singleProd || existsSync(join(source,'release.en.json'))
   const listing=hasListing ? readListing(source) : undefined
@@ -40,7 +41,7 @@ export async function autoRelease(dir:string,g:Game,signal:AbortSignal,log:Repor
     check(staging || prod || !expired.some(Boolean) || expiredControl,'首发实验已过期，全部到期且核实原体验后可手动 publish --expired-control')
   }
   check(!expiredControl || launch,'仅用于已到期的首发实验')
-  const accounts=configureAccounts(dir,singleProd?{singleProd:true}:undefined)
+  const accounts=g.stagingOnly ? stagingAccount() : configureAccounts(dir,singleProd?{singleProd:true}:undefined)
   // A replaced cover reaches staging first, so the two receipts may briefly differ.
   check(!prod || !staging || staging.projectId!==prod.projectId,'两端发布档案冲突，请人工核对')
   for(const prior of [staging,prod]){
@@ -88,6 +89,8 @@ export async function autoRelease(dir:string,g:Game,signal:AbortSignal,log:Repor
     return result
   }
   const test=singleProd ? undefined : await send('staging',prod?.status!=='live'||prod.digest!==digest||prod.coverDigest!==image.coverDigest)
+  // 仅测试号到此为止，转正式号要用 publish --prod。
+  if(g.stagingOnly)return {staging:test}
   const live=await send('prod',!!candidate)
   if(launch)confirmLaunch(dir,g,live)
   return {staging:test,prod:live}

@@ -37,6 +37,8 @@ function installMocks(){
   symlinkSync(process.execPath,join(root,'node'))
   writeFileSync(join(root,'pnpm'),`#!/bin/sh
 export npm_config_store_dir="$(dirname "$0")/store"
+# 发布时的构建。沿用测试结果的那次会关掉 prebuild。
+[ "$1 $2" = "run build" ] && echo "prebuild=\${npm_config_enable_pre_post_scripts:-true}" >> "$(dirname "$0")/release-builds.log"
 exec "$(dirname "$0")/real-pnpm" "$@"
 `,{mode:0o700})
   const scripts=join(env.HOME,'.codex/skills/claude-control-hub/scripts')
@@ -255,11 +257,12 @@ async function single(){
 }
 
 // 批量队列用同一套替身：真实底座的构建、验收和截图，签收后由队列发布。模拟平台收下测试号的提交，
-// 但回应丢失，队列不得重发，要停下来交给人。人工 publish 核对后，队列自己认出已公开。
+// 但回应丢失，队列不得重发，要停下来交给人。人工改为仅测试号并核对后，队列记为 staged。
+// 再用 --prod 转正式号，沿用测试号那次的测试结果，用真实底座只重新构建，队列自己认出双号已公开。
 async function queued(){
   for(const id of library())rmSync(join(games,id),{recursive:true,force:true})
   for(const account of [testHome,officialHome])for(const file of ['submitted','workspace'])rmSync(join(account,file),{force:true})
-  for(const file of [calls,turns,join(root,'interrupts')])writeFileSync(file,'')
+  for(const file of [calls,turns,join(root,'interrupts'),join(root,'release-builds.log')])writeFileSync(file,'')
   assert.equal(cli(0,'queue','add',review).added,1)
   const {pid}=cli(0,'queue','run','--detach','--memory','4','--load','1000')
   try{
@@ -286,12 +289,18 @@ async function queued(){
     assert.equal(sent.split('\n').filter(line=>line==='stage-account release').length,1)
     await new Promise(done=>setTimeout(done,1500))
     assert.equal(readFileSync(calls,'utf8'),sent)
-    assert.equal(cli(0,'publish',held.gameId).publication,'live')
+    const builds=()=>readFileSync(join(root,'release-builds.log'),'utf8').trim().split('\n')
+    assert.deepEqual(builds(),['prebuild=true'])
+    assert.equal(cli(0,'publish',held.gameId,'--staging-only').publication,'staging-live')
+    await entry('staged')
+    assert.ok(!readFileSync(calls,'utf8').includes('prod-account'))
+    assert.equal(cli(0,'publish',held.gameId,'--prod').publication,'live')
+    assert.deepEqual(builds(),['prebuild=true','prebuild=false'])
     await entry('live')
     assert.equal(cli(0,'queue','status').counts.live,1)
     assert.equal(readFileSync(calls,'utf8').split('\n').filter(line=>line.endsWith(' release')).length,2)
   }finally{ process.kill(pid,'SIGTERM') }
-  console.log('批量队列用真实底座完成制作、验收、截图和模拟发布。提交结果不明时没有重发，人工核对后自动认出已公开')
+  console.log('批量队列用真实底座完成制作、验收、截图和模拟发布。提交结果不明时没有重发，人工改为仅测试号后不碰正式号，转正式号时沿用测试结果')
 }
 
 // 一步到位用同一套替身和真实底座：首轮断线后续作，验收未通过返修一次，再走真实构建、同房和触控回放。

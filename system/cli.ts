@@ -16,6 +16,7 @@ import { autoRelease } from './release/automatic.ts'
 import { latest, type Receipt } from './release/index.ts'
 import { coverFile, prepareCover, readPin, replaceCover } from './release/pin.ts'
 import { nextStep } from './release/recovery.ts'
+import { allowProd, keepToStaging } from './release/scope.ts'
 import { launchPaths, refreshCatalog } from './trial.ts'
 import { noRevision, revise } from './revision.ts'
 import { recommend } from './recommend/index.ts'
@@ -28,7 +29,7 @@ import { login, loginPage } from './review/login.ts'
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
-  make <公开测评链接或本地视频路径> [--local-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap | --no-iap] [--merged] [--no-tag] [--detach]
+  make <公开测评链接或本地视频路径> [--local-only | --staging-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap | --no-iap] [--merged] [--no-tag] [--detach]
        有首发实验时传 --card，接入轮（--merged 时为首轮）才注入对应实验配置。
        默认开启内购，同一轮要求做商店，商品随正式发布真实上架。--no-iap 不接内购，--iap 与默认相同。
        默认分两轮：先做原型，封存后接入底座。--merged 一步到位，首轮直接在底座上做完，不再单独接入。
@@ -39,13 +40,16 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        首个核心操作未经回放证实时只做本地成品，不自动公开。
        --no-tag 本作公开后不自动登记到标签队列，只在 tag --on 之后有区别。
        --local-only 仅做本地成品。--id 指定未使用的新编号。
+       --staging-only 验收后只公开到测试号。选择写进作品档案，之后续作、发布和队列都沿用，
+       只有 publish --prod 能转正式号。不能与 --local-only 或 --card 同用。
        --detach 建档后转入后台制作，立即返回编号、进程号和序号，之后用 wait 等待。
   revise <编号> --card 文件 | --plain | --restore | --restore-from 改版编号    准备实验、普通改版或恢复指定改版前的版本
   revise <编号> --reschedule 起点   移动未送审实验窗口并重新验收
   revise <编号> --status | --check | --cancel | --publish   --publish 实际提交原双号
-  resume <编号> [--detach]
+  resume <编号> [--staging-only] [--detach]
        制作中断后按原会话、原工作区和已完成阶段续作，沿用原发布模式。--detach 转入后台续作
-       返修后仍未通过的作品先按当前验收复验，不通过再由原会话返修一次。每条命令最多返修一次
+       返修后仍未通过的作品先按当前验收复验，不通过再由原会话返修一次。每条命令最多返修一次。
+       --staging-only 把还没发过正式号的作品改为仅测试号，再续作
   wait <编号> [--after 序号] [--timeout 分钟]
        只读等待：有新的关键节点或本作的操作结束时返回，期间不输出。--after 传上次返回的序号，
        省略时从头列出。--timeout 到点仍无新节点就返回，可照原样再等
@@ -55,8 +59,10 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        换下的副本另存为快照。只换文件，之后用 resume 续作
   status <编号>   查本机制作记录与两端最近回执
   play <编号>     启动本地试玩，按 Ctrl+C 停止
-  publish <编号> [--no-tag]
-       公开发布已验收成品或核对上次未决任务。首发前按实机画面让 AI 绘制封面并固定
+  publish <编号> [--staging-only | --prod] [--no-tag]
+       公开发布已验收成品或核对上次未决任务。首发前按实机画面让 AI 绘制封面并固定。
+       档案标为仅测试号的只发、只核对测试号。--staging-only 把还没发过正式号的作品改为仅测试号后发布，
+       --prod 解除仅测试号，确认测试号已公开后发正式号
   cover <编号> <图片路径|--redraw|--ensure>
        人工更换已固定的封面：指定 2:3 竖版图片，或按实机画面重新绘制。
        只换本机封面，已发布的作品再运行 publish 同步两端。
@@ -64,7 +70,7 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   probe <公开 HTTPS 视频链接>
        只测这一条能否观看：从头连续播放到结尾，抽查画面有效才通过，耗时约等于视频全长。
        不建档，不制作。make 自带的快速试看不变
-  queue add <链接或视频>... [--file 清单] [--local-only] [--blind] [--iap | --no-iap] [--no-tag]
+  queue add <链接或视频>... [--file 清单] [--local-only | --staging-only] [--blind] [--iap | --no-iap] [--no-tag]
        放入批量队列。清单每行一条，# 开头的行忽略。还没做完的相同输入不重复加入。选项对整批生效
   queue run [--detach] [--max 款数] [--publish 款数] [--daily 款数|none] [--memory GB] [--load 负载]
        运行队列，也用来解除暂停和在重启后接着跑。从 3 款起步，跑满十分钟仍有余量就加 2 款，吃紧就减，最多 30 款。
@@ -72,8 +78,9 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        默认不限，设过后用 none 取消。可用内存低于 --memory（默认 32）或负载超过 --load（默认核数）时
        不派新作，内存不够时封面和发布还各退回 2 款，负载高时发布减半。模型用量到顶时每半小时试跑一款，
        自动恢复。设置会保存，运行中也能改
-  queue pause | status | drop <条目>... | retry <条目>...
-       暂停派发和发布，查看进度与待处理条目，移出条目，重试失败的条目。在途制作都不受影响
+  queue pause | status | drop <条目>... | retry <条目>... [--staging-only]
+       暂停派发和发布，查看进度与待处理条目，移出条目，重试失败的条目。在途制作都不受影响。
+       retry --staging-only 重试并改为仅测试号
   tidy [编号] [--apply]
        列出已签收作品和已结束改版里可重新安装的依赖，以及改版证据里要抽稀的连拍帧，--apply 才删除
   recommend (<编号> | --pid <PID>) [--status | --apply [--vv 500]]
@@ -142,7 +149,7 @@ function summary(dir:string, g:Game) {
   const {gameId,status,current,problem,threadId} = g
   const play = current ? 'npm run -s v4 -- play '+gameId : undefined
   const kept = snapshots(dir)
-  const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,iap:g.iap,merged:g.merged,
+  const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,stagingOnly:g.stagingOnly || undefined,iap:g.iap,merged:g.merged,
     problem,play,resume:hint(dir,g),snapshots:kept.length ? kept : undefined,acceptance:acceptance(dir,g),blind:blindOf(dir,g),tag:tagOf(dir,g),...launchPaths(dir,g)}
   try {
     const staging = latest(dir,'staging'), prod = latest(dir,'prod')
@@ -155,11 +162,12 @@ function summary(dir:string, g:Game) {
     const pin = readPin(dir,gameId)
     const coverDigest = pin?.digest ?? staging?.coverDigest ?? prod?.coverDigest
     const cover = pin && {digest:pin.digest,source:pin.source,file:coverFile(dir,pin.digest)}
-    const active = prod && !staging ? [prod] : both
+    const testOnly = g.stagingOnly===true && !prod
+    const active = prod && !staging ? [prod] : testOnly ? [staging] : both
     const live = current && active.every(r => r?.status==='live' && r.step==='release-status'
       && r.digest===current.digest && r.runId===current.runId && r.methodId===current.methodId
       && (r.coverDigest??undefined)===coverDigest)
-    const publication = live ? 'live' : staging || prod ? 'incomplete' : current ? 'local-only' : undefined
+    const publication = live ? (testOnly ? 'staging-live' : 'live') : staging || prod ? 'incomplete' : current ? 'local-only' : undefined
     return {...info,cover,publication,releases:{staging:receipt(staging),prod:receipt(prod)}}
   } catch (e) {
     if (!signal.aborted) process.exitCode = 1
@@ -185,6 +193,7 @@ function print(row:{gameId:string,status?:string,url?:string,problem?:string,pla
   if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
   const {staging,prod} = row.releases ?? {}
   const result = row.url || (row.publication==='live' ? (staging ? '双号已上线' : '正式号已上线') :
+    row.publication==='staging-live' ? '仅测试号已上线' :
     row.publication==='local-only' ? '本地已验收' : row.publication==='incomplete' ? '发布未完成' : row.status)
   const core = row.acceptance && (row.acceptance.evidence.core==='verified' ? '首个核心操作已回放' : '首个核心操作未证实')
   const blind = row.blind && (row.blind.status==='skipped' ? '未盲玩' : row.blind.changed ? '盲玩后已优化' : '已盲玩')
@@ -198,8 +207,12 @@ async function publish(dir:string, g:Game,expiredControl=false,explicit=false) {
   try {
     const {staging} = await autoRelease(dir,g,signal,log,undefined,expiredControl)
     const result = summary(dir,g)
-    if (result.publication!=='live') throw new Error(result.problem || '双号回执未对应当前成品，请核对原始回执')
+    if (result.publication!==(g.stagingOnly ? 'staging-live' : 'live')) throw new Error(result.problem || (g.stagingOnly ? '测试号' : '双号')+'回执未对应当前成品，请核对原始回执')
     if(explicit && !expiredControl && staging && endLocalMake(dir,g))result.localOnly=false
+    if (g.stagingOnly) {
+      log('档案标为仅测试号，正式号没有发布。转正式号由用户决定，用 publish '+g.gameId+' --prod')
+      return result
+    }
     if(root===join(repo,'games'))refreshCatalog(root,log)
     await autoTag(dir,g,signal,log)
     return {...result,tag:tagOf(dir,g)}
@@ -219,7 +232,7 @@ function finish(dir:string, g:Game) {
   }
   if (!held) return publish(dir,g)
   const result = summary(dir,g)
-  if (result.publication==='live') return result
+  if (result.publication==='live' || result.publication==='staging-live') return result
   if (!signal.aborted) process.exitCode = 1
   return {...result,problem:result.problem || held}
 }
@@ -260,7 +273,7 @@ async function probe(value:string, args:string[]) {
 
 async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
-    'local-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},iap:{type:'boolean'},'no-iap':{type:'boolean'},detach:{type:'boolean'},
+    'local-only':{type:'boolean'},'staging-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},iap:{type:'boolean'},'no-iap':{type:'boolean'},detach:{type:'boolean'},
     blind:{type:'boolean'},'no-blind':{type:'boolean'},merged:{type:'boolean'},'no-tag':{type:'boolean'},
     // 只由批量队列传入，记下这款属于哪个条目。
     queue:{type:'string'},
@@ -268,6 +281,8 @@ async function make(value:string, args:string[]) {
   if (positionals.length) throw new Error('make 只接受一条公开测评链接或一个本地视频文件')
   if (values.blind && values['no-blind']) throw new Error('--blind 与 --no-blind 只能选一个')
   if (values.iap && values['no-iap']) throw new Error('--iap 与 --no-iap 只能选一个')
+  if (values['local-only'] && values['staging-only']) throw new Error('--local-only 与 --staging-only 只能选一个')
+  if (values.card!==undefined && values['staging-only']) throw new Error('首发实验要在正式号上进行，--card 与 --staging-only 不能同用')
   const id = values.id
   if (id!==undefined && !newGameId.test(id))
     throw new Error('--id 格式为 game_MMDD_0001 至 game_MMDD_9999')
@@ -277,7 +292,7 @@ async function make(value:string, args:string[]) {
   installedRoomCheck()
   if(values.card!==undefined && !values.card.trim())throw new Error('缺少实验草稿路径')
   if(url)await watchable(url)
-  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,card:values.card,iap:!values['no-iap'],blind:values.blind===true,merged:values.merged,noTag:values['no-tag'],queue:values.queue})
+  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,stagingOnly:values['staging-only'],card:values.card,iap:!values['no-iap'],blind:values.blind===true,merged:values.merged,noTag:values['no-tag'],queue:values.queue})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
   if (values.detach) return detach(dir,'make')
@@ -358,6 +373,18 @@ async function wait(dir:string, args:string[]) {
     await sleep(1000,undefined,{signal}).catch(() => {})
     if (signal.aborted) return
   }
+}
+
+// 续作前改为仅测试号。先写进档案再续作，转入后台的续作和之后的命令都照它执行。
+async function limitResume(dir:string) {
+  recoverLock(dir)
+  await withLock(dir,async () => {
+    noRevision(dir)
+    recoverSwitch(dir)
+    const g = readGame(dir)
+    if (g.localOnly!==false) throw new Error('本作只做本地成品，签收后用 publish '+g.gameId+' --staging-only')
+    keepToStaging(dir,g)
+  })
 }
 
 // Continue from the last durable stage under the original writer lock. A finished
@@ -547,17 +574,20 @@ async function main([command,value,...args]:string[]) {
     }
     return
   }
-  if (command==='resume' && args.length===1 && args[0]==='--detach') {
+  if (command==='resume') {
+    if (new Set(args).size!==args.length || args.some(a => a!=='--detach' && a!=='--staging-only')) throw new Error(help)
     const dir = gamePath(root,value)
+    if (args.includes('--staging-only')) await limitResume(dir)
+    if (!args.includes('--detach')) return resume(dir)
     // 原操作仍在运行或档案有误时当场报出，不留给后台。
     recoverLock(dir)
     readGame(dir)
     return detach(dir,'resume')
   }
-  const allowed=command==='publish' ? ['--expired-control','--no-tag'] : []
-  if (args.some(a => !allowed.includes(a)) || !['status','play','publish','resume','check'].includes(command)) throw new Error(help)
+  const allowed=command==='publish' ? ['--expired-control','--no-tag','--staging-only','--prod'] : []
+  if (args.some(a => !allowed.includes(a)) || !['status','play','publish','check'].includes(command)) throw new Error(help)
+  if (args.includes('--staging-only') && args.includes('--prod')) throw new Error('--staging-only 与 --prod 只能选一个')
   const dir = gamePath(root,value)
-  if (command==='resume') return resume(dir)
   if (command==='status') return print(summary(dir,readGame(dir)))
   if (command==='check') return recheck(dir)
   if (command==='play') {
@@ -575,6 +605,8 @@ async function main([command,value,...args]:string[]) {
       g.noTag = true
       logState(dir,g,'no-tag')
     }
+    if (args.includes('--staging-only')) keepToStaging(dir,g)
+    if (args.includes('--prod')) allowProd(dir,g)
     print(await publish(dir,g,args.includes('--expired-control'),true))
   })
 }

@@ -62,6 +62,12 @@ function accountPaths() {
   return {profiles,custom,binary}
 }
 
+function executable(binary?:string) {
+  if(binary===undefined)return
+  check(isAbsolute(binary),'CONTENT_RSI_V4_LOOPIT_BIN 必须是可执行文件的绝对路径')
+  accessSync(binary,constants.X_OK)
+}
+
 // 按 PID 查找已归属的正式项目，不随机分配账号，也不创建作品绑定。
 export function recommendationAccounts() {
   const {profiles,custom,binary}=accountPaths()
@@ -69,6 +75,24 @@ export function recommendationAccounts() {
   const staging=process.env.CONTENT_RSI_V4_STAGING_HOME ?? join(profiles,'staging')
   check(!existsSync(staging) || !homes.includes(realpathSync(staging)),'测试与正式账号目录必须分开')
   return {homes,binary}
+}
+
+function stagingHome(profiles:string, custom:boolean) {
+  if(custom)return explicit('CONTENT_RSI_V4_STAGING_HOME')
+  const home=realpathSync(join(profiles,'staging'))
+  regular(join(home,'credentials.json'),'测试号登录文件')
+  return {home,profile:sha(home)}
+}
+
+// 仅测试号的作品不分配正式号，但仍要确认测试号目录不是哪个正式号。
+export function stagingAccount() {
+  const {profiles,custom,binary}=accountPaths()
+  const staging=stagingHome(profiles,custom)
+  const homes=!custom ? officialPool(profiles).map(p=>p.home)
+    : process.env.CONTENT_RSI_V4_PROD_HOME===undefined ? [] : [explicit('CONTENT_RSI_V4_PROD_HOME').home]
+  check(!homes.includes(staging.home),'测试与正式账号目录必须分开')
+  executable(binary)
+  return {staging,prod:undefined,binary}
 }
 
 export function configureAccounts(dir:string, options?:{singleProd?:boolean}) {
@@ -87,17 +111,9 @@ export function configureAccounts(dir:string, options?:{singleProd?:boolean}) {
   const prod=custom ? {...explicit('CONTENT_RSI_V4_PROD_HOME'),accountId:'explicit'}
     : selectOfficial(profiles,expected,saved?.accountId)
   check(!expected || prod.profile===expected,'指定的正式号与首次分配的账号不符')
-  const staging=singleProd ? undefined
-    : custom ? explicit('CONTENT_RSI_V4_STAGING_HOME') : {home:realpathSync(join(profiles,'staging')),profile:''}
-  if(staging && !custom){
-    regular(join(staging.home,'credentials.json'),'测试号登录文件')
-    staging.profile=sha(staging.home)
-  }
+  const staging=singleProd ? undefined : stagingHome(profiles,custom)
   if(staging)check(prod.home!==staging.home,'测试与正式账号目录必须分开')
-  if(binary!==undefined){
-    check(isAbsolute(binary),'CONTENT_RSI_V4_LOOPIT_BIN 必须是可执行文件的绝对路径')
-    accessSync(binary,constants.X_OK)
-  }
+  executable(binary)
   if(!saved){
     mkdirSync(folder,{recursive:true,mode:0o700})
     writeJSON(file,{gameId,accountId:prod.accountId,profile:prod.profile})

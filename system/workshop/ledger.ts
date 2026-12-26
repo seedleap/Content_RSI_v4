@@ -22,7 +22,9 @@ type Legacy = {touch?:'combo'|'single'}
 export type Game = {
   schemaVersion:1, gameId:string, title:string, url:string, video?:string,
   createdAt:string, updatedAt:string, threadId?:string, draft?:string, localOnly?:boolean,
-  // 仅新建本地制作时写入。首次显式双端发布后消费，后续暂停不能复用。
+  // true 只发测试号，由 --staging-only 写入。false 表示用户已用 publish --prod 明确转正式号。没有这个字段的照旧双号发布。
+  stagingOnly?:boolean,
+  // 仅新建本地制作时写入。首次显式发布后消费，后续暂停不能复用。
   pendingLocalMake?:string,
   status:'creating'|'prototype'|'integrating'|'checking'|'ready'|'failed'|'blocked'|'interrupted',
   run:{
@@ -108,7 +110,7 @@ export function logState(dir:string,g:Game,action:string) {
   appendFileSync(join(dir,'runs.jsonl'),JSON.stringify(entry)+'\n',{mode:0o600,flush:true})
 }
 
-// 显式发布已确认双端公开后调用。只解除本次 make --local-only 留下的标记，人工暂停和交接来的旧档不动。
+// 显式发布已确认公开后调用，仅测试号的作品以测试号为准。只解除本次 make --local-only 留下的标记，人工暂停和交接来的旧档不动。
 export function endLocalMake(dir:string,g:Game){
   if(g.localOnly!==true || g.pendingLocalMake!==g.run.runId || g.problem || existsSync(join(dir,'origin')))return false
   g.localOnly=false

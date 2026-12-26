@@ -69,7 +69,7 @@ export function timings(dir:string) {
 export function createRunner(library:string, store:Store, deps:Deps) {
   const items = new Map<string,Item>(), jobs = new Map<string,Promise<void>>()
   const before = store.memory()
-  const memory:Memory = {fails:before?.fails ?? {make:0,publish:0},coverAt:before?.coverAt,ramp:restore(before?.ramp,store.config().max,deps.now())}
+  const memory:Memory = {stagingOnly:true,fails:before?.fails ?? {make:0,publish:0},coverAt:before?.coverAt,ramp:restore(before?.ramp,store.config().max,deps.now())}
   // 在途各款此刻的内存占用。没测到的按还没占用算，预留最多。
   let measured = 0, using = new Map<string,number>()
   const dirOf = (item:Item) => join(library,item.gameId!)
@@ -81,6 +81,9 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     Object.assign(item,change)
     store.save(item)
   }
+  // 条目要求仅测试号而档案还没写的，随命令写进去。写过之后以档案为准，人工转了正式号的不再改回。
+  const scope = (item:Item, made:boolean) => item.options.stagingOnly &&
+    (!made || (readGame(dirOf(item)).stagingOnly===undefined && !latest(dirOf(item),'prod'))) ? ['--staging-only'] : []
   const ours = (item:Item) => { try { return !!item.gameId && readGame(dirOf(item)).queue===item.id } catch { return false } }
   const job = (item:Item, work:() => Promise<void>) => {
     jobs.set(item.id,work().catch(e => note(item,'处理出错，稍后再试：'+safeLine(String((e as Error)?.message ?? e)))).finally(() => jobs.delete(item.id)))
@@ -147,9 +150,9 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     note(item,resuming ? '续办' : '开始制作')
     // 内购的选择在加入队列时已定，两种都写明，不随 make 的默认值改变。
     const {localOnly,blind,iap,noTag} = item.options
-    const reply = await deps.call(resuming ? ['resume',item.gameId!,'--detach'] :
+    const reply = await deps.call(resuming ? ['resume',item.gameId!,...scope(item,true),'--detach'] :
       ['make',item.input,'--id',item.gameId!,'--queue',item.id,'--detach',
-        ...(localOnly ? ['--local-only'] : []),...(blind ? ['--blind'] : []),iap ? '--iap' : '--no-iap',...(noTag ? ['--no-tag'] : [])],item.id+'-start')
+        ...(localOnly ? ['--local-only'] : []),...scope(item,false),...(blind ? ['--blind'] : []),iap ? '--iap' : '--no-iap',...(noTag ? ['--no-tag'] : [])],item.id+'-start')
     if (reply.stopped) return
     if (ours(item)) return save(item,{state:'making'})
     if (existsSync(dirOf(item))) {
@@ -221,7 +224,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     save(item,{state:'publishing',problem:undefined,nextAt:undefined,publish:{day:first ?? day(deps.now()),since,tries,stuck}})
     note(item,first ? '核对发布' : '开始发布')
     // 审核慢时不占着发布名额干等，两分钟没结果就先放下，稍后只查询原任务。
-    const reply = await deps.call(['publish',item.gameId!],item.id+'-publish',
+    const reply = await deps.call(['publish',item.gameId!,...scope(item,true)],item.id+'-publish',
       {CONTENT_RSI_V4_REVIEW_WAIT_MS:process.env.CONTENT_RSI_V4_REVIEW_WAIT_MS ?? String(2*minute),
         // 原交付没释放时同样先放下，十分钟后再核对，核实安全才由 publish 重传一次。
         CONTENT_RSI_V4_RETRY_WAIT_MS:process.env.CONTENT_RSI_V4_RETRY_WAIT_MS ?? '0'})
@@ -234,6 +237,11 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       memory.fails.publish = 0
       note(item,'双号已公开'+(s.tag?.next ? '，标签队列待补交：'+(s.tag.problem ?? '登记中断') : ''))
       return save(item,{state:'live',problem:undefined})
+    }
+    if (s.publication==='staging-live') {
+      memory.fails.publish = 0
+      note(item,'测试号已公开，按档案不发正式号')
+      return save(item,{state:'staged',problem:undefined})
     }
     const problem = safeLine(reason || s.problem || '发布未完成')
     const p = item.publish ?? {since:deps.now(),tries:0}
@@ -264,25 +272,28 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     save(item,{state:'signed',publish:{...p,tries:p.tries+1},problem,nextAt:deps.now()+10*minute})
   }
 
-  // 人工发布过的作品也认，不再列为待处理。
-  function published(item:Item) {
+  // 人工发布过的作品也认，不再列为待处理。仅测试号的作品之后由人工转了正式号，也在这里认出来。
+  function published(item:Item):'live'|'staged'|undefined {
     try {
-      const dir = dirOf(item), digest = readGame(dir).current?.digest
-      return !!digest && (['staging','prod'] as const).every(t => { const r = latest(dir,t); return r?.status==='live' && r.digest===digest })
-    } catch { return false }
+      const dir = dirOf(item), {current,stagingOnly} = readGame(dir), prod = latest(dir,'prod')
+      const open = (r:typeof prod) => !!current && r?.status==='live' && r.digest===current.digest
+      if (!open(latest(dir,'staging'))) return
+      return open(prod) ? 'live' : stagingOnly && !prod ? 'staged' : undefined
+    } catch { return }
   }
   function load() {
     for (const item of store.list()) if (!items.has(item.id)) items.set(item.id,item)
   }
   function requests() {
     load()
-    for (const {op,item:id} of store.take()) {
+    for (const {op,item:id,stagingOnly} of store.take()) {
       const item = items.get(id)
       if (!item) continue
       if (op==='drop' && !['publishing','live','done'].includes(item.state)) { note(item,'移出队列'); save(item,{state:'dropped'}) }
       if (op==='retry' && ['failed','held','dropped'].includes(item.state)) {
         note(item,'人工要求重试')
         item.state = 'waiting'
+        if (stagingOnly) item.options = {...item.options,stagingOnly}
         // 返修后仍未通过的直接续办，先复验再返修一次。其余已建档的先按作品记录判断。
         const state = !ours(item) ? 'waiting' : needsDecision(dirOf(item),readGame(dirOf(item))) ? 'retry' : 'making'
         save(item,{state,retries:0,nextAt:undefined,problem:undefined,cover:undefined,
@@ -298,7 +309,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     if (item) {
       const running = item.state==='starting' || item.state==='making'
       if (running && (jobs.has(item.id) || now-Date.parse(p.probe!.at)<probeFor)) return
-      if (running || ['signed','covering','publishing','live','done','held'].includes(item.state)) return resume(name(item)+' 试跑没有再到顶')
+      if (running || ['signed','covering','publishing','live','staged','done','held'].includes(item.state)) return resume(name(item)+' 试跑没有再到顶')
     }
     if (now<(p.nextAt ? Date.parse(p.nextAt) : Date.parse(p.at)+probeEvery)) return
     // 没有要制作的了，剩下的是发布，直接放开，再到顶会重新暂停。
@@ -319,9 +330,11 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       if (item.state==='making' && writer(dirOf(item))===undefined) job(item,() => settle(item))
       else if (item.state==='covering' && writer(dirOf(item))===undefined) job(item,() => settleCover(item))
       else if (item.state==='publishing' && writer(dirOf(item))===undefined) job(item,() => settlePublish(item))
-      else if ((item.state==='held' || item.state==='failed') && item.gameId && published(item)) {
-        note(item,'已由人工发布，双号已公开')
-        save(item,{state:'live',problem:undefined})
+      else if (['held','failed','staged'].includes(item.state) && item.gameId) {
+        const state = published(item)
+        if (!state || state===item.state) continue
+        note(item,'已由人工发布，'+(state==='live' ? '双号' : '测试号')+'已公开')
+        save(item,{state,problem:undefined})
       }
     }
     const making = busy()

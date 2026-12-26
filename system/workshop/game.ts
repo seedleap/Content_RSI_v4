@@ -45,7 +45,7 @@ export function bind(g:Game, id?:string){
 }
 
 // blind 在接入后盲玩一次，仅 make --blind 开启。选择和提示词都随方法记录固定，后台制作与续作照此执行。
-export function create(root:string,link:string,actor:Actor,opts:{id?:string,localOnly?:boolean,card?:string,blind?:boolean,iap?:boolean,queue?:string,merged?:boolean,noTag?:boolean}={}){
+export function create(root:string,link:string,actor:Actor,opts:{id?:string,localOnly?:boolean,stagingOnly?:boolean,card?:string,blind?:boolean,iap?:boolean,queue?:string,merged?:boolean,noTag?:boolean}={}){
   const video=localVideo(link), url=video?'':reviewLink(link)
   mkdirSync(root,{recursive:true})
   const at=now(), gameId=opts.id??nextGameId(root,new Date(at))
@@ -61,6 +61,7 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,loca
       g.video=video
     }
     if(opts.localOnly===true)g.pendingLocalMake=g.run.runId
+    if(opts.stagingOnly)g.stagingOnly=true
     if(opts.card)registerLaunch(temp,g,opts.card)
     if(opts.iap)g.iap=true
     if(opts.merged)g.merged=true

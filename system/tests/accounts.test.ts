@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -11,12 +11,12 @@ const moduleURL = new URL('../release/accounts.ts',import.meta.url).href
 
 // 每次检查启动独立进程，加载模块之前就切到模拟 HOME，不继承宿主的账号环境。
 const probe = `
-  import { configureAccounts } from '${moduleURL}'
+  import { configureAccounts, stagingAccount } from '${moduleURL}'
   const [dir,other] = process.argv.slice(1)
   const before=JSON.stringify(process.env)
   try {
-    const {staging,prod,binary}=configureAccounts(dir)
-    const second=other?configureAccounts(other).prod.home:undefined
+    const {staging,prod={},binary}=other==='staging-only'?stagingAccount():configureAccounts(dir)
+    const second=other&&other!=='staging-only'?configureAccounts(other).prod.home:undefined
     console.log(JSON.stringify({staging:staging.home,prod:prod.home,cli:binary,second}))
   } catch(e) { console.log(JSON.stringify({error:String(e)})) }
   if(before!==JSON.stringify(process.env)) throw Error('账号选择污染进程环境')
@@ -155,4 +155,17 @@ test('手工指定正式号不能改变测试号送审前已选好的账号',t=>
   assert.match(override(other).error??'',/与首次分配/)
   assert.equal(override(selected).prod,selected)
   assert.equal(f.reserve(),selected)
+})
+
+test('仅测试号只取测试号，不分配正式号，测试号目录指向正式号时拒绝',{skip:process.platform==='win32'},t=>{
+  const f=fixture(t), pick=()=>f.run({},'staging-only')
+  const r=pick()
+  assert.deepEqual([r.error,r.staging,r.prod],[undefined,f.staging,undefined])
+  assert.ok(!existsSync(f.binding))
+  rmSync(f.staging,{recursive:true})
+  symlinkSync(f.b,f.staging)
+  assert.match(pick().error??'',/账号目录必须分开/)
+  // 读不到正式号配置就无法核对，也停下。
+  rmSync(f.configFile)
+  assert.match(pick().error??'',/缺少正式号随机分配配置/)
 })

@@ -89,6 +89,10 @@ if(tool==='pnpm'){
   if(op==='install') assert.ok(args.includes('--frozen-lockfile'))
   else {
     assert.deepEqual(args,['run','build'])
+    // 真实的 pnpm 见到这个变量只跳过 prebuild，见 tested.test.ts。
+    const tests=process.env.npm_config_enable_pre_post_scripts!=='false'
+    fs.appendFileSync(root+'/builds',(tests?'tested':'reused')+'\\n')
+    if(tests&&fs.existsSync(root+'/flaky')){fs.unlinkSync(root+'/flaky');console.error('not ok 1 - a flaky room test');process.exit(1)}
     if(fs.existsSync(root+'/mode')&&fs.readFileSync(root+'/mode','utf8')==='change')fs.writeFileSync('README.md','changed')
     fs.mkdirSync('dist')
     fs.writeFileSync('dist/index.html','test build')
@@ -199,10 +203,11 @@ switch(op){
   const calls=()=>existsSync(log)?readFileSync(log,'utf8').trim().split('\n'):[]
   const platform=()=>calls().filter(c=>!c.startsWith('local '))
   const writes=()=>platform().filter(c=>!c.endsWith(' release-status'))
+  const builds=()=>readFileSync(join(root,'builds'),'utf8').trim().split('\n')
   const receipt=(target:string)=>readJSON<Receipt>(join(game,'releases',target+'.json'))
   const pin=()=>readJSON<Pin>(join(game,'releases','cover.json'))
   const sent=()=>readFileSync(join(root,'sent'),'utf8').trim().split('\n')
-  return {root,invoke,cli,env,game,ready,writes,platform,receipt,pin,sent,
+  return {root,invoke,cli,env,game,current,ready,writes,platform,builds,receipt,pin,sent,
     captures:()=>existsSync(join(root,'captures'))?readFileSync(join(root,'captures'),'utf8'):'',
     setPhase:(phase:string,target='staging')=>writeFileSync(target==='staging'?mode:mode+'-prod',phase)}
 }
@@ -562,4 +567,165 @@ test('no game is made public before two signed-out players pass the share page c
   writeFileSync(file,JSON.stringify({...record,evidence:older}))
   f.invoke(true)
   assert.deepEqual(f.writes(),sent)
+})
+
+// 仅测试号写进作品档案，转正式号只认 publish --prod。
+const record=(f:ReturnType<typeof fixture>)=>readJSON<Record<string,unknown>>(join(f.game,'game.json'))
+const run=(f:ReturnType<typeof fixture>,exit:number,...args:string[])=>{
+  const r=f.cli(...args)
+  assert.equal(r.status,exit,r.stderr+r.stdout)
+  return {...(r.stdout ? JSON.parse(r.stdout) : {}),stderr:r.stderr}
+}
+
+test('仅测试号的作品只联系测试号，重复发布和续作都不碰正式号，--prod 之后才发正式号',posix,t=>{
+  const f=fixture(t)
+  // 仅测试号不需要也不分配正式号。
+  const prodHome=f.env.CONTENT_RSI_V4_PROD_HOME
+  delete f.env.CONTENT_RSI_V4_PROD_HOME
+  const row=run(f,0,'publish',id,'--staging-only')
+  assert.deepEqual([row.publication,row.stagingOnly,row.releases.staging.status,row.releases.prod],['staging-live',true,'live',null])
+  assert.match(row.stderr,/正式号没有发布.*publish auto-test --prod/)
+  assert.deepEqual(f.platform(),first('staging'))
+  assert.equal(record(f).stagingOnly,true)
+  assert.ok(!existsSync(join(f.game,'releases/official.json')))
+  f.env.CONTENT_RSI_V4_PROD_HOME=prodHome
+  // 不带选项也只核对测试号。
+  assert.equal(run(f,0,'publish',id).publication,'staging-live')
+  writeFileSync(join(f.game,'game.json'),JSON.stringify({...record(f),localOnly:false}))
+  assert.equal(run(f,0,'resume',id).publication,'staging-live')
+  assert.equal(run(f,0,'status',id).publication,'staging-live')
+  assert.ok(f.platform().every(call=>call.startsWith('staging ')))
+  assert.deepEqual(f.writes(),first('staging').slice(0,-1))
+  // 新版本同样只更新测试号。
+  const {stagingOnly}=record(f)
+  f.ready(2)
+  writeFileSync(join(f.game,'game.json'),JSON.stringify({...record(f),stagingOnly}))
+  assert.equal(run(f,0,'publish',id).publication,'staging-live')
+  assert.equal(f.receipt('staging').taskId,'staging-task-2')
+
+  // 正式号中途没有确认，之后不带选项的 publish 接着核对，不再要求重复授权。
+  const before=f.platform().length
+  f.setPhase('in_review','prod')
+  const half=run(f,1,'publish',id,'--prod')
+  assert.deepEqual([half.publication,half.stagingOnly,half.releases.prod.status],['incomplete',undefined,'in_review'])
+  assert.deepEqual(f.platform().slice(before),['staging release-status',...first('prod')])
+  assert.equal(record(f).stagingOnly,false)
+  // 正式号有了回执就不能再改回仅测试号。
+  const calls=f.platform()
+  assert.match(run(f,1,'publish',id,'--staging-only').stderr,/正式号已有发布记录/)
+  assert.deepEqual(f.platform(),calls)
+  f.setPhase('live','prod')
+  assert.equal(f.invoke(true).publication,'live')
+  assert.equal(f.captures(),'1')
+  assert.equal(f.receipt('prod').digest,f.receipt('staging').digest)
+})
+
+test('续作可以改为仅测试号，本地制作的作品发到测试号后解除本地限制',posix,t=>{
+  const f=fixture(t), base=record(f)
+  const save=(extra:object)=>writeFileSync(join(f.game,'game.json'),JSON.stringify({...base,...extra}))
+  // 只做本地的不能靠续作公开。
+  save({localOnly:true,pendingLocalMake:'r1'})
+  assert.match(run(f,1,'resume',id,'--staging-only').stderr,/只做本地成品/)
+  assert.equal(record(f).stagingOnly,undefined)
+  const row=run(f,0,'publish',id,'--staging-only')
+  assert.deepEqual([row.publication,row.localOnly,record(f).pendingLocalMake],['staging-live',false,undefined])
+  rmSync(join(f.game,'releases'),{recursive:true})
+  rmSync(join(f.game,'releases.jsonl'))
+  for(const file of ['staging/state','made-staging'])rmSync(join(f.root,file))
+  // 由队列派发的签收后仍等队列安排，选择已经写好。
+  save({localOnly:false,queue:'0001'})
+  assert.equal(run(f,0,'resume',id,'--staging-only').publication,'local-only')
+  assert.equal(record(f).stagingOnly,true)
+  save({localOnly:false})
+  assert.equal(run(f,0,'resume',id,'--staging-only').publication,'staging-live')
+  assert.ok(f.platform().every(call=>call.startsWith('staging ')))
+})
+
+test('仅测试号的拒绝情形都不联系平台',posix,t=>{
+  const f=fixture(t), base=record(f)
+  assert.match(run(f,1,'publish',id,'--staging-only','--prod').stderr,/只能选一个/)
+  assert.equal(record(f).stagingOnly,undefined)
+  // 测试号目录误配成正式号。
+  f.env.CONTENT_RSI_V4_PROD_HOME=f.env.CONTENT_RSI_V4_STAGING_HOME
+  assert.match(run(f,1,'publish',id,'--staging-only').problem,/测试与正式账号目录必须分开/)
+  f.env.CONTENT_RSI_V4_PROD_HOME=join(f.root,'prod')
+  const save=(extra:object)=>writeFileSync(join(f.game,'game.json'),JSON.stringify({...base,...extra}))
+  save({launchTrial:{runId:'r1',hash:'x',clientHashes:{}}})
+  assert.match(run(f,1,'publish',id,'--staging-only').stderr,/首发实验要在正式号上进行/)
+  save({stagingOnly:true,status:'failed'})
+  assert.match(run(f,1,'publish',id,'--prod').stderr,/还没有验收通过的成品/)
+  assert.equal(record(f).stagingOnly,true)
+  assert.deepEqual(f.platform(),[])
+})
+
+test('仅测试号公开后不登记标签，转正式号后才登记正式号',{skip:posix.skip||tagging.skip},t=>{
+  const f=tagged(t)
+  f.turn('--on','--api',f.api)
+  assert.equal(run(f,0,'publish',id,'--staging-only').tag,undefined)
+  assert.match(run(f,1,'tag',id).stderr,/正式号尚未确认公开/)
+  assert.deepEqual(f.requests(),[])
+  assert.equal(run(f,0,'publish',id,'--prod').tag.status,'synced')
+  assert.deepEqual(f.remote(),['prod-project'])
+})
+
+// 构建前的检查和测试，同一成品只跑一次。
+const checked={scripts:{prebuild:'pnpm --dir server install --prod=false --frozen-lockfile && pnpm typecheck && pnpm test && pnpm lint',build:'vite build'}}
+function scripted(t:TestContext, pkg:object=checked) {
+  const f=fixture(t)
+  writeFileSync(join(f.current,'package.json'),JSON.stringify(pkg))
+  f.ready(1)
+  return f
+}
+
+test('两端共用一次测试结果，换封面重发也沿用，换了成品才重测',posix,t=>{
+  const f=scripted(t)
+  f.invoke(true)
+  assert.deepEqual(f.builds(),['tested','reused'])
+  const manual=join(f.root,'manual.png')
+  writeFileSync(manual,testPng(8,12,{seed:9}))
+  assert.equal(f.cli('cover',id,manual).status,0)
+  f.invoke(true)
+  assert.deepEqual(f.builds().slice(2),['reused','reused'])
+  f.ready(2)
+  f.invoke(true)
+  assert.deepEqual(f.builds().slice(4),['tested','reused'])
+})
+
+test('先发测试号、之后另行转正式号，仍沿用当时的测试结果',posix,t=>{
+  const f=scripted(t)
+  run(f,0,'publish',id,'--staging-only')
+  const row=run(f,0,'publish',id,'--prod')
+  assert.equal(row.publication,'live')
+  assert.match(row.stderr,/沿用本成品 \S+Z 通过的类型检查和测试，只重新构建/)
+  assert.deepEqual(f.builds(),['tested','reused'])
+})
+
+test('测试没通过不留记录，记录损坏或对不上就重测',posix,t=>{
+  const f=scripted(t), file=join(f.game,'releases/tested.json')
+  writeFileSync(join(f.root,'flaky'),'')
+  assert.match(f.invoke(false).problem,/a flaky room test/)
+  assert.ok(!existsSync(file))
+  assert.deepEqual(f.platform(),[])
+  run(f,0,'publish',id,'--staging-only')
+  assert.deepEqual(f.builds(),['tested','tested'])
+  const passed=readJSON<object>(file)
+  for(const bad of ['{',JSON.stringify({...passed,digest:'0'.repeat(64)}),JSON.stringify({...passed,runId:'other'}),JSON.stringify({...passed,node:'v1.0.0'})]){
+    writeFileSync(file,bad)
+    // 正式号的构建失败，不会触达平台，可以反复试。
+    writeFileSync(join(f.root,'flaky'),'')
+    assert.equal(run(f,1,'publish',id,'--prod').publication,'incomplete')
+    assert.equal(f.builds().at(-1),'tested',bad)
+  }
+  assert.ok(f.platform().every(call=>call.startsWith('staging ')))
+  f.invoke(true)
+  assert.equal(f.builds().at(-1),'tested')
+})
+
+test('作品自己加了构建前后的步骤时，两端照旧各跑一整套',posix,t=>{
+  for(const scripts of [{...checked.scripts,prebuild:checked.scripts.prebuild+' && node make-levels.mjs'},{...checked.scripts,postbuild:'node pack.mjs'}]){
+    const f=scripted(t,{scripts})
+    f.invoke(true)
+    assert.deepEqual(f.builds(),['tested','tested'])
+    assert.ok(!existsSync(join(f.game,'releases/tested.json')))
+  }
 })
