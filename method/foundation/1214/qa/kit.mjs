@@ -14,9 +14,10 @@ export const root = process.env.LP_QA_ROOT ? resolve(process.env.LP_QA_ROOT) : d
 // 封存和签收都不收 .screenshots，截图、拼图和日志只留在工作副本。
 export const out = join(root, '.screenshots', 'qa')
 export const languages = ['en-US', 'zh-CN', 'pt-BR', 'es-ES', 'id-ID']
-// 默认手机与工坊验收用同一个视口。四档尺寸只用于 layout 的布局核对。
+// 默认手机与工坊验收用同一个视口。五档尺寸只用于 layout 的布局核对，smallest 是要适配的最小屏幕。
 export const acceptance = [400, 580]
-export const sizes = [[400, 580], [360, 640], [390, 844], [430, 932]]
+export const smallest = [320, 568]
+export const sizes = [[400, 580], [360, 640], [390, 844], [430, 932], smallest]
 // 改完个别语言后复查时，用 LP_QA_LANGUAGES=en-US,pt-BR 只跑其中几种。
 export function chosenLanguages(value = process.env.LP_QA_LANGUAGES) {
   const picked = (value ?? '').split(',').map(s => s.trim()).filter(Boolean)
@@ -133,7 +134,7 @@ export async function open(name, hooks = {}, env = {}) {
     return found
   }
   const kit = {
-    name, hooks, assert, languages: chosen, sizes, url: server.url, endpoint: server.endpoint, link: server.link,
+    name, hooks, assert, languages: chosen, sizes, smallest, url: server.url, endpoint: server.endpoint, link: server.link,
     // 写进这一行结论的补充说明，比如跳过了哪一步。
     note: text => { notes.push(String(text)) },
     notes,
