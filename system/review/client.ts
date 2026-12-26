@@ -6,6 +6,7 @@ import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { reviewProfile } from './cdp.ts'
+import type { Download } from './download.ts'
 
 export const frameCount = {minimum: 1, default: 1, maximum: 16} as const
 export const frameInterval = {minimum: 0.001, default: 0.1} as const
@@ -99,16 +100,22 @@ export async function ensureBroker(path:string, profile:string, signal?:AbortSig
 export type Probe = {title?:string, duration:number, frames:number, subtitles?:string[], login?:boolean}
 // Before any model is called: open the review in the workshop browser, play a few seconds and
 // look at frames across it. Rejects with the reason when the review cannot be watched.
-export const probeReview = (url:string, opts:LookOptions = {}) => look('probe', url, 240000, opts)
+export const probeReview = (url:string, opts:LookOptions = {}) => look<Probe>('probe', url, 240000, opts)
 // The probe command: play the whole review from its first second to its end. The window gives up on
 // a stalled video by itself, so the limit here only has to be longer than any review.
-export const playReview = (url:string, opts:LookOptions = {}) => look('play', url, 24 * 3600 * 1000, opts)
+export const playReview = (url:string, opts:LookOptions = {}) => look<Probe>('play', url, 24 * 3600 * 1000, opts)
+// The download command: save a review the browser cannot play, using the site's cookies in the profile.
+export const downloadReview = (url:string, opts:LookOptions = {}) => look<Download>('download', url, 3600 * 1000, opts)
+
+// The workshop browser itself did not start, which says nothing about the review.
+export const browserDown = (problem:string) =>
+  /未找到 Google Chrome|无法启动(?:工坊浏览器|观看代理)|资料目录正被另一个 Chrome 使用|工坊浏览器正在关闭/.test(problem)
 
 type LookOptions = {profile?:string, signal?:AbortSignal}
-async function look(op:'probe'|'play', url:string, timeout:number, opts:LookOptions) {
+async function look<T>(op:'probe'|'play'|'download', url:string, timeout:number, opts:LookOptions) {
   const profile = opts.profile ?? reviewProfile()
   const client = await ensureBroker(reviewSocket(profile), profile, opts.signal)
-  try { return await client.request<Probe>(op, {url}, timeout) } finally { client.close() }
+  try { return await client.request<T>(op, {url}, timeout) } finally { client.close() }
 }
 
 // login needs the profile to itself: an idle broker closes its Chrome and exits, a busy one refuses.

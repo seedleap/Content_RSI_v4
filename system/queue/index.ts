@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { recoverLock, withLock } from '../workshop/files.ts'
-import { localVideo, reviewLink } from '../workshop/game.ts'
+import { localVideo, reviewLink, reviewLinks } from '../workshop/game.ts'
 import { latest } from '../release/index.ts'
 import { readGame } from '../workshop/ledger.ts'
 import { writer } from '../workshop/progress.ts'
@@ -41,7 +41,10 @@ function outdated(store:Store) {
   return now && store.memory()?.version!==now.id ? {outdated:'正在运行的队列还是更新前的调度。要用新的，先 kill -TERM '+pid+'，再运行 '+command+'queue run --detach，在途制作不受影响'} : {}
 }
 
-// 先核对全部输入再入队。有一条不对就一条也不加，改好后可以整份重来。
+// 同一条视频的长短链算相同输入。更新前入队的可能还是旧写法。
+const same = (input:string) => { try { return reviewLink(input) } catch { return input } }
+
+// 用不了的输入单独列出，其余照常入队。一段文案里有几条链接就加几条。
 function add(store:Store, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{file:{type:'string'},
     'local-only':{type:'boolean'},'staging-only':{type:'boolean'},blind:{type:'boolean'},iap:{type:'boolean'},'no-iap':{type:'boolean'},'no-tag':{type:'boolean'}}})
@@ -53,20 +56,24 @@ function add(store:Store, args:string[]) {
     .map(line => line.trim()).filter(line => line && !line.startsWith('#'))
   const inputs = [...positionals,...listed]
   if (!inputs.length) throw new Error('请给出测评链接或本地视频，或用 --file 指定每行一条的清单')
-  const wrong:string[] = []
+  const rejected:{input:string, problem:string}[] = []
   const ready = inputs.flatMap(raw => {
+    const {links,wrong} = reviewLinks(raw)
+    for (const [input,problem] of wrong) rejected.push({input,problem})
+    if (links.length || wrong.size) return links
     try {
-      const path = /^[a-z][a-z\d+.-]*:/i.test(raw) ? raw : resolve(from,raw)
-      return [localVideo(path) ? path : reviewLink(raw)]
-    } catch (e) { wrong.push(raw.slice(0,120)+'：'+(e as Error).message); return [] }
+      const path = resolve(from,raw)
+      if (localVideo(path)) return [path]
+      throw new Error('没有找到链接或本地视频')
+    } catch (e) { rejected.push({input:raw.slice(0,120),problem:(e as Error).message}); return [] }
   })
-  if (wrong.length) throw new Error('有 '+wrong.length+' 条输入不可用，全部未加入。'+wrong.slice(0,5).join('；'))
+  if (!ready.length) throw new Error('没有可用的输入。'+rejected.slice(0,5).map(r => r.input+'：'+r.problem).join('；'))
   const options:Options = {...(values['local-only'] ? {localOnly:true} : {}),...(values['staging-only'] ? {stagingOnly:true} : {}),...(values.blind ? {blind:true} : {}),...(values['no-iap'] ? {} : {iap:true}),
     ...(values['no-tag'] ? {noTag:true} : {})}
   // 重复执行同一条 add 不会重做，还没做完的相同输入跳过。
-  const waiting = store.list().filter(unfinished), pending = new Set(waiting.map(item => item.input))
+  const waiting = store.list().filter(unfinished), pending = new Set(waiting.map(item => same(item.input)))
   // 跳过的条目沿用原来的选择。原来要双号公开的不能当成已经改为仅测试号。
-  const both = !options.stagingOnly ? [] : waiting.filter(item => ready.includes(item.input) && !item.options.stagingOnly && !item.options.localOnly)
+  const both = !options.stagingOnly ? [] : waiting.filter(item => ready.includes(same(item.input)) && !item.options.stagingOnly && !item.options.localOnly)
   if (both.length) throw new Error('条目 '+both.map(item => item.id).join('、')+' 是相同的输入，加入时没有选仅测试号，全部未加入。请先处理原条目')
   const added:string[] = [], skipped:string[] = [], at = new Date().toISOString()
   for (const input of ready) {
@@ -76,7 +83,7 @@ function add(store:Store, args:string[]) {
   }
   const running = !!writer(store.dir)
   const version = process.env[versionKey]?.split(':')[1]?.slice(0,7)
-  return {added:added.length,items:added,skipped,...(version ? {version} : {}),...outdated(store),running,...(running ? {} : {next:command+'queue run --detach'})}
+  return {added:added.length,items:added,skipped,...(rejected.length ? {rejected} : {}),...(version ? {version} : {}),...outdated(store),running,...(running ? {} : {next:command+'queue run --detach'})}
 }
 
 function report(library:string, store:Store) {
@@ -96,7 +103,8 @@ function report(library:string, store:Store) {
     level:memory?.ramp.level,...(pid && !store.paused() && memory?.hold ? {hold:memory.hold} : {}),config,machine:{freeGB:Math.round(g.freeGB),load:Math.round(g.load*10)/10},
     counts,submittedToday:items.filter(i => i.publish?.day===day(now)).length,
     making:of('starting','making').map(i => ({item:i.id,gameId:i.gameId,pid:i.gameId && writer(join(library,i.gameId)) || undefined,minutes:Math.round((now-(i.startedAt ?? now))/60000),usage:i.usage})),
-    attention:of('held','failed').map(i => ({item:i.id,gameId:i.gameId,state:i.state,problem:i.problem,input:i.gameId ? undefined : i.input,
+    // 编号在派发前就写进条目，没有建成的不列。
+    attention:of('held','failed').map(i => ({item:i.id,gameId:i.gameId && existsSync(join(library,i.gameId)) ? i.gameId : undefined,state:i.state,problem:i.problem,input:i.input,
       next:i.state==='failed' || i.cover ? command+'queue retry '+i.id : command+(i.publish ? 'status ' : 'play ')+i.gameId})),
     ...(untagged.length ? {untagged} : {}),
     // 仅测试号已公开，转不转正式号由用户决定，不给 next。

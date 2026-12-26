@@ -9,6 +9,7 @@ import { readGame } from '../workshop/ledger.ts'
 import { background, writer } from '../workshop/progress.ts'
 import { needsDecision } from '../workshop/resume.ts'
 import { safeLine, type Report } from '../workshop/runtime.ts'
+import { browserDown } from '../review/client.ts'
 import { latest } from '../release/index.ts'
 import { readPin } from '../release/pin.ts'
 import { local, versionKey } from '../version.ts'
@@ -34,6 +35,8 @@ export type Deps = {
 // 模型用量到顶时再试也没有意义，只会空耗。
 export const limited = (problem='') =>
   /usage limit|rate.?limit|limit (?:reached|exceeded|will reset)|(?:hit|reached) your .{0,24}limit|quota|credit balance|insufficient credits|\b(?:http|status|error)[ :]*429\b|限额|额度/i.test(problem)
+// 这一条视频自己看不了，与环境和模型用量无关。网站的限流报错也会写着 429。
+const unwatchable = (problem:string) => problem.startsWith('测评无法观看：') && !browserDown(problem)
 const inGB = (mb:number) => mb*2**20/1e9
 export const strainOf = (g:Omit<Gauge,'lately'>, c:Config) =>
   g.freeGB<c.memory ? '可用内存 '+Math.round(g.freeGB)+' GB，低于 '+c.memory+' GB'
@@ -125,7 +128,9 @@ export function createRunner(library:string, store:Store, deps:Deps) {
 
   function again(item:Item, reason:string|undefined, free=false) {
     const problem = safeLine(reason || '制作没有完成'), state = ours(item) ? 'retry' : 'waiting'
-    if (limited(problem)) {
+    // make 已经试过观看和下载，直接列给人，不再反复访问网站。
+    if (unwatchable(problem) && !ours(item)) return fail(item,problem)
+    if (limited(problem) && !unwatchable(problem)) {
       pause('limit','模型用量到顶：'+problem)
       return save(item,{state,problem,nextAt:undefined})
     }
@@ -139,7 +144,8 @@ export function createRunner(library:string, store:Store, deps:Deps) {
   function fail(item:Item, problem:string) {
     note(item,'失败：'+problem)
     save(item,{state:'failed',problem})
-    strike('make',problem)
+    // 几条视频连着看不了，不影响其余的。
+    if (!unwatchable(problem)) strike('make',problem)
   }
 
   async function start(item:Item) {
