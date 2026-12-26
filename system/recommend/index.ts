@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { noRevision } from '../revision.ts'
-import { gamePath, readJSON, recoverLock, repo, withLock, writeJSON } from '../workshop/files.ts'
+import { gamePath, home, readJSON, recoverLock, withLock, writeJSON } from '../workshop/files.ts'
 import { now, readGame } from '../workshop/ledger.ts'
 import { configureAccounts, recommendationAccounts } from '../release/accounts.ts'
 import { latest, type Receipt } from '../release/index.ts'
@@ -32,7 +32,7 @@ class NotSubmitted extends Error {}
 // 后台的登录和传输都由本机推荐工具负责，这里只交出它的位置和所需环境。
 export function adminTool() {
   const {PATH,HOME,LANG,LOOPIT_OPS_DATA_DIR,LOOPIT_PROFILES_DIR,CONTENT_RSI_V4_EXPLORE_CONFIG}=process.env
-  const script=process.env.CONTENT_RSI_V4_EXPLORE_TOOL ?? join(repo,'.Content_RSI_v4/tools/explore_pid_queue.py')
+  const script=process.env.CONTENT_RSI_V4_EXPLORE_TOOL ?? join(home,'.Content_RSI_v4/tools/explore_pid_queue.py')
   check(isAbsolute(script) && existsSync(script),'未找到推荐工具，请设置 CONTENT_RSI_V4_EXPLORE_TOOL 的绝对路径')
   const tool=realpathSync(script)
   regular(tool,'推荐工具')

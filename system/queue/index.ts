@@ -14,6 +14,7 @@ import type { Report } from '../workshop/runtime.ts'
 import { readTag } from '../recommend/tag.ts'
 import { gauge } from './gauge.ts'
 import { ceiling } from './ramp.ts'
+import { adopt, local, versionKey } from '../version.ts'
 import { createRunner, day, serve, strainOf } from './run.ts'
 import { openStore, unfinished, type Config, type Item, type Options, type Store } from './store.ts'
 
@@ -32,6 +33,12 @@ function ensureStagingOnly(store:Store) {
   const pid = writer(store.dir)
   if (pid && !store.memory()?.stagingOnly) throw new Error('正在运行的队列（进程 '+pid+'）还是旧版本，不认识仅测试号，会照旧发到正式号。'+
     '请先用 kill -TERM '+pid+' 停止它，再运行 '+command+'queue run --detach，然后重试。在途制作不受影响')
+}
+
+// 作品各用自己的版本，调度器本身用启动时的代码。主目录更新后要重启它才用得上新的调度，不重启也不影响已入队的作品。
+function outdated(store:Store) {
+  const pid = writer(store.dir), now = pid ? local() : undefined
+  return now && store.memory()?.version!==now.id ? {outdated:'正在运行的队列还是更新前的调度。要用新的，先 kill -TERM '+pid+'，再运行 '+command+'queue run --detach，在途制作不受影响'} : {}
 }
 
 // 先核对全部输入再入队。有一条不对就一条也不加，改好后可以整份重来。
@@ -65,10 +72,11 @@ function add(store:Store, args:string[]) {
   for (const input of ready) {
     if (pending.has(input)) { skipped.push(input); continue }
     pending.add(input)
-    added.push(store.add(input,options,at).id)
+    added.push(store.add(input,options,at,process.env[versionKey]).id)
   }
   const running = !!writer(store.dir)
-  return {added:added.length,items:added,skipped,running,...(running ? {} : {next:command+'queue run --detach'})}
+  const version = process.env[versionKey]?.split(':')[1]?.slice(0,7)
+  return {added:added.length,items:added,skipped,...(version ? {version} : {}),...outdated(store),running,...(running ? {} : {next:command+'queue run --detach'})}
 }
 
 function report(library:string, store:Store) {
@@ -83,7 +91,7 @@ function report(library:string, store:Store) {
   const counts:Record<string,number> = {}
   for (const i of items) counts[i.state] = (counts[i.state] ?? 0)+1
   return {
-    running:!!pid,pid:pid || undefined,paused:store.paused(),strain:strainOf(g,config),
+    running:!!pid,pid:pid || undefined,...outdated(store),paused:store.paused(),strain:strainOf(g,config),
     ...(memory?.coverAt && memory.coverAt>now ? {coverAt:new Date(memory.coverAt).toISOString()} : {}),
     level:memory?.ramp.level,...(pid && !store.paused() && memory?.hold ? {hold:memory.hold} : {}),config,machine:{freeGB:Math.round(g.freeGB),load:Math.round(g.load*10)/10},
     counts,submittedToday:items.filter(i => i.publish?.day===day(now)).length,
@@ -134,7 +142,7 @@ async function run(library:string, store:Store, args:string[], signal:AbortSigna
 
 // 队列在运行时交给它处理，没在运行就当场改。
 async function ask(library:string, store:Store, op:'drop'|'retry', args:string[]) {
-  const {values,positionals:ids} = parseArgs({args,allowPositionals:true,options:op==='retry' ? {'staging-only':{type:'boolean'}} : {}})
+  const {values,positionals:ids} = parseArgs({args,allowPositionals:true,options:op==='retry' ? {'staging-only':{type:'boolean'},latest:{type:'boolean'}} : {}})
   const stagingOnly = 'staging-only' in values
   const known = new Map(store.list().map(i => [i.id,i]))
   if (!ids.length) throw new Error('请给出队列条目号，用 queue status 查看')
@@ -152,7 +160,13 @@ async function ask(library:string, store:Store, op:'drop'|'retry', args:string[]
       if (readGame(dir).stagingOnly===false) throw new Error('条目 '+id+' 已用 publish --prod 转正式号，要改回请用 publish '+gameId+' --staging-only')
     }
   }
-  for (const item of ids) store.request({op,item,...(stagingOnly ? {stagingOnly:true as const} : {})})
+  const version = 'latest' in values ? process.env[versionKey] : undefined
+  if ('latest' in values && !version) throw new Error('--latest 要用 npm run -s v4 -- 运行')
+  if (version) for (const id of ids) {
+    const {gameId} = known.get(id)!, [mark,commit] = version.split(':')
+    if (gameId && existsSync(join(library,gameId))) await adopt(join(library,gameId),{id:mark,commit})
+  }
+  for (const item of ids) store.request({op,item,...(stagingOnly ? {stagingOnly:true as const} : {}),...(version ? {version} : {})})
   if (!writer(store.dir)) {
     recoverLock(store.dir)
     await withLock(store.dir,async () => createRunner(library,store,

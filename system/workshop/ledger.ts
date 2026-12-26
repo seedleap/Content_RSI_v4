@@ -42,6 +42,8 @@ export type Game = {
   merged?:true,
   // 建档时或发布时用 --no-tag 关闭，公开后不自动登记到标签队列。
   noTag?:true,
+  // 本作固定使用的工坊版本，从建档到双号公开。没有的用主目录现行代码。
+  version?:{id:string,commit:string},
   // 由批量队列派发时的队列条目。签收后由队列安排发布，制作进程自己不发。
   queue?:string,
   blind?:BlindRecord

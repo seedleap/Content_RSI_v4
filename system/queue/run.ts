@@ -11,6 +11,7 @@ import { needsDecision } from '../workshop/resume.ts'
 import { safeLine, type Report } from '../workshop/runtime.ts'
 import { latest } from '../release/index.ts'
 import { readPin } from '../release/pin.ts'
+import { local, versionKey } from '../version.ts'
 import { gauge, usage, type Gauge } from './gauge.ts'
 import { drained, observe, paced, perGame, rested, restore, roomFor, slipped } from './ramp.ts'
 import type { Config, Item, Memory, Pause, Store } from './store.ts'
@@ -152,7 +153,8 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     const {localOnly,blind,iap,noTag} = item.options
     const reply = await deps.call(resuming ? ['resume',item.gameId!,...scope(item,true),'--detach'] :
       ['make',item.input,'--id',item.gameId!,'--queue',item.id,'--detach',
-        ...(localOnly ? ['--local-only'] : []),...scope(item,false),...(blind ? ['--blind'] : []),iap ? '--iap' : '--no-iap',...(noTag ? ['--no-tag'] : [])],item.id+'-start')
+        ...(localOnly ? ['--local-only'] : []),...scope(item,false),...(blind ? ['--blind'] : []),iap ? '--iap' : '--no-iap',...(noTag ? ['--no-tag'] : [])],item.id+'-start',
+      !resuming && item.version ? {[versionKey]:item.version} : undefined)
     if (reply.stopped) return
     if (ours(item)) return save(item,{state:'making'})
     if (existsSync(dirOf(item))) {
@@ -286,7 +288,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
   }
   function requests() {
     load()
-    for (const {op,item:id,stagingOnly} of store.take()) {
+    for (const {op,item:id,stagingOnly,version} of store.take()) {
       const item = items.get(id)
       if (!item) continue
       if (op==='drop' && !['publishing','live','done'].includes(item.state)) { note(item,'移出队列'); save(item,{state:'dropped'}) }
@@ -294,6 +296,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
         note(item,'人工要求重试')
         item.state = 'waiting'
         if (stagingOnly) item.options = {...item.options,stagingOnly}
+        if (version) item.version = version
         // 返修后仍未通过的直接续办，先复验再返修一次。其余已建档的先按作品记录判断。
         const state = !ours(item) ? 'waiting' : needsDecision(dirOf(item),readGame(dirOf(item))) ? 'retry' : 'making'
         save(item,{state,retries:0,nextAt:undefined,problem:undefined,cover:undefined,
@@ -418,6 +421,7 @@ export async function serve(library:string, store:Store, signal:AbortSignal, log
   store.ready()
   const every = Number(process.env.CONTENT_RSI_V4_QUEUE_TICK_MS) || 15*1000
   const runner = createRunner(library,store,{call:caller(store,signal),gauge,usage,now:Date.now,log})
+  runner.memory.version = local()?.id
   while (!signal.aborted) {
     // 一次读写失败不该让整夜的队列停下。
     try { runner.tick() } catch (e) { log('本轮调度出错，稍后再试：'+safeLine(String((e as Error)?.message ?? e))) }

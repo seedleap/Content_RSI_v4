@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
+import { home as mainRoot } from '../workshop/files.ts'
 import { cleanEnv } from '../workshop/runtime.ts'
 
 // Strip shell proxy variables for the workshop's own review Chrome so site traffic uses normal
@@ -17,7 +18,7 @@ export function reviewBrowserEnv(source: Record<string, string | undefined> = cl
 // The workshop's own browser profile, apart from the user's everyday Chrome. Logins
 // made with `login` and the sites' own cookie refreshes are kept here by Chrome itself.
 export function reviewProfile() {
-  return resolve(process.env.CONTENT_RSI_V4_REVIEW_PROFILE?.trim() || join(import.meta.dirname, '../../.Content_RSI_v4/review-browser'))
+  return resolve(process.env.CONTENT_RSI_V4_REVIEW_PROFILE?.trim() || join(mainRoot, '.Content_RSI_v4/review-browser'))
 }
 
 // Google Chrome rather than Chromium, because review sites need its H.264 and AAC decoders.

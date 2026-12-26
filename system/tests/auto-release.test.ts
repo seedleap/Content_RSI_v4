@@ -591,9 +591,12 @@ test('仅测试号的作品只联系测试号，重复发布和续作都不碰�
   f.env.CONTENT_RSI_V4_PROD_HOME=prodHome
   // 不带选项也只核对测试号。
   assert.equal(run(f,0,'publish',id).publication,'staging-live')
-  writeFileSync(join(f.game,'game.json'),JSON.stringify({...record(f),localOnly:false}))
+  // 固定的工坊版本留到双号都公开，只发了测试号时不放开。
+  const version={id:'0123456789ab',commit:'c'.repeat(40)}
+  writeFileSync(join(f.game,'game.json'),JSON.stringify({...record(f),localOnly:false,version}))
   assert.equal(run(f,0,'resume',id).publication,'staging-live')
   assert.equal(run(f,0,'status',id).publication,'staging-live')
+  assert.deepEqual(record(f).version,version)
   assert.ok(f.platform().every(call=>call.startsWith('staging ')))
   assert.deepEqual(f.writes(),first('staging').slice(0,-1))
   // 新版本同样只更新测试号。

@@ -1,7 +1,7 @@
 import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, rmdirSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
-import { assertDigest, repo, sha } from './files.ts'
+import { assertDigest, home, sha } from './files.ts'
 import { logState, type Game } from './ledger.ts'
 
 // 草稿放在用户目录，重启和系统清理临时文件都不会带走它。目录名不透露作品和底座。
@@ -12,7 +12,7 @@ const real=(path:string)=>existsSync(path)?realpathSync(path):resolve(path)
 // snapshot. Derive the directory from the run, never from a user-supplied path.
 function location(dir:string,g:Game,parent=drafts()) {
   const base=real(parent)
-  for(const root of [realpathSync(repo),dirname(realpathSync(dir))]){
+  for(const root of [realpathSync(home),dirname(realpathSync(dir))]){
     if(base===root || base.startsWith(root+sep))throw new Error('首轮工作区必须位于仓库与游戏库之外，请检查草稿目录')
   }
   const key=sha(realpathSync(dir)+'\n'+g.run.runId)

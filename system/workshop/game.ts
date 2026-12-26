@@ -1,7 +1,7 @@
 import { constants, copyFileSync, realpathSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { assertDigest, copySource, digestSource, nextGameId, validGame } from './files.ts'
+import { assertDigest, copySource, digestSource, nextGameId, validGame, version } from './files.ts'
 import { checkHash, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
 import { installBase, restorePinned } from './foundation.ts'
 import { foundationFor, keepFoundation } from './ownFoundation.ts'
@@ -68,6 +68,7 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,loca
     if(opts.merged)g.merged=true
     if(opts.noTag)g.noTag=true
     if(opts.queue)g.queue=opts.queue
+    if(version)g.version={id:version.id,commit:version.commit}
     logState(temp,g,'started')
     renameSync(temp,dir)
     return g
