@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs'
 import { freemem, loadavg, totalmem } from 'node:os'
 import { children, cwdIn, folders, rows } from '../workshop/processes.ts'
 
-export type Gauge = {freeGB:number, load:number}
+// load 是 5 分钟平均负载，lately 是 1 分钟的。
+export type Gauge = {freeGB:number, load:number, lately:number}
 const GB = 1e9
 // macOS 的空闲页不含可随时回收的文件缓存，按总内存减去应用、联动和压缩内存估算。
 export function availableGB(text?:string) {
@@ -19,8 +20,11 @@ export function availableGB(text?:string) {
   } catch { /* 用系统给的空闲值 */ }
   return freemem()/GB
 }
-// 负载取 5 分钟平均，短暂的尖峰不算。
-export const gauge = ():Gauge => ({freeGB:availableGB(),load:loadavg()[1]})
+// 停派看 5 分钟平均，短暂的尖峰不算。加款还要看 1 分钟的，刚加的几款三分钟内在 5 分钟平均里还显不出一半。
+export const gauge = ():Gauge => {
+  const [lately,load] = loadavg()
+  return {freeGB:availableGB(),load,lately}
+}
 
 export type Running = {id:string, work?:string, pid?:number}
 // 每款正在用的内存和核数：制作进程的整棵树，加上在本作工作目录里的会话及其子进程。共用的看片浏览器不计入。

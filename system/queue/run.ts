@@ -35,12 +35,12 @@ export type Deps = {
 export const limited = (problem='') =>
   /usage limit|rate.?limit|limit (?:reached|exceeded|will reset)|(?:hit|reached) your .{0,24}limit|quota|credit balance|insufficient credits|\b(?:http|status|error)[ :]*429\b|限额|额度/i.test(problem)
 const inGB = (mb:number) => mb*2**20/1e9
-export const strainOf = (g:Gauge, c:Config) =>
+export const strainOf = (g:Omit<Gauge,'lately'>, c:Config) =>
   g.freeGB<c.memory ? '可用内存 '+Math.round(g.freeGB)+' GB，低于 '+c.memory+' GB'
     : g.load>c.load ? '负载 '+g.load.toFixed(1)+'，超过 '+c.load : undefined
 // 画封面和发布各能同时进行几款。封面在云端画，截图另有名额，只看内存。发布还有 Creator 在本机的检查和构建，
 // 负载高时减半。至少留两款，否则制作一直很忙时会永远轮不到发布。
-export function lanes(g:Gauge, c:Config) {
+export function lanes(g:Omit<Gauge,'lately'>, c:Config) {
   const few = Math.min(2,c.publish)
   if (g.freeGB<c.memory) return {draw:few,send:few}
   return {draw:c.publish,send:g.load>c.load ? Math.max(few,Math.ceil(c.publish/2)) : c.publish}
@@ -359,14 +359,13 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     // 续办优先。
     const next = due('retry')[0] ?? due('waiting')[0]
     const g = deps.gauge(), strain = strainOf(g,config), {ramp} = memory
-    const peaks = all.filter(i => i.signedAt && i.usage).sort((a,b) => a.signedAt!-b.signedAt!).map(i => inGB(i.usage!.memoryMB))
-    const each = perGame(peaks,making.map(i => inGB(i.usage?.memoryMB ?? 0)))
+    const each = perGame(making.flatMap(i => using.get(i.id) ?? []))
     const room = roomFor(g.freeGB,config.memory,each,making.map(i => using.get(i.id) ?? 0))
     const waiting = !!next && !store.paused()
-    const full = shift(() => observe(ramp,{strain,load:g.load,limit:config.load,running:making.length,waiting,room,max:config.max,now}))
-    if (!all.some(i => ['waiting','retry','starting','making'].includes(i.state))) rested(ramp)
+    const full = shift(() => observe(ramp,{strain,load:Math.max(g.load,g.lately),limit:config.load,running:making.length,waiting,room,max:config.max,now}))
+    if (!all.some(i => ['waiting','retry','starting','making'].includes(i.state))) shift(() => rested(ramp,config.max,now))
     memory.hold = !waiting ? undefined : full ?? (room ? undefined
-      : '可用内存 '+Math.round(g.freeGB)+' GB，留出底线和在途作品还会用到的部分后，不够再开一款（按 '+each.toFixed(1)+' GB）')
+      : '可用内存 '+Math.round(g.freeGB)+' GB，留出底线和在途作品的预留后，不够再开一款（按 '+each.toFixed(1)+' GB）')
 
     const held = store.paused()
     if (held?.kind==='limit') probe(held,next,!strain && room>0)
