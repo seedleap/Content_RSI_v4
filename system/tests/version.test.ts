@@ -176,6 +176,7 @@ test('commands reach the pinned version intact, with its exit code and a forward
   const {commit,make,v4,argv,main,env,game} = workshop(t)
   commit({'system/cli.ts':`const [command,...rest] = process.argv.slice(2)
 if (command==='play') { process.once('SIGTERM',() => { console.log('stopped'); process.exit(130) }); setInterval(() => {},1000); console.log('up') }
+else if (command==='wait') process.kill(process.pid,'SIGKILL')
 else { console.log(JSON.stringify([command,...rest,process.env.CONTENT_RSI_V4_VERSION ?? null])); process.exitCode = 7 }
 `})
   const made = make(one)
@@ -193,5 +194,7 @@ else { console.log(JSON.stringify([command,...rest,process.env.CONTENT_RSI_V4_VE
   child.kill('SIGTERM')
   assert.deepEqual(await once(child,'exit'),[130,null])
   assert.match(out,/stopped/)
+  // 那一版的进程被强行结束时，入口也以同一信号结束。
+  assert.equal(spawnSync(process.execPath,[...argv,'wait',one],{cwd:main,env}).signal,'SIGKILL')
   assert.equal(basename(version.home),'main')
 })

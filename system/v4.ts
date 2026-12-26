@@ -58,10 +58,17 @@ try {
     // Ctrl+C 和关终端由系统直接发给整组，这里只等它收尾。单独发来的 TERM 转交过去。
     for (const event of ['SIGINT','SIGHUP'] as const) process.on(event,() => {})
     process.on('SIGTERM',() => child.kill('SIGTERM'))
-    process.exitCode = await new Promise<number>((ok,fail) => {
+    const ended = await new Promise<{code:number|null, signal:NodeJS.Signals|null}>((ok,fail) => {
       child.once('error',fail)
-      child.once('close',(code,signal) => ok(code ?? (signal ? 130 : 1)))
+      child.once('close',(code,signal) => ok({code,signal}))
     })
+    // 被信号结束的照样以同一信号结束，调用方看到的和直接运行一样。
+    if (ended.signal) {
+      process.removeAllListeners(ended.signal)
+      process.kill(process.pid,ended.signal)
+      await new Promise(() => setTimeout(() => {},1000))
+    }
+    process.exitCode = ended.code ?? 1
   }
 } catch (e) {
   process.exitCode = 1
