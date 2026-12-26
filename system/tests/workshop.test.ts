@@ -572,14 +572,14 @@ test('a changed foundation file is restored before the checks and costs no repai
   assert.match(prompts[2],/工坊已把 src\/events\.ts 恢复为 1214 原版.*build failed/)
   assert.equal(readFileSync(join(dir,'current','src/events.ts'),'utf8'),original)
 })
-test('分步制作首轮把完整测试留到后面，接入轮等自测结果再交付，一步到位两段都不带',()=>{
+test('分步制作首轮以商品设计建议收尾，接入轮等自测结果再交付，一步到位两段都不带',()=>{
   const text=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8').replaceAll('\r\n','\n')
-  const later='不做二维码，完整测试留到后面。'
+  const products='适合本作玩法时优先做出极具吸引力的新用户礼包、数值成长和抽卡，其余商品样式和数量不限，根据游戏内容和特有玩法自由发挥。'
   const wait='回复一结束就算交付，后台还在跑的检查不会再等。改完最后一处后完整自测一遍，等结果都出来再收尾。'
-  assert.ok(text('create').endsWith(later+'\n'))
+  assert.ok(text('create').endsWith(products+'\n'))
   assert.ok(text('integrate').split('# 交付\n')[1].split('\n# ')[0].includes('\n\n'+wait+'\n\n'))
-  assert.deepEqual([text('create').includes(wait),text('integrate').includes(later)],[false,false])
-  assert.deepEqual([later,wait].map(part=>text('merged').includes(part)),[false,false])
+  assert.deepEqual([text('create').includes(wait),text('integrate').includes(products)],[false,false])
+  assert.deepEqual([products,wait].map(part=>text('merged').includes(part)),[false,false])
 })
 test('a merged round one carries the shop request, the two-round one keeps it for integration',t=>{
   const {root}=setup(t)
@@ -591,7 +591,7 @@ test('a merged round one carries the shop request, the two-round one keeps it fo
     const {prompt,work}=instructions(dir,g)
     assert.equal(ask.test(prompt),merged)
     const goal=merged?'做一个能让我玩一个小时的游戏':'做一个能让用户玩一个小时的游戏'
-    const shop=merged?'加上商业化入口，商品形式不限':'加上商业化入口，商品样式和数量不限'
+    const shop=merged?'加上商业化入口，商品形式不限':'加上商业化入口，与局内金币区分'
     for(const part of [goal,'不要开屏和开始界面',shop])assert.ok(prompt.includes(part),part)
     assert.equal(prompt.includes('没有另外写明开启内购时，点击直接在游戏内生效，不接真实商店，不创建 public/commerce.json'),merged)
     assert.equal(existsSync(join(work,'loopit')),merged)
