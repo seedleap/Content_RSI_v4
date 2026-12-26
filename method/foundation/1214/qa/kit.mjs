@@ -121,9 +121,7 @@ export async function open(name, hooks = {}, env = {}) {
   const channel = process.env.LP_QA_BROWSER || 'chrome'
   const browser = await chromium.launch({
     ...(channel === 'bundled' ? {} : { channel }),
-    // 最后一项只为分享页替身：它用线上域名，默认不许内嵌本机地址。线上的游戏也在公网，没有这层限制。
-    args: ['--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
-      '--disable-features=LocalNetworkAccessChecks'],
+    args: ['--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'],
   }).catch(async error => { await server.close(); throw error })
   const pages = new Set(), problems = new WeakMap(), matches = new WeakMap(), rooms = new Set(), notes = []
   const box = async (page, target) => {
@@ -162,6 +160,8 @@ export async function open(name, hooks = {}, env = {}) {
       const page = await kit.phone({ height: acceptance[1] + bar, ...options }), game = inside(page), context = page.context()
       const uid = String(randomInt(2000000000, 3000000000)), rooms = []
       await context.addInitScript(guestFrame, project)
+      // 替身用线上域名，浏览器默认不许它内嵌本机地址。只给它授权，不加启动参数：同名参数会顶掉 Playwright 自带的，关浏览器时会偶尔卡死。
+      await context.grantPermissions(['local-network-access'], { origin: shareOrigin })
       // 分享页在本机应答。平台域名里只放行静态资源，接口一律不访问。
       await context.route(url => /(^|\.)loopit\.(me|com\.cn)$/.test(url.hostname) && !url.hostname.startsWith('cdn'), route =>
         route.request().url().startsWith(shareOrigin + '/game/') ? route.fulfill({ contentType: 'text/html', body: sharePage({ game: server.url, uid }) }) : route.abort())

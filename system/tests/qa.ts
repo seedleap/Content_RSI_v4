@@ -27,6 +27,7 @@ export default {
 `
 // 通用套件之外的玩法检查由作品自己写。这里用多指接口、里程碑事件和宿主语言代表这类检查。
 const own = `export default async function pair(kit) {
+  setInterval(() => {}, 1000) // 得出结论后不肯退出，仍要按结论算通过。
   const page = await kit.enter(await kit.phone({ locale: 'id-ID' }))
   const box = await page.locator('[data-probe-tap]').boundingBox()
   const touch = await kit.fingers(page)
