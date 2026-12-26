@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { CommandFailure, diagnosticOf, shortReason, uncertainUpload, validationDiagnostic, type Diagnostic } from '../release/diagnostics.ts'
-import { commands } from '../release/loopit.ts'
+import { CommandFailure, diagnosticOf, disrupted, shortReason, uncertainUpload, validationDiagnostic, type Diagnostic } from '../release/diagnostics.ts'
+import { commands, installEnv } from '../release/loopit.ts'
 
 function fake(t:TestContext) {
   const root=mkdtempSync(join(tmpdir(),'release-test-private-'))
@@ -153,4 +153,38 @@ test('只对结果未明的上传进入提交核对，明确拒绝优先于含�
   assert.equal(may({reason:'validation',exitCode:1}),false)
   assert.equal(may({reason:'network',exitCode:1,rejected:true}),false)
   assert.equal(may({}),false)
+})
+
+test('失败说明断在 Creator 的哪一步，能否在原交付里再试，以及是不是平台或网络的问题',()=>{
+  const read=(command:string,stderr:string,ms=9)=>safe(new CommandFailure('loopit',command,ms,{code:1,stderr}))
+  const cut=read('publish','Tool call /tools/request failed: tool_unavailable - fetch failed\nloopit: fetch failed')
+  assert.deepEqual([cut.stage,cut.again,cut.reason,cut.detail],['request','upload','network','Tool call /tools/request failed: tool_unavailable - fetch failed'])
+  assert.equal(read('publish','Tool call /tools/request failed: tool_unavailable - Upload of public/a.png failed (503). Run the command again.').again,'upload')
+  const wait=read('deploy-colyseus','loopit: fetch failed',404312)
+  assert.deepEqual([wait.stage,wait.again,wait.reason],[undefined,'wait','stalled'])
+  // 看不出断在哪里、发布命令可能已发出，或文件本身有问题时都不能立刻再试。
+  for(const [command,text,ms] of [
+    ['deploy-colyseus','loopit: fetch failed',9],['publish','loopit: fetch failed',404312],['deploy-dock','loopit: fetch failed',404312],
+    ['publish','Tool call /tools/finish failed: tool_unavailable - fetch failed',9],['publish','Tool call /tools/request failed: NETWORK - Loopit could not be reached (ECONNRESET).',9],
+    ['publish','Tool call /tools/request failed: tool_unavailable - Upload of public/a.png failed (403).',9],
+    ['deploy-colyseus','loopit: fetch failed\nTool call /tools/bootstrap failed: NETWORK - x',404312],
+  ] as const)assert.equal(read(command,text,ms).again,undefined,command+text)
+  for(const text of ['loopit: fetch failed','loopit: Loopit could not be reached (ECONNRESET). (NETWORK)','loopit: Dock health check failed (HTTP 503)',
+    'loopit: This tool call reached its time limit.','loopit: The API Key was refused. It may be revoked or expired.','Loopit Creator must be upgraded'])
+    assert.equal(disrupted(read('deploy-dock',text)),true,text)
+  for(const text of ['loopit: HTTP 409 (PROJECT_BUSY)','loopit: source_changed','loopit: The game declares an unsupported room','loopit: HTTP 400'])
+    assert.equal(disrupted(read('deploy-dock',text)),false,text)
+  assert.equal(disrupted(safe(new CommandFailure('loopit','publish',9,undefined,'interrupted'))),false)
+  assert.equal(disrupted(safe(new CommandFailure('loopit','publish',9,undefined,'timeout'))),true)
+  assert.equal(shortReason('open /tools/request/private failed'),'open … failed')
+})
+
+test('Creator 重新构建时用共用的包缓存，别的步骤不带',{skip:process.platform==='win32'},async t=>{
+  const root=mkdtempSync(join(tmpdir(),'release-store-')), tool=join(root,'tool')
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  writeFileSync(tool,`#!${process.execPath}
+console.log(JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([k])=>k.startsWith('npm_config_')))))`,{mode:0o700})
+  const call=commands(root,root,undefined,tool).call
+  for(const name of ['deploy-colyseus','publish'])assert.deepEqual(JSON.parse(await call(root,name)),installEnv(),name)
+  for(const name of ['deploy-dock','release-status'])assert.deepEqual(JSON.parse(await call(root,name)),{},name)
 })

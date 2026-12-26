@@ -1,6 +1,6 @@
 import { lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { notReady } from './diagnostics.ts'
+import { disrupted, notReady } from './diagnostics.ts'
 import type { Receipt } from './index.ts'
 import { check, id, parse, project, regular, verifyReceipt, type commands } from './loopit.ts'
 
@@ -44,11 +44,23 @@ export function interrupted(r:Receipt | undefined) {
     (r.step==='deploy-colyseus'||r.step==='deploy-dock'||r.step==='publish')
 }
 
-// 首发还没有公开版本。核实平台空闲且没有提交后，同一成品可以在原项目自动重传一次。
+// 确定没有发出发布命令，平台上不可能有这次的提交：停在部署阶段，或发布前直传文件时就断了。
+// 工具报出原因不明的错误时不算，多半是作品自己的问题，重复上传没有用。
+export function unpublished(r:Receipt):boolean {
+  const d=r.diagnostic
+  if(d?.reason==='command' && !disrupted(d))return false
+  return r.step==='deploy-colyseus' || r.step==='deploy-dock' || (r.step==='publish' && d?.again==='upload')
+}
+// 发布命令可能已经发出的，只重传一次。确定没有发出的不占这次机会，每次仍要先核实。
+export function mayResend(r:Receipt):boolean {
+  return !r.charged || unpublished(r)
+}
+// 首发还没有公开版本。核实平台空闲且没有提交后，同一成品可以在原项目自动重传。
 // 进程被强行结束时来不及写结论，只留下 pending，按结果未知同样处理。
+// 没有 resends 的 used 是旧版留下的，看不出上次断在哪里，仍按只能重传一次处理。
 export function mayRepeat(r:Receipt | undefined):boolean {
-  return !!r && interrupted(r) && r.baseTaskId===null &&
-    (r.repeat==='allowed' || (r.status==='pending' && !r.repeat && !r.resumeBlocked))
+  return !!r && interrupted(r) && r.baseTaskId===null && (r.repeat==='allowed' ||
+    (r.status==='pending' && !r.resumeBlocked && (!r.repeat || (r.resends!==undefined && mayResend(r)))))
 }
 // 平台在写入前拒绝了首发送审，原任务已经提交完整，只需再送审同一任务。
 export function maySubmit(r:Receipt | undefined):boolean {

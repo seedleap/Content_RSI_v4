@@ -7,6 +7,7 @@ const reasons = {
   timeout: '达到工坊执行时限',
   upgrade: '需要升级本机 Loopit CLI',
   network: '网络连接异常',
+  stalled: '在本机等 Creator 自己的回应超过 300 秒',
   command: '执行失败',
   signalled: '进程被信号终止',
   invalidResponse: '工具回执不是有效的 JSON 对象',
@@ -19,6 +20,11 @@ export type Diagnostic = {
   detail?:string
   // 工具已明确拒绝，或本机没能执行。这次上传不会有提交。
   rejected?:true
+  // Creator 内部请求断在哪一步。只有这三个固定名称，不含地址和参数。
+  stage?:'bootstrap'|'request'|'finish'
+  // 在原交付里立刻再试是安全的。upload 是发布前直传文件时断线，发布命令还没有发出。
+  // wait 是部署房间时本机先等超时，同一构建可以重复登记。
+  again?:'upload'|'wait'
   // 停在 Creator 的本机检查，部署请求还没有发出。没有这个标记的失败，结果都按未知处理。
   unsent?:Unsent
   releaseResult?:ReleaseResult
@@ -35,7 +41,7 @@ const hidden:[RegExp,string][] = [
   [/\b[a-z][a-z\d+.-]*:\/\/\S+/gi,'…'],
   [/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g,'…'],
   [/(?<!\w)(["'`]).*?(?:\1|$)|“[^”]*”|「[^」]*」/g,'…'],
-  [/(?<![\w@.…-])(?:~|\.{1,2})?(?:\/[^\s/:;,)]+)+\/?(?: [^\s/:;,)]+\/[^\s:;,)]*)*|\b[a-z]:\\\S+/gi,'…'],
+  [/(?<![\w@.…-])(?!\/tools\/(?:bootstrap|request|finish)(?![\w/.-]))(?:~|\.{1,2})?(?:\/[^\s/:;,)]+)+\/?(?: [^\s/:;,)]+\/[^\s:;,)]*)*|\b[a-z]:\\\S+/gi,'…'],
   [/\b(accounts?|user(?:name)?s?|profiles?|owners?|(?:signed|logged) in as)(?:\s*[:=]\s*|\s+)(?!(?:is|are|was|has|have|does|do|not|must|cannot|can|may|in|on|for|with|to)\b)[^\s,;)]+/gi,'$1 …'],
   [/\b\w+(?:-\w+){2,}\b|\b(?=[\w-]*\d)(?=[\w-]*[a-z])[\w-]{8,}|\b(?=\w*\d)[A-Z\d]{16,}\b|\b\d{6,}\b|[\w+/=-]{40,}/g,'…'],
   [/…(?:[\s:,]*…)+/g,'…'],
@@ -70,6 +76,14 @@ const local:[RegExp,Unsent][] = [
 ]
 // 被时限终止的 deno 没有任何输出，断网时报依赖加载失败。其余都是作品自己的类型错误，重试没有意义。
 const unfinished=/type-check failed:\s*(?:Command failed: deno check|error: Failed loading [^\n]*\s+(?:\d+: )?error sending request)/
+// Creator 在本机起一个小服务，命令再向它请求。服务端的失败会先记一行 Tool call，命令自己等超时则没有这一行。
+const toolCall=/^Tool call \/tools\/(bootstrap|request|finish) failed: /m
+// 直传在发布命令之前。存储断线或暂时出错都说明命令还没有发出。
+const uploadCut=/^Tool call \/tools\/request failed: tool_unavailable - (?:fetch failed\s*$|Upload of .+ failed \(5\d\d\))/m
+// Node 的 fetch 等响应头最多 300 秒。
+const waitLimit=300_000
+// 平台、网络或账号一时用不了的报错，与作品内容无关。
+const unstable=/fetch failed|\(NETWORK\)|failed \(5\d\d\)|reached its time limit|did not finish in time|could not be confirmed|Broker could not (?:confirm|verify publication \(5\d\d\))|Deployment failed; inspect|API Key was refused/
 const httpStatus=/\b(?:HTTP(?:\/\d(?:\.\d)?)?|status(?:Code)?|Loopit answered)["']?[\s:=]+([45]\d\d)\b/gi
 
 // 单个作品的 release 回执。只认项目相符、计数一致的一行，返回平台给出的状态、错误码和未满足的前置条件。
@@ -101,7 +115,7 @@ export function validationDiagnostic(step:string,e:unknown):Diagnostic {
 // 没有明确结论的失败：不是拒绝、校验失败或参数问题，平台上可能有也可能没有变化。
 function inconclusive(d:Diagnostic):boolean {
   return d.tool==='loopit' && !d.rejected &&
-    ['command','network','interrupted','timeout','signalled'].includes(d.reason) &&
+    ['command','network','stalled','interrupted','timeout','signalled'].includes(d.reason) &&
     d.exitCode!==0 && (d.httpStatus===undefined || d.httpStatus>=500) &&
     (d.reason!=='command' || d.httpStatus!==undefined || d.exitCode!==undefined)
 }
@@ -112,6 +126,12 @@ export function uncertainUpload(d:Diagnostic):boolean {
 // 首发可以在核实平台没有提交后重传的失败。
 export function repeatableUpload(d:Diagnostic):boolean {
   return ['deploy-colyseus','deploy-dock','publish'].includes(d.command) && inconclusive(d)
+}
+// 断线、超时、平台或账号一时用不了，换一款作品多半也发不出去。作品自己的问题和人工中断不算。
+export function disrupted(d:Diagnostic|undefined):boolean {
+  if(!d || d.tool!=='loopit' || d.rejected)return false
+  return ['network','stalled','timeout','upgrade'].includes(d.reason) || (d.httpStatus??0)>=500 ||
+    (d.reason==='command' && unstable.test(d.detail??''))
 }
 // 平台在写入发布之前就拒绝了：任务还没更新完，或产物还在准备。同一任务稍后再送审是安全的。
 export function notReady(d:Diagnostic|undefined):boolean {
@@ -144,9 +164,18 @@ export class CommandFailure extends Error {
         if(d.httpStatus<500)break
       }
       if(refused.test(output) || d.unsent==='room' || (d.unsent==='typecheck' && !stalled))d.rejected=true
+      if(tool==='loopit'){
+        const stage=toolCall.exec(plain)?.[1] as Diagnostic['stage']
+        if(stage)d.stage=stage
+        if(!d.rejected && d.httpStatus===undefined){
+          if(command==='publish' && uploadCut.test(plain))d.again='upload'
+          else if(command==='deploy-colyseus' && !stage && elapsedMs>=waitLimit && /^loopit: fetch failed\s*$/m.test(plain))d.again='wait'
+        }
+      }
       if(upgrade.test(output))d.reason='upgrade'
       else if(d.signal)d.reason='signalled'
-      else if(!d.rejected && offline.test(output))d.reason='network'
+      else if(d.again==='wait')d.reason='stalled'
+      else if(!d.rejected && (d.again==='upload' || offline.test(output)))d.reason='network'
     }
     const r=d.releaseResult
     const parts=[r?.status,r?.code,r?.blockReason,r?.detail,d.detail,d.httpStatus && 'HTTP '+d.httpStatus,

@@ -21,9 +21,12 @@ const stalled = typecheck+'Command failed: deno check --quiet --no-remote /tmp/x
 const wrongType = typecheck+'\u001b[0m\u001b[1mTS2322 \u001b[0m[ERROR]: Type "string" is not assignable to type "number".'
 const buildFailed = 'Tool call /tools/bootstrap failed: build_failed - The project build failed:\nETIMEDOUT\nFix the project, then call the tool again.'
 const lost = 'loopit: fetch failed'
+// 直传文件时断线，发布命令还没有发出。
+const cut = 'Tool call /tools/request failed: tool_unavailable - fetch failed\n'+lost
 
 // 每一步依次取用的行为。before 是请求没到平台，after 是平台已处理但回复丢了。
-type Act = {before?:string, after?:string}
+// ms 是这一步用了多久。swap 让 Creator 换了一笔交付，edit 在失败的同时改掉成品。
+type Act = {before?:string, after?:string, ms?:number, swap?:true, edit?:true}
 type Step = 'deploy-colyseus'|'deploy-dock'|'publish'
 
 function setup(t:TestContext, target:Target='staging', update=false) {
@@ -52,7 +55,7 @@ function setup(t:TestContext, target:Target='staging', update=false) {
   }
   const plan:Record<Step,Act[]> = {'deploy-colyseus':[],'deploy-dock':[],publish:[]}
   const calls:string[] = [], uploads:string[] = [], log:string[] = []
-  const fail = (op:string, stderr:string) => { throw new CommandFailure('loopit',op,5,{code:1,stderr}) }
+  const fail = (op:string, stderr:string, ms=5) => { throw new CommandFailure('loopit',op,ms,{code:1,stderr}) }
   const tools = ((_home,_temp,_signal,_binary,_tags) => ({
     async build(cwd:string) { mkdirSync(join(cwd,'dist')); writeFileSync(join(cwd,'dist/index.html'),'ok') },
     async call(cwd:string, op:string, ...args:string[]) {
@@ -93,10 +96,12 @@ function setup(t:TestContext, target:Target='staging', update=false) {
           assert.equal(task_id,cloud.active,'始终在同一笔交付里')
           // Creator 在请求发布之前就写好 Dock 绑定。
           if (op==='publish') writeJSON(join(cwd,'dist/dock-binding.json'),{schemaVersion:1,projectId,formal:{functionUrl:'https://example.org/dock'}})
-          if (act.before) fail(op,act.before)
+          if (act.swap) writeJSON(delivery,{task_id:'task-other'})
+          if (act.edit) writeFileSync(join(current,'README.md'),'Another game.')
+          if (act.before) fail(op,act.before,act.ms)
           const deployment = {deployed:true,projectId,taskId:task_id,healthFingerprint:'ok',functionUrl:'https://example.org/dock'}
           if (op!=='publish') {
-            if (act.after) fail(op,act.after)
+            if (act.after) fail(op,act.after,act.ms)
             return JSON.stringify(op==='deploy-dock' ? {kind:'game.dock',status:'ready',projectId,deployment} : {kind:'game.colyseus',status:'registered',projectId,deployment})
           }
           cloud.head = task_id
@@ -119,7 +124,7 @@ function setup(t:TestContext, target:Target='staging', update=false) {
       }
     },
   })) as typeof commands
-  const quick:Pace = {ready:[1,1,1,1],idle:[1],idleMs:2000}
+  const quick:Pace = {ready:[1,1,1,1],idle:[1],idleMs:2000,upload:[1,1]}
   const send = (pace:Partial<Pace>={}, signal=new AbortController().signal, patch:Partial<Product>={}) =>
     publishTarget({...product,...patch},target,{home:root,profile:target},undefined,signal,s => log.push(s),0,true,tools,{pace:{...quick,...pace}})
   return {root,dir,cloud,plan,calls,uploads,log,send,projectId,file:join(dir,'releases',target+'.json'),
@@ -155,7 +160,7 @@ for (const target of ['staging','prod'] as const) {
       assert.deepEqual(f.uploads,['Tap to jump.','Tap to jump.'])
       assert.equal(f.count('pull'),4,'释放前只读等待')
       assert.equal(f.cloud.made,1)
-      assert.match(f.log.join('\n'),/不取消[\s\S]*自动重传一次/)
+      assert.match(f.log.join('\n'),/不取消[\s\S]*自动重传/)
     })
 }
 
@@ -231,13 +236,107 @@ test('a project that is still held is left alone, and a later publish checks aga
   assert.equal(f.uploads.length,2)
 })
 
-test('a repeat that fails in deployment is not checked or sent any further',async t => {
-  const f = setup(t)
-  f.plan['deploy-dock'] = [{after:lost},{after:lost}]
-  await assert.rejects(f.send())
-  assert.equal(f.uploads.length,2)
-  const before = f.calls.length
+for (const target of ['staging','prod'] as const) {
+  test(target+' files cut off on their way are sent again at once in the same delivery',async t => {
+    const f = setup(t,target)
+    f.plan.publish = [{before:cut},{before:cut}]
+    const done = await f.send()
+    assert.deepEqual([done.status,done.taskId,done.dock,done.repeat],['live','task-1','bound',undefined])
+    assert.deepEqual(done.retried,['upload','upload'])
+    assert.deepEqual([f.uploads.length,f.count('deploy-colyseus'),f.count('deploy-dock'),f.count('publish'),f.count('release'),f.count('pull')],[1,1,1,3,1,0])
+  })
+
+  test(target+' deployment that outlasts the wait inside Creator is tried once more in the same delivery',async t => {
+    const f = setup(t,target)
+    f.plan['deploy-colyseus'] = [{after:lost,ms:404312}]
+    const done = await f.send()
+    assert.deepEqual([done.status,done.taskId,done.retried],['live','task-1',['wait']])
+    assert.deepEqual([f.uploads.length,f.count('deploy-colyseus'),f.count('publish')],[1,2,1])
+    // 只给一次。没等满的同样报错看不出断在哪里，也不立刻再试。
+    for (const acts of [[{after:lost,ms:404312},{after:lost,ms:404312}],[{after:lost}]]) {
+      const g = setup(t,target)
+      g.plan['deploy-colyseus'] = [...acts]
+      g.cloud.hold = 99
+      await assert.rejects(g.send({idleMs:0}),/仍占用项目/)
+      assert.deepEqual([g.count('deploy-colyseus'),g.uploads.length,nextStep(g.receipt())],[acts.length,1,'upload'])
+    }
+  })
+
+  test(target+' failures before the publish command never use up the single repeat',async t => {
+    const f = setup(t,target)
+    f.plan['deploy-dock'] = [{after:lost},{after:lost}]
+    f.plan.publish = [{before:cut},{before:cut},{before:cut}]
+    // 一条命令最多重传一次，之后等平台释放再来。
+    await assert.rejects(f.send())
+    assert.deepEqual([f.uploads.length,f.receipt().repeat,f.receipt().resends,f.receipt().charged],[2,'allowed',1,undefined])
+    f.cloud.hold = 1
+    await assert.rejects(f.send({idleMs:0}),/仍占用项目/)
+    assert.equal(f.uploads.length,2,'没有释放就不重传')
+    f.cloud.hold = 0
+    await assert.rejects(f.send(),/publish 阶段未确认/)
+    assert.deepEqual([f.uploads.length,f.receipt().resends,f.receipt().charged],[3,2,undefined])
+    const done = await f.send()
+    assert.deepEqual([done.status,done.taskId,done.resends,f.uploads.length,f.cloud.made],['live','task-4',3,4,1])
+  })
+
+  test(target+' publish command that may have gone out is repeated once however often other steps failed',async t => {
+    const f = setup(t,target)
+    f.plan['deploy-dock'] = [{after:lost}]
+    f.plan.publish = [{before:lost},{before:lost}]
+    await assert.rejects(f.send())
+    assert.deepEqual([f.uploads.length,f.receipt().repeat,f.receipt().charged],[2,'allowed',undefined])
+    await assert.rejects(f.send(),/publish 阶段未确认/)
+    assert.deepEqual([f.uploads.length,f.receipt().repeat,f.receipt().charged,nextStep(f.receipt())],[3,'used',true,undefined])
+    f.cloud.active = null
+    await assert.rejects(f.send())
+    assert.equal(f.uploads.length,3)
+  })
+}
+
+test('nothing is tried again at once when the delivery, the game or the release is not the same',async t => {
+  const swapped = setup(t)
+  swapped.plan.publish = [{before:cut,swap:true}]
+  await assert.rejects(swapped.send())
+  assert.deepEqual([swapped.count('publish'),swapped.uploads.length,swapped.receipt().resumeBlocked,nextStep(swapped.receipt())],[1,1,true,undefined])
+  const edited = setup(t)
+  edited.plan.publish = [{before:cut,edit:true}]
+  await assert.rejects(edited.send())
+  assert.deepEqual([edited.count('publish'),edited.uploads.length],[1,1])
+  // 改版不用这两种重试。
+  for (const [step,text] of [['deploy-colyseus',lost],['publish',cut]] as const) {
+    const f = setup(t,'staging',true)
+    f.plan[step] = [{before:text,ms:404312}]
+    await assert.rejects(f.send())
+    assert.deepEqual([f.count(step),f.uploads.length,nextStep(f.receipt())],[1,1,undefined],step)
+  }
+})
+
+test('stopping between two tries leaves a receipt that can still be checked and repeated',async t => {
+  const f = setup(t), stop = new AbortController()
+  f.plan.publish = [{before:cut}]
+  const sent = f.send({upload:[60_000]},stop.signal)
+  while (!f.log.some(line => /再试一次/.test(line))) await new Promise(done => setTimeout(done,5))
+  stop.abort()
+  await assert.rejects(sent)
+  assert.deepEqual([f.receipt().status,f.receipt().repeat,nextStep(f.receipt())],['unknown','allowed','upload'])
   f.cloud.active = null
+  assert.equal((await f.send()).taskId,'task-2')
+})
+
+test('an unexplained tool error before the publish command still gets a single repeat',async t => {
+  const f = setup(t), odd = 'loopit: The game declares an unsupported room'
+  f.plan['deploy-colyseus'] = [{after:odd},{after:odd}]
+  await assert.rejects(f.send())
+  assert.deepEqual([f.uploads.length,f.receipt().charged,nextStep(f.receipt())],[2,true,undefined])
+})
+
+test('a repeat left by an older version stays the only one',async t => {
+  const f = setup(t)
+  f.plan['deploy-dock'] = [{after:lost}]
+  f.cloud.hold = 1
+  await assert.rejects(f.send({idleMs:0}))
+  writeJSON(f.file,{...f.receipt(),repeat:'used',repeats:'old'})
+  const before = f.calls.length
   await assert.rejects(f.send(),/已自动重传过一次/)
   assert.equal(f.calls.length,before)
 })

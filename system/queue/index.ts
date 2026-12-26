@@ -8,6 +8,7 @@ import { parseArgs } from 'node:util'
 import { recoverLock, withLock } from '../workshop/files.ts'
 import { localVideo, reviewLink, reviewLinks } from '../workshop/game.ts'
 import { latest } from '../release/index.ts'
+import { ping } from '../release/reach.ts'
 import { readGame } from '../workshop/ledger.ts'
 import { writer } from '../workshop/progress.ts'
 import type { Report } from '../workshop/runtime.ts'
@@ -18,7 +19,7 @@ import { adopt, local, versionKey } from '../version.ts'
 import { createRunner, day, serve, strainOf } from './run.ts'
 import { openStore, unfinished, type Config, type Item, type Options, type Store } from './store.ts'
 
-const defaults = ():Config => ({max:ceiling,publish:6,daily:null,memory:32,load:availableParallelism()})
+const defaults = ():Config => ({max:ceiling,publish:3,draw:6,daily:null,memory:32,load:availableParallelism()})
 const command = 'npm run -s v4 -- '
 
 function number(name:string, value:string|undefined, min:number, max:number) {
@@ -99,6 +100,7 @@ function report(library:string, store:Store) {
   for (const i of items) counts[i.state] = (counts[i.state] ?? 0)+1
   return {
     running:!!pid,pid:pid || undefined,...outdated(store),paused:store.paused(),strain:strainOf(g,config),
+    publishing:sending(config,memory),
     ...(memory?.coverAt && memory.coverAt>now ? {coverAt:new Date(memory.coverAt).toISOString()} : {}),
     level:memory?.ramp.level,...(pid && !store.paused() && memory?.hold ? {hold:memory.hold} : {}),config,machine:{freeGB:Math.round(g.freeGB),load:Math.round(g.load*10)/10},
     counts,submittedToday:items.filter(i => i.publish?.day===day(now)).length,
@@ -112,6 +114,13 @@ function report(library:string, store:Store) {
     changes:memory?.ramp.history.slice(-5),
     ...(pid || !items.some(unfinished) ? {} : {next:command+'queue run --detach'}),
   }
+}
+
+// 现在同时发几款。停发时说明原因、已经试发几次、下次什么时候试，和正在试的条目。
+function sending(config:Config, memory:ReturnType<Store['memory']>) {
+  const o = memory?.outage, iso = (at:number) => new Date(at).toISOString()
+  return {level:o ? 0 : Math.min(config.publish,memory?.send ?? config.publish),
+    ...(o ? {paused:{at:iso(o.at),reason:o.reason,failed:o.failed,nextAt:iso(o.nextAt),...(o.probe ? {probe:o.probe} : {})}} : {})}
 }
 
 async function detach(store:Store) {
@@ -131,14 +140,16 @@ async function detach(store:Store) {
 
 async function run(library:string, store:Store, args:string[], signal:AbortSignal, log:Report) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{detach:{type:'boolean'},
-    max:{type:'string'},publish:{type:'string'},daily:{type:'string'},memory:{type:'string'},load:{type:'string'}}})
+    max:{type:'string'},publish:{type:'string'},draw:{type:'string'},daily:{type:'string'},memory:{type:'string'},load:{type:'string'}}})
   if (positionals.length) throw new Error('queue run 不接受其他参数')
-  const change = {...number('max',values.max,1,ceiling),...number('publish',values.publish,1,20),
+  const change = {...number('max',values.max,1,ceiling),...number('publish',values.publish,1,20),...number('draw',values.draw,1,20),
     ...(values.daily==='none' ? {daily:null} : number('daily',values.daily,0,1000)),
     ...number('memory',values.memory,4,1024),...number('load',values.load,1,1024)}
   store.ready()
   store.configure(change)
   store.unpause()
+  // 只停发布的那种不会一下放开，马上试发一款，成了才逐步加回。
+  if (store.memory()?.outage) store.request({op:'probe'})
   const active = writer(store.dir)
   if (active) return {running:true,pid:active,config:store.config()}
   if (values.detach) return {running:true,pid:await detach(store),config:store.config(),log:store.log}
@@ -187,6 +198,8 @@ export async function queue(library:string, [verb,...args]:string[], signal:Abor
   const store = openStore(library,defaults())
   if (verb==='add') return add(store,args)
   if (verb==='run') return run(library,store,args,signal,log)
+  // 调度器发新作之前用它探路，只读。
+  if (verb==='ping' && !args.length) return ping(library,signal)
   if (verb==='drop' || verb==='retry') return ask(library,store,verb,args)
   if (args.length || (verb!=='pause' && verb!=='status')) throw new Error('queue 支持 add、run、pause、status、drop 和 retry，详见 --help')
   if (verb==='pause') store.pause({at:new Date().toISOString(),kind:'user',reason:'人工暂停'})

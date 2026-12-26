@@ -26,7 +26,7 @@ const actor = {model:'claude-test',effort:'high'}
 function setup(t:TestContext, config:Partial<Config> = {}) {
   const library = realpathSync(mkdtempSync(join(tmpdir(),'v4-queue-')))
   t.after(() => rmSync(library,{recursive:true,force:true}))
-  const store = openStore(library,{max:30,publish:6,daily:null,memory:32,load:18,...config})
+  const store = openStore(library,{max:30,publish:6,draw:6,daily:null,memory:32,load:18,...config})
   store.ready()
   let now = Date.now()
   const machine:Gauge = {freeGB:100,load:1,lately:1}
@@ -330,7 +330,7 @@ test('signed games get their covers first and go out six at a time, fewer under 
   assert.equal(new Set(f.did('cover').map(c => c[1])).size,9)
   assert.equal(f.did('cover').length,9)
   assert.equal(day(new Date(2026,0,5,23,59).getTime()),'2026-01-05')
-  const at = (publish:number, freeGB:number, load:number) => Object.values(lanes({freeGB,load},{...f.store.config(),publish}))
+  const at = (publish:number, freeGB:number, load:number) => Object.values(lanes({freeGB,load},{...f.store.config(),publish,draw:publish}))
   // 依次为画封面和发布的款数。负载高只减发布。
   assert.deepEqual([at(6,100,1),at(6,100,30),at(6,20,30),at(20,100,30),at(3,100,30),at(1,20,30)],[[6,6],[6,3],[2,2],[20,10],[3,2],[1,1]])
 })
@@ -377,7 +377,7 @@ test('a cover that cannot be drawn is tried four times on its own, without holdi
   assert.deepEqual(f.states(),['held','held','held','live','live'])
   assert.deepEqual([count(),f.item(4).cover],[4,undefined])
   assert.match(f.item(1).problem!,/^发布前画封面 4 次没有完成：codex 退出 1/)
-  assert.deepEqual([f.store.paused(),f.runner.memory.fails],[undefined,{make:0,publish:0}])
+  assert.deepEqual([f.store.paused(),f.runner.memory.fails],[undefined,{make:0}])
   const {attention} = await queue(f.library,['status'],new AbortController().signal,() => {}) as {attention:{next:string}[]}
   assert.deepEqual(attention.map(a => a.next),['0001','0002','0003'].map(id => 'npm run -s v4 -- queue retry '+id))
   f.act.cover = cover
@@ -846,7 +846,7 @@ look(3)
   const busy = making()
   busy.forEach(pid => pids.add(pid))
   // 再执行一次只更新设置，不会起第二个队列。
-  assert.deepEqual([started.config.publish,started.config.daily],[6,null])
+  assert.deepEqual([started.config.publish,started.config.draw,started.config.daily],[3,6,null])
   const again = cli(0,'queue','run','--daily','5','--publish','20')
   assert.deepEqual([again.pid,again.config.daily,again.config.publish,again.config.max],[started.pid,5,20,2])
   assert.equal(cli(0,'queue','run','--daily','none').config.daily,null)

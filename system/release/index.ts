@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Listing } from './listing.ts'
 import { diagnosticOf, notReady, repeatableUpload, uncertainUpload, validationDiagnostic, type Diagnostic } from './diagnostics.ts'
-import { captureDelivery, inspectInterruption, interrupted, mayRepeat, maySubmit, publication } from './recovery.ts'
+import { captureDelivery, inspectInterruption, interrupted, mayRepeat, mayResend, maySubmit, publication, unpublished } from './recovery.ts'
 import type { Snapshot } from '../workshop/ledger.ts'
 import { heavy } from '../workshop/heavy.ts'
 import type { Report } from '../workshop/runtime.ts'
@@ -29,8 +29,11 @@ export type Receipt = Snapshot & {
   uploadParentTaskId?:string
   priorPublic?:'baseline'|'live'|'in_review'
   readiness?:Readiness
-  // 仅首发。allowed 表示核实平台没有提交后可自动重传一次，used 表示这次就是重传。
-  repeat?:'allowed'|'used'; repeats?:string
+  // 仅首发。allowed 表示核实平台没有提交后可自动重传，used 表示这次就是重传，repeats 是被重传的那次。
+  // resends 是重传过几次，charged 表示已经为“发布命令可能已发出”的失败重传过，这种只有一次。
+  repeat?:'allowed'|'used'; repeats?:string; resends?:number; charged?:true
+  // 在原交付里立刻再试过的失败。
+  retried?:NonNullable<Diagnostic['again']>[]
   // 上次核对时的云端状态。
   observed?:string
 }
@@ -55,9 +58,10 @@ export function latest(gameDir:string, target:Target) {
 
 // ready 是首发送审被平台以未就绪拒绝后的等待间隔。idle 是等原交付自然释放时的查询间隔，最多等 idleMs。
 // 平台在原交付闲置 30 分钟后释放项目，默认多留 10 分钟。
-export type Pace={ready:readonly number[];idle:readonly number[];idleMs:number}
+// upload 是直传断线后在原交付里再试的间隔，几个就试几次。
+export type Pace={ready:readonly number[];idle:readonly number[];idleMs:number;upload:readonly number[]}
 export const pace:Pace={ready:[3000,5000,10_000,15_000,20_000,...Array<number>(8).fill(30_000)],
-  idle:[15_000,45_000,120_000],idleMs:40*60_000}
+  idle:[15_000,45_000,120_000],idleMs:40*60_000,upload:[5000,20_000]}
 
 const visibleOrReady=(r:Readiness)=>r.stage==='ready'||r.stage==='already_visible'
 
@@ -184,7 +188,7 @@ export async function publishTarget(product:Product, target:Target, account:{hom
     state.diagnostic=diagnosticOf(e)??validationDiagnostic(state.step,e)
     if(interrupted(state)){
       captureDelivery(source,state)
-      if(state.baseTaskId===null && !state.repeat && !state.resumeBlocked && repeatableUpload(state.diagnostic))state.repeat='allowed'
+      if(state.baseTaskId===null && !state.resumeBlocked && repeatableUpload(state.diagnostic) && mayResend(state))state.repeat='allowed'
       // Never use recovery to override a rejected upload or a local validation failure.
       if(!uncertainUpload(state.diagnostic))state.resumeBlocked=true
     }
@@ -247,16 +251,17 @@ export async function publishTarget(product:Product, target:Target, account:{hom
       const state=result!.state
       if(state==='committed')return await proceed(r,id(r.deliveryTaskId,'原交付任务号'))
       if(repeat)save({...r,observed:state})
-      check(!repeat || state!=='busy','原交付仍占用项目，没有重传也没有取消。稍后再运行 publish，核实平台已释放且没有提交后会自动重传一次')
+      check(!repeat || state!=='busy','原交付仍占用项目，没有重传也没有取消。稍后再运行 publish，核实平台已释放且没有提交后会自动重传')
       check(repeat && state==='unchanged' && result!.evidence,'云端未确认本次交付已提交且未送审，停止续办（'+state+'）')
-      report('已核实原项目空闲且没有提交，把同一成品自动重传一次')
+      report('已核实原项目空闲且没有提交，把同一成品自动重传')
       return await deliver(r)
     }
     // from 是要重传的首发回执，沿用它的项目。
     async function deliver(from?:Receipt):Promise<Receipt> {
       const existing=from?.projectId??requested
       const state:Receipt={publicationRev:tags?.VITE_RSI_PUBLICATION_REV,releaseId:randomUUID(),gameId,runId,methodId,target,digest,coverDigest,listingDigest,
-        profile,projectId:existing,step:'build',status:'pending',checkedAt:'',...(from ? {repeat:'used' as const,repeats:from.releaseId} : {})}
+        profile,projectId:existing,step:'build',status:'pending',checkedAt:'',...(from ? {repeat:'used' as const,repeats:from.releaseId,resends:(from.resends??0)+1,
+          ...(from.charged || !unpublished(from) ? {charged:true as const} : {})} : {})}
       const base=prev?.taskId
       try {
         reset()
@@ -289,17 +294,36 @@ export async function publishTarget(product:Product, target:Target, account:{hom
       // 停在本机检查时部署请求还没发出，在原交付里再试一次是安全的，整次交付只有这一次机会。
       // 类型检查没跑完都可以再试。Creator 重新安装构建失败只在首发时再试，改版仍交给人。
       let spare=true
-      const attempt=async(step:string)=>{
-        try { return await call(source,step) }
-        catch(e) {
-          const d=diagnosticOf(e)
-          if(!spare || signal.aborted || !((d?.unsent==='typecheck' && !d.rejected) || (d?.unsent==='build' && state.baseTaskId===null)))throw e
+      // 首发另有两种可以立刻再试：直传断线时发布命令还没发出，Creator 只补传缺的文件；
+      // 本机等超时的部署可能已经登记，但同一构建重复登记是安全的，做完的构建也会沿用。
+      const cuts=[...waits.upload]
+      let patient=true
+      const again=(d:Diagnostic|undefined):{gap:number,why:string}|undefined=>{
+        if(d?.again && state.baseTaskId!==null)return
+        if(d?.again==='upload' && cuts.length)return {gap:cuts.shift()!,why:'传文件时断线，发布命令没有发出'}
+        if(d?.again==='wait' && patient){ patient=false; return {gap:0,why:'在本机等 Creator 回应超时'} }
+        if(spare && ((d?.unsent==='typecheck' && !d.rejected) || (d?.unsent==='build' && state.baseTaskId===null))){
           spare=false
-          captureDelivery(source,state)
-          if(state.resumeBlocked)throw e
-          save(state)
-          report(step+' 停在本机检查，部署请求没有发出，在原交付里再试一次')
-          return await call(source,step)
+          return {gap:0,why:'停在本机检查，部署请求没有发出'}
+        }
+      }
+      const attempt=async(step:string)=>{
+        for(;;){
+          try { return await call(source,step) }
+          catch(e) {
+            const d=diagnosticOf(e), next=signal.aborted ? undefined : again(d)
+            if(!next)throw e
+            // 项目、交付和成品都没有变才接着试。交付记录不在时 Creator 会另开一笔，也不能试。
+            captureDelivery(source,state)
+            if(state.resumeBlocked || (d!.again && !(state.deliveryTaskId && existsSync(join(source,'.loopit/local/delivery.json')))))throw e
+            if(d!.again){
+              try { assertDigest(input,digest) } catch { throw e }
+              state.retried=[...(state.retried??[]),d!.again]
+            }
+            save(state)
+            report(step+' '+next.why+'，在原交付里再试一次')
+            if(next.gap)await sleep(next.gap,undefined,{signal}).catch(()=>{throw e})
+          }
         }
       }
       try {
@@ -332,7 +356,7 @@ export async function publishTarget(product:Product, target:Target, account:{hom
         }
         state.step='publish'
         save(state)
-        const uploaded=parse(await call(source,'publish').finally(()=>{
+        const uploaded=parse(await attempt('publish').finally(()=>{
           // The upload response can be lost after Creator writes the binding.
           if(dockUrl && dockBound(source,state.projectId!,dockUrl))state.dock='bound'
         }))
@@ -355,7 +379,8 @@ export async function publishTarget(product:Product, target:Target, account:{hom
         return await submit(state,call)
       } catch(e) {
         const failed=uncertain(state,e)
-        if(signal.aborted || !mayRepeat(state))throw failed
+        // 一条命令最多重传一次，再失败就留给下一次。
+        if(signal.aborted || from || !mayRepeat(state))throw failed
         report(failed.message)
         try { return await recover(state) }
         catch(next) { throw new Error(failed.message+' 自动核对后：'+(next instanceof Error ? next.message : String(next))) }

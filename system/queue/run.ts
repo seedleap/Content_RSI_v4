@@ -8,14 +8,16 @@ import { bootedAt, nextGameId } from '../workshop/files.ts'
 import { readGame } from '../workshop/ledger.ts'
 import { background, writer } from '../workshop/progress.ts'
 import { needsDecision } from '../workshop/resume.ts'
+import { notify } from './notify.ts'
 import { safeLine, type Report } from '../workshop/runtime.ts'
 import { browserDown } from '../review/client.ts'
+import { disrupted } from '../release/diagnostics.ts'
 import { latest } from '../release/index.ts'
 import { readPin } from '../release/pin.ts'
 import { local, versionKey } from '../version.ts'
 import { gauge, usage, type Gauge } from './gauge.ts'
 import { drained, observe, paced, perGame, rested, restore, roomFor, slipped } from './ramp.ts'
-import type { Config, Item, Memory, Pause, Store } from './store.ts'
+import type { Config, Item, Memory, Outage, Pause, Store } from './store.ts'
 
 const minute = 60*1000
 const retries = 2, strikes = 3
@@ -26,11 +28,19 @@ const probeEvery = 30*minute, probeFor = 10*minute
 const reviewLimit = 24*60*minute
 // 首发上传中断后，原交付最多占用项目 2 小时。再久就不是正常释放，交给人。
 const releaseLimit = 3*60*minute
+// 停发后隔多久试发一款：前四次 15 分钟，接着两次 30 分钟，之后一直是 60 分钟。failed 是已经没成的次数。
+export const probeGap = (failed:number) => (failed<4 ? 15 : failed<6 ? 30 : 60)*minute
+// 平台联系不上，连原任务都没查到。
+const unread = /(?:^|：)loopit (?:release-status|link|pull) (?:网络连接异常|达到工坊执行时限|执行失败)/
+// 上传之前安装依赖就断了网。
+const uninstalled = /pnpm install (?:网络连接异常|达到工坊执行时限)/
 
 type Reply = {code:number|null, out?:any, problem?:string, stopped?:true}
 export type Deps = {
   call:(args:string[], name:string, env?:Record<string,string>) => Promise<Reply>,
   gauge:() => Gauge, usage:typeof usage, now:() => number, log:Report,
+  // 要让人知道的变化：停发、试发间隔拉长、恢复，和要人处理的发布。
+  notify?:Report,
 }
 // 模型用量到顶时再试也没有意义，只会空耗。
 export const limited = (problem='') =>
@@ -45,8 +55,8 @@ export const strainOf = (g:Omit<Gauge,'lately'>, c:Config) =>
 // 负载高时减半。至少留两款，否则制作一直很忙时会永远轮不到发布。
 export function lanes(g:Omit<Gauge,'lately'>, c:Config) {
   const few = Math.min(2,c.publish)
-  if (g.freeGB<c.memory) return {draw:few,send:few}
-  return {draw:c.publish,send:g.load>c.load ? Math.max(few,Math.ceil(c.publish/2)) : c.publish}
+  if (g.freeGB<c.memory) return {draw:Math.min(2,c.draw),send:few}
+  return {draw:c.draw,send:g.load>c.load ? Math.max(few,Math.ceil(c.publish/2)) : c.publish}
 }
 export function day(now:number) {
   const d = new Date(now)
@@ -73,7 +83,8 @@ export function timings(dir:string) {
 export function createRunner(library:string, store:Store, deps:Deps) {
   const items = new Map<string,Item>(), jobs = new Map<string,Promise<void>>()
   const before = store.memory()
-  const memory:Memory = {stagingOnly:true,fails:before?.fails ?? {make:0,publish:0},coverAt:before?.coverAt,ramp:restore(before?.ramp,store.config().max,deps.now())}
+  const memory:Memory = {stagingOnly:true,fails:{make:before?.fails?.make ?? 0},coverAt:before?.coverAt,
+    outage:before?.outage,send:before?.send,cuts:before?.cuts,sentAt:before?.sentAt,ramp:restore(before?.ramp,store.config().max,deps.now())}
   // 在途各款此刻的内存占用。没测到的按还没占用算，预留最多。
   let measured = 0, using = new Map<string,number>()
   const dirOf = (item:Item) => join(library,item.gameId!)
@@ -120,10 +131,80 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     shift(() => slipped(memory.ramp,name(item)+' 出现超时',{running:busy().length,max:store.config().max,now:deps.now()}))
   }
   // 连续失败多半是环境或账号的问题，继续派只会把剩下的条目也耗掉。
-  function strike(kind:'make'|'publish', problem:string) {
-    if (++memory.fails[kind]<strikes) return
-    memory.fails[kind] = 0
-    pause('failures','连续 '+strikes+' 款'+(kind==='make' ? '制作失败' : '发布未完成')+'，最近一次：'+problem)
+  function strike(problem:string) {
+    if (++memory.fails.make<strikes) return
+    memory.fails.make = 0
+    pause('failures','连续 '+strikes+' 款制作失败，最近一次：'+problem)
+  }
+
+  const tell = (text:string) => { deps.log(stamp()+' '+text); deps.notify?.(text) }
+  // 发布的停和放先于条目落盘。中途崩溃时最多多核对一次，不会忘了正在停发。
+  const keep = () => store.remember(memory)
+  // 连着几款都发不出去，多半是平台、网络或账号的问题。只停发布，制作和封面照常。
+  function suspend(problem:string) {
+    const now = deps.now()
+    memory.outage = {at:now,reason:problem,failed:0,nextAt:now+probeGap(0)}
+    memory.cuts = []
+    // 这些失败算在平台头上，不再记到各款作品名下。
+    for (const item of items.values()) if (item.publish?.fails) save(item,{publish:{...item.publish,fails:undefined,failedAt:undefined}})
+    keep()
+    tell('发布已暂停，制作和封面照常。15 分钟后试发一款，一直试到恢复：'+problem)
+  }
+  function missed(o:Outage, problem:string) {
+    const before = probeGap(o.failed)
+    Object.assign(o,{failed:o.failed+1,reason:problem})
+    const gap = probeGap(o.failed)
+    o.nextAt = deps.now()+gap
+    keep()
+    const text = '第 '+o.failed+' 次试发没有成功，'+gap/minute+' 分钟后再试：'+problem
+    if (gap!==before) tell(text)
+    else deps.log(stamp()+' '+text)
+  }
+  // 真的传上去并公开了一款才算恢复。先一款一款发，每成一款加一款。
+  function recovered(item:Item, o:Outage) {
+    const now = deps.now()
+    // 停发期间不算进首发中断的 3 小时。
+    for (const other of items.values()) if (other.publish?.stuck!==undefined)
+      save(other,{publish:{...other.publish,stuck:other.publish.stuck+now-Math.max(other.publish.stuck,o.at)}})
+    Object.assign(memory,{outage:undefined,send:1,cuts:[]})
+    keep()
+    tell('发布已恢复，'+name(item)+' 已公开。先一次发一款，逐步加回')
+  }
+  // 这一款没有发出去。返回值是要交给人的原因。
+  function lost(item:Item, problem:string):string|undefined {
+    const now = deps.now(), o = memory.outage, p = item.publish!
+    memory.send = 1
+    if (o) {
+      if (o.probe===item.id) { o.probe = undefined; missed(o,problem) }
+      return
+    }
+    const fails = (p.fails ?? 0)+1, failedAt = p.fails ? p.failedAt! : now
+    item.publish = {...p,fails,failedAt}
+    memory.cuts = [...new Set([...(memory.cuts ?? []),item.id])]
+    if (fails>=strikes && (memory.sentAt ?? 0)>=failedAt) {
+      memory.cuts = memory.cuts.filter(id => id!==item.id)
+      return '其他作品都能发，只有这一款连续 '+fails+' 次没有发出去，请先核对。'+problem
+    }
+    if (memory.cuts.length>=strikes || fails>=strikes) suspend(problem)
+    else keep()
+  }
+  // 传上去了。open 表示已经公开，否则还在等平台审核。
+  function arrived(item:Item, uploaded:boolean, open:boolean, bumpy:boolean) {
+    const o = memory.outage
+    if (uploaded) {
+      Object.assign(memory,{cuts:[],sentAt:deps.now()})
+      item.publish = {...item.publish!,fails:undefined,failedAt:undefined}
+    }
+    if (o) {
+      if (open && (uploaded || o.sent?.includes(item.id))) return recovered(item,o)
+      if (uploaded) o.sent = [...new Set([...(o.sent ?? []),item.id])]
+      if (o.probe===item.id) {
+        o.probe = undefined
+        if (uploaded) o.nextAt = deps.now()+probeGap(o.failed)
+      }
+    } else if (bumpy) memory.send = 1
+    else if (open && memory.send!==undefined) memory.send = memory.send+1<store.config().publish ? memory.send+1 : undefined
+    keep()
   }
 
   function again(item:Item, reason:string|undefined, free=false) {
@@ -145,7 +226,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     note(item,'失败：'+problem)
     save(item,{state:'failed',problem})
     // 几条视频连着看不了，不影响其余的。
-    if (!unwatchable(problem)) strike('make',problem)
+    if (!unwatchable(problem)) strike(problem)
   }
 
   async function start(item:Item) {
@@ -227,10 +308,30 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     save(item,{state:'signed',cover:{tries:tries+1},problem,nextAt:deps.now()+coverWaits[tries]*minute})
   }
 
+  // 直接读回执，不受作品所用工坊版本的影响。
+  const receipts = (item:Item) => (['staging','prod'] as const).flatMap(target => {
+    try { return latest(dirOf(item),target) ?? [] } catch { return [] }
+  })
   async function publish(item:Item) {
-    const {day:first,since,tries,stuck} = item.publish ?? {since:deps.now(),tries:0}
-    save(item,{state:'publishing',problem:undefined,nextAt:undefined,publish:{day:first ?? day(deps.now()),since,tries,stuck}})
-    note(item,first ? '核对发布' : '开始发布')
+    const before = item.publish ?? {since:deps.now(),tries:0}, known = receipts(item)
+    save(item,{state:'publishing',problem:undefined,nextAt:undefined,
+      publish:{...before,day:before.day ?? day(deps.now()),seen:known.map(r => r.releaseId)}})
+    note(item,(memory.outage?.probe===item.id ? '试发，' : '')+(before.day ? '核对发布' : '开始发布'))
+    // 新建项目时丢了回复要人核对。平台不稳时先只读查一次，查不通就不建。
+    if (!known.length && (memory.outage || memory.send!==undefined)) {
+      const ping = await deps.call(['queue','ping'],item.id+'-ping')
+      if (ping.stopped) return
+      if (ping.code) {
+        const problem = safeLine(ping.problem || '联系不上平台'), hand = lost(item,problem)
+        const back = {...item.publish!,day:before.day}
+        return hand ? hold(item,hand,back) : save(item,{state:'signed',problem,publish:back,nextAt:deps.now()+10*minute})
+      }
+      // 探路时人工暂停了，就不再往下发。
+      if (store.paused()) {
+        if (memory.outage?.probe===item.id) { memory.outage.probe = undefined; keep() }
+        return save(item,{state:'signed',publish:{...item.publish!,day:before.day}})
+      }
+    }
     // 审核慢时不占着发布名额干等，两分钟没结果就先放下，稍后只查询原任务。
     const reply = await deps.call(['publish',item.gameId!,...scope(item,true)],item.id+'-publish',
       {CONTENT_RSI_V4_REVIEW_WAIT_MS:process.env.CONTENT_RSI_V4_REVIEW_WAIT_MS ?? String(2*minute),
@@ -238,44 +339,70 @@ export function createRunner(library:string, store:Store, deps:Deps) {
         CONTENT_RSI_V4_RETRY_WAIT_MS:process.env.CONTENT_RSI_V4_RETRY_WAIT_MS ?? '0'})
     if (!reply.stopped) await settlePublish(item,reply.problem)
   }
+  function hold(item:Item, why:string, publish=item.publish) {
+    save(item,{state:'held',problem:why,publish})
+    tell(name(item)+' 发布要人工处理：'+why)
+  }
   async function settlePublish(item:Item, reason?:string) {
+    const busy = () => {
+      if (writer(dirOf(item))===undefined) return false
+      // 人工另起的发布还在跑，它占着作品。等它结束再核对，不算失败。
+      if (memory.outage?.probe===item.id) { memory.outage.probe = undefined; keep() }
+      note(item,'另一个发布进程还在运行，等它结束')
+      save(item,{state:'signed',problem:'另一个发布进程还在运行',nextAt:deps.now()+minute})
+      return true
+    }
+    if (busy()) return
     const s = await status(item)
-    if (!s) return
+    if (!s || busy()) return
+    const known = item.publish?.seen, sent = known ? receipts(item).filter(r => !known.includes(r.releaseId)) : []
+    const uploaded = sent.length>0, bumpy = sent.some(r => !!r.retried?.length)
     if (s.publication==='live') {
-      memory.fails.publish = 0
+      arrived(item,uploaded,true,bumpy)
       note(item,'双号已公开'+(s.tag?.next ? '，标签队列待补交：'+(s.tag.problem ?? '登记中断') : ''))
       return save(item,{state:'live',problem:undefined})
     }
     if (s.publication==='staging-live') {
-      memory.fails.publish = 0
+      arrived(item,uploaded,true,bumpy)
       note(item,'测试号已公开，按档案不发正式号')
       return save(item,{state:'staged',problem:undefined})
     }
     const problem = safeLine(reason || s.problem || '发布未完成')
-    const p = item.publish ?? {since:deps.now(),tries:0}
-    const receipts = [s.releases?.staging,s.releases?.prod].flatMap(r => r ? [r as {status:string,next?:string}] : [])
-    const states = receipts.map(r => r.status)
-    const hold = (why:string) => {
-      note(item,'发布要人工处理：'+why)
-      save(item,{state:'held',problem:why})
-      strike('publish',why)
+    const ends = [s.releases?.staging,s.releases?.prod].flatMap(r => r ? [r as {status:string,next?:string}] : [])
+    const states = ends.map(r => r.status)
+    item.publish ??= {since:deps.now(),tries:0}
+    // 只有断线、超时、平台或账号的问题才算没发出去。作品自己的问题只留在这一款。
+    const cut = sent.find(r => r.status!=='live' && r.status!=='in_review')
+    const down = disrupted(cut?.diagnostic) || (!!s.releases && !states.length && uninstalled.test(problem))
+    const hand = down ? lost(item,problem) : undefined
+    const o = memory.outage, up = sent.some(r => r.status==='live')
+    if (!down && (up || sent.some(r => r.status==='in_review'))) arrived(item,true,!!o && up,bumpy)
+    else if (!down && o?.probe===item.id) {
+      // 平台还占用着、作品自己有问题或还在审核，都说明不了平台好没好，不算一次试发，马上换一款。
+      o.probe = undefined
+      if (unread.test(problem)) missed(o,problem)
+      else keep()
     }
+    const p = {...item.publish}
     // 没有写过平台的不占当天名额。
     if (s.releases && !states.length) p.day = undefined
-    const open = receipts.filter(r => r.status!=='live' && r.status!=='in_review')
+    if (hand) return hold(item,hand,p)
+    const open = ends.filter(r => r.status!=='live' && r.status!=='in_review')
     if (open.length && open.every(r => r.next)) {
-      const stuck = p.stuck ?? deps.now()
-      if (deps.now()-stuck>releaseLimit) return hold('首发中断超过 3 小时仍不能确认安全，请先核对回执。'+problem)
+      // 重新上传过就是另一笔交付，从头计时。停发期间不计时，恢复时扣掉。
+      const stuck = uploaded ? deps.now() : p.stuck ?? deps.now()
+      if (!memory.outage && deps.now()-stuck>releaseLimit) return hold(item,'首发中断超过 3 小时仍不能确认安全，请先核对回执。'+problem)
       note(item,'首发未完成，稍后先核对再续办：'+problem)
       return save(item,{state:'signed',publish:{...p,stuck},problem,nextAt:deps.now()+10*minute})
     }
-    if (open.length) return hold('提交结果未确认，队列不会重发，请先核对回执。'+problem)
+    if (open.length) return hold(item,'提交结果未确认，队列不会重发，请先核对回执。'+problem)
     p.stuck = undefined
+    if (down) return save(item,{state:'signed',publish:p,problem,nextAt:deps.now()+10*minute})
     if (states.includes('in_review')) {
-      if (deps.now()-p.since>reviewLimit) return hold('平台审核超过 24 小时')
+      if (deps.now()-p.since>reviewLimit) return hold(item,'平台审核超过 24 小时',p)
       return save(item,{state:'signed',publish:p,problem:'平台审核中',nextAt:deps.now()+10*minute})
     }
-    if (p.tries>=retries) return hold(problem)
+    if (p.tries>=retries) return hold(item,problem,p)
     note(item,'发布未完成，稍后再试：'+problem)
     save(item,{state:'signed',publish:{...p,tries:p.tries+1},problem,nextAt:deps.now()+10*minute})
   }
@@ -294,7 +421,12 @@ export function createRunner(library:string, store:Store, deps:Deps) {
   }
   function requests() {
     load()
-    for (const {op,item:id,stagingOnly,version} of store.take()) {
+    for (const r of store.take()) {
+      if (r.op==='probe') {
+        if (memory.outage) { memory.outage.nextAt = deps.now(); keep() }
+        continue
+      }
+      const {op,item:id,stagingOnly,version} = r
       const item = items.get(id)
       if (!item) continue
       if (op==='drop' && !['publishing','live','done'].includes(item.state)) { note(item,'移出队列'); save(item,{state:'dropped'}) }
@@ -306,7 +438,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
         // 返修后仍未通过的直接续办，先复验再返修一次。其余已建档的先按作品记录判断。
         const state = !ours(item) ? 'waiting' : needsDecision(dirOf(item),readGame(dirOf(item))) ? 'retry' : 'making'
         save(item,{state,retries:0,nextAt:undefined,problem:undefined,cover:undefined,
-          publish:item.publish && {...item.publish,since:deps.now(),tries:0,stuck:undefined}})
+          publish:item.publish && {...item.publish,since:deps.now(),tries:0,stuck:undefined,fails:undefined,failedAt:undefined}})
       }
     }
   }
@@ -383,16 +515,28 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       let drawing = all.filter(i => i.state==='covering').length
       let sending = all.filter(i => i.state==='publishing').length
       let used = all.filter(i => i.publish?.day===today).length
-      for (const item of due('signed').sort((a,b) => (a.signedAt ?? 0)-(b.signedAt ?? 0))) {
-        if (!covered(item)) {
-          if (drawing>=lane.draw || now<(memory.coverAt ?? 0)) continue
-          drawing++
-          job(item,() => draw(item))
-          continue
-        }
-        if (sending>=lane.send) continue
+      const signed = due('signed').sort((a,b) => (a.signedAt ?? 0)-(b.signedAt ?? 0)), ready:Item[] = []
+      for (const item of signed) {
+        if (covered(item)) { ready.push(item); continue }
+        if (drawing>=lane.draw || now<(memory.coverAt ?? 0)) continue
+        drawing++
+        job(item,() => draw(item))
+      }
+      const o = memory.outage
+      // 崩溃前没来得及记下结果的试发，条目已经放下，重新选一款。
+      if (o?.probe && items.get(o.probe)?.state!=='publishing' && !jobs.has(o.probe)) o.probe = undefined
+      // 停发时到点只放一款。先看已经传上去等审核的，再选已有项目的，最久没核对的在前，最后才是要新建项目的。
+      const rank = (item:Item) => o?.sent?.includes(item.id) ? 0 : receipts(item).length ? 1 : 2
+      const asked = (item:Item) => Math.max(0,...receipts(item).map(r => Date.parse(r.checkedAt) || 0))
+      if (o) ready.sort((a,b) => rank(a)-rank(b) || asked(a)-asked(b))
+      const places = o ? (now>=o.nextAt ? 1 : 0) : Math.min(lane.send,memory.send ?? lane.send)
+      for (const item of ready) {
+        if (sending>=places) break
+        // 人工另起的发布还占着作品，等它结束。
+        if (writer(dirOf(item))!==undefined) continue
         if (!item.publish?.day) { if (config.daily!==null && used>=config.daily) continue; used++ }
         sending++
+        if (o) o.probe = item.id
         job(item,() => publish(item))
       }
     }
@@ -425,7 +569,7 @@ export function caller(store:Store, signal:AbortSignal, argv=[...process.execArg
 export async function serve(library:string, store:Store, signal:AbortSignal, log:Report) {
   store.ready()
   const every = Number(process.env.CONTENT_RSI_V4_QUEUE_TICK_MS) || 15*1000
-  const runner = createRunner(library,store,{call:caller(store,signal),gauge,usage,now:Date.now,log})
+  const runner = createRunner(library,store,{call:caller(store,signal),gauge,usage,now:Date.now,log,notify})
   runner.memory.version = local()?.id
   while (!signal.aborted) {
     // 一次读写失败不该让整夜的队列停下。

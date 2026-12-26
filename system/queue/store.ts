@@ -20,16 +20,23 @@ export type Item = {
   // 封面没画成的次数，画成后清掉。
   cover?:{tries:number},
   // stuck 首发中断、等待核对后续办的起始时间。
-  publish?:{day?:string, since:number, tries:number, stuck?:number},
+  // seen 是这次发布前两端回执的样子，用来看出有没有真的上传。fails 是连续没发出去的次数，failedAt 是其中第一次。
+  publish?:{day?:string, since:number, tries:number, stuck?:number, seen?:string[], fails?:number, failedAt?:number},
   usage?:{memoryMB:number, cores:number}, turns?:Record<string,number>, late?:number,
 }
-// publish 是同时发布的款数，画封面另按同样的款数进行。daily 为 null 时每天不限量。
-export type Config = {max:number, publish:number, daily:number|null, memory:number, load:number}
+// publish 是同时发布的款数，draw 是同时画封面的款数。daily 为 null 时每天不限量。
+export type Config = {max:number, publish:number, draw:number, daily:number|null, memory:number, load:number}
 // limit 由队列自己恢复：到 nextAt 放一款试跑，probe 是正在试跑的条目。另两种等人处理。
 export type Pause = {at:string, kind:'user'|'failures'|'limit', reason:string, nextAt?:string, probe?:{item:string, at:string}}
-export type Request = {op:'drop'|'retry', item:string, version?:string, stagingOnly?:true}
+// 只停发布，和整队的暂停分开记：人工暂停盖在它上面，解除后它还在。由队列自己试发恢复。
+// failed 是已经没成的试发次数，probe 是正在试发的条目，sent 是停发后已经传上去、等平台审核的条目。
+export type Outage = {at:number, reason:string, failed:number, nextAt:number, probe?:string, sent?:string[]}
+// probe 请运行中的队列马上试发一款。
+export type Request = {op:'drop'|'retry', item:string, version?:string, stagingOnly?:true}|{op:'probe'}
 // hold 是这一轮没有再开新作的原因。coverAt 之前不再画封面，封面的模型用量到顶时才有。
-export type Memory = {ramp:Ramp, fails:{make:number, publish:number}, hold?:string, coverAt?:number,
+export type Memory = {ramp:Ramp, fails:{make:number}, hold?:string, coverAt?:number,
+  // send 是降速后同时发布的款数，没有表示正常。cuts 是上次发成之后没发出去的条目，sentAt 是上次发成的时间。
+  outage?:Outage, send?:number, cuts?:string[], sentAt?:number,
   // 写下这份记录的队列进程认得仅测试号。更新仓库后，还没重启的旧进程不会写它。
   stagingOnly?:true,
   // 正在运行的调度器启动时的工坊版本。和主目录现行的不同，说明要重启才能用上新的调度。

@@ -77,12 +77,13 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   queue add <链接或视频>... [--file 清单] [--local-only | --staging-only] [--blind] [--iap | --no-iap] [--no-tag]
        放入批量队列。分享文案和几条连在一起的链接都行，清单按行读取，# 开头的行忽略。用不了的列在 rejected，
        其余照常加入。还没做完的相同视频不重复加入。选项对整批生效
-  queue run [--detach] [--max 款数] [--publish 款数] [--daily 款数|none] [--memory GB] [--load 负载]
+  queue run [--detach] [--max 款数] [--publish 款数] [--draw 款数] [--daily 款数|none] [--memory GB] [--load 负载]
        运行队列，也用来解除暂停和在重启后接着跑。每批先开 15 款，跑满三分钟仍有余量就加 3 款，吃紧就减，最多 30 款。
-       --publish 同时发布的款数，默认 6，最多 20，画封面另按同样的款数进行。--daily 每天最多发布的款数，
+       --publish 同时发布的款数，默认 3，最多 20。--draw 同时画封面的款数，默认 6，最多 20。--daily 每天最多发布的款数，
        默认不限，设过后用 none 取消。可用内存低于 --memory（默认 32）或负载超过 --load（默认核数）时
        不派新作，内存不够时封面和发布还各退回 2 款，负载高时发布减半。模型用量到顶时每半小时试跑一款，
-       自动恢复。设置会保存，运行中也能改
+       自动恢复。断线或超时后改为一次发一款，连续 3 款发不出去只停发布，隔 15、30、60 分钟试发一款直到恢复，
+       停发时再运行本命令会马上试发一款。设置会保存，运行中也能改
   queue pause | status | drop <条目>... | retry <条目>... [--staging-only] [--latest]
        暂停派发和发布，查看进度与待处理条目，移出条目，重试失败的条目。在途制作都不受影响。
        retry --staging-only 重试并改为仅测试号，--latest 重试并改用最新的一版工坊

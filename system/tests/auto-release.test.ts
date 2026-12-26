@@ -153,6 +153,11 @@ switch(op){
     assert.equal(JSON.parse(fs.readFileSync(delivery)).task_id,deployment.taskId)
     fs.writeFileSync('dist/dock-binding.json',JSON.stringify({schemaVersion:1,projectId,
       formal:{functionUrl:phase==='wrong-binding'?'wrong':functionUrl}}))
+    if(phase==='cut-once'&&!fs.existsSync(root+'/lost-'+target)){
+      fs.writeFileSync(root+'/lost-'+target,'')
+      console.error('Delivery x holds the project until it is finished.\\nTool call /tools/request failed: tool_unavailable - fetch failed\\nloopit: fetch failed test-private-marker')
+      process.exit(1)
+    }
     fs.unlinkSync(delivery)
     bind(task(count+1))
     fs.writeFileSync(stateFile,String(count+1))
@@ -172,7 +177,7 @@ switch(op){
     } else assert.equal(option('--project'),projectId)
     if(phase==='unknown'){console.error('test-private-marker');process.exit(2)}
     if(!count){out([{projectId,status:'draft',publication:{state:'draft'}}]);break}
-    if(phase==='lost-once')phase='live'
+    if(phase==='lost-once'||phase==='cut-once')phase='live'
     const publication={state:phase,task_id:task(count),build_id:'b'+count,published_at:'2026-12-14T12:00:00Z'}
     const results=[{projectId,status:phase,publication}]
     out(op==='release'?{results}:results)
@@ -281,6 +286,24 @@ test('a first upload lost on either account is repeated once in the same project
   assert.deepEqual(f.platform().slice(before),['staging release-status',...look('prod'),...update('prod')])
   assert.equal(f.receipt('prod').digest,f.receipt('staging').digest)
   assert.equal(f.captures(),'1')
+})
+
+test('files cut off on either account are sent again at once, and queue ping reads the public staging game',posix,t=>{
+  const f=fixture(t)
+  f.setPhase('cut-once')
+  f.setPhase('cut-once','prod')
+  f.invoke(true)
+  const again=(target:string)=>first(target).toSpliced(4,0,target+' publish')
+  assert.deepEqual(f.platform(),[...again('staging'),...again('prod')])
+  for(const target of ['staging','prod'] as const)
+    assert.deepEqual([f.receipt(target).status,f.receipt(target).retried,f.receipt(target).repeat],['live',['upload'],undefined])
+  const before=f.platform().length
+  const reached=f.cli('queue','ping')
+  assert.deepEqual([reached.status,JSON.parse(reached.stdout),f.platform().slice(before)],[0,{reached:true},['staging release-status']])
+  f.setPhase('unknown')
+  const lost=f.cli('queue','ping')
+  assert.equal(lost.status,1)
+  assert.match(lost.stderr,/loopit release-status 执行失败/)
 })
 
 for(const phase of ['in_review','unknown']){
