@@ -57,7 +57,9 @@ const sameFoundation:Record<string,readonly string[]>={
   // 0ad1 之后固定文件只换了 server/dev.mjs，验收会补齐，其余是分享页的邀请按钮、share 自测和说明，旧副本没有也能玩。
   // 换上新固定文件的旧副本已实测构建和未登录分享页自测通过。
   // cebc 之后扩充 layout 自测和小屏布局说明，2018 之后让分享页的游客能进线上房间，改动都在固定文件里，验收补齐后旧副本同样生效。
-  'f9164eccb8dffd55df1cce20f075dab8532e9db1ded427b90ecb01b50027ae05':['201855d6efc08113f329b8366f2524eaeaa85436fe16a730984189f81781a2f3',
+  // f916 之后只改了自测浏览器的启动参数，成品和验收标准不变。
+  '109c72aaef659646ca1046a30b9c51eededd81a347e8489529376822b6ffae82':['f9164eccb8dffd55df1cce20f075dab8532e9db1ded427b90ecb01b50027ae05',
+    '201855d6efc08113f329b8366f2524eaeaa85436fe16a730984189f81781a2f3',
     'cebcc7c8c455f52798be9ecb1a2d40e5bcca7281c8bf4ac410fd014040d247a2',
     '0ad1612c5dee096bdea0f3a049378508bd7c85834e3e73f99ef93981c10af0ac',
     '56fd28d240e92f0d26622a0df95b812ea76ebb6e70aafbaf15c77be9281f7100',

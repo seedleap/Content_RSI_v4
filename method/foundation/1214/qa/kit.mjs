@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { fork } from 'node:child_process'
 import { randomInt } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, join, relative, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
@@ -112,17 +113,28 @@ const directions = { 'drag-up': [0, -1], 'drag-down': [0, 1], 'drag-left': [-1, 
 const noSafeArea = '这个浏览器不能模拟安全区，沉浸首页和全屏没有核对刘海避让'
 const escape = text => String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
 
+// Playwright 默认关掉一批浏览器特性，其中 RenderDocument 一关，分享页的 iframe 靠下的触控就进不了游戏，底部按钮全都点不动。
+// 只放开这一项，其余照旧。不能另写一个 --disable-features，同名参数会把整批默认值顶掉，关浏览器时会偶尔卡死。
+export function browserOptions() {
+  const find = createRequire(import.meta.resolve('playwright')), core = dirname(find.resolve('playwright-core/package.json'))
+  const { chromiumSwitches } = find(join(core, 'lib/server/chromium/chromiumSwitches.js')), name = '--disable-features='
+  const flag = chromiumSwitches().find(value => value.startsWith(name))
+  assert.ok(flag?.includes('RenderDocument'), 'Playwright 默认关掉的浏览器特性变了，请核对 qa/kit.mjs 的 browserOptions')
+  return {
+    ignoreDefaultArgs: [flag],
+    args: ['--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
+      name + flag.slice(name.length).split(',').filter(feature => feature !== 'RenderDocument').join(',')],
+  }
+}
+
 // 每个套件一份：独立的本机房间和浏览器，结束时一起关掉。
 export async function open(name, hooks = {}, env = {}) {
   const { chromium } = await import('playwright').catch(() => { throw new Error('缺少 playwright，先运行 pnpm install') })
-  const chosen = chosenLanguages()
+  const chosen = chosenLanguages(), options = browserOptions()
   mkdirSync(out, { recursive: true })
   const server = await serve(env)
   const channel = process.env.LP_QA_BROWSER || 'chrome'
-  const browser = await chromium.launch({
-    ...(channel === 'bundled' ? {} : { channel }),
-    args: ['--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'],
-  }).catch(async error => { await server.close(); throw error })
+  const browser = await chromium.launch({ ...(channel === 'bundled' ? {} : { channel }), ...options }).catch(async error => { await server.close(); throw error })
   const pages = new Set(), problems = new WeakMap(), matches = new WeakMap(), rooms = new Set(), notes = []
   const box = async (page, target) => {
     if (typeof target === 'object' && typeof target.x === 'number') return { x: target.x, y: target.y, width: 0, height: 0 }
@@ -160,7 +172,7 @@ export async function open(name, hooks = {}, env = {}) {
       const page = await kit.phone({ height: acceptance[1] + bar, ...options }), game = inside(page), context = page.context()
       const uid = String(randomInt(2000000000, 3000000000)), rooms = []
       await context.addInitScript(guestFrame, project)
-      // 替身用线上域名，浏览器默认不许它内嵌本机地址。只给它授权，不加启动参数：同名参数会顶掉 Playwright 自带的，关浏览器时会偶尔卡死。
+      // 替身用线上域名，浏览器默认不许它内嵌本机地址。只给它授权，不加启动参数，原因见 browserOptions。
       await context.grantPermissions(['local-network-access'], { origin: shareOrigin })
       // 分享页在本机应答。平台域名里只放行静态资源，接口一律不访问。
       await context.route(url => /(^|\.)loopit\.(me|com\.cn)$/.test(url.hostname) && !url.hostname.startsWith('cdn'), route =>
