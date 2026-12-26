@@ -61,6 +61,15 @@ function checkShare(project:string, run:(...suites:string[]) => Result) {
       also?.()
     } finally { for (const [path, source] of kept) writeFileSync(path, source) }
   }
+  // 操作键多在屏幕最下方。自测浏览器的启动参数不对时，分享页里这一带点不动，好作品会被误判。
+  const game = join(project, 'src/Game.tsx'), source = readFileSync(game, 'utf8')
+  try {
+    const low = source.replace('top:"calc(var(--safe-top) + 8px)", left:8,', 'bottom:4, right:4,')
+    assert.notEqual(low, source)
+    writeFileSync(game, low)
+    const result = run('share')
+    assert.equal(result.status, 0, result.stdout)
+  } finally { writeFileSync(game, source) }
   // 线上房间有云端而游客没有 uid。本机房间没有云端，平时的双端自测看不出这个问题。
   broken({
     'server/rules.ts': ['addPlayer() {},', "addPlayer() {},\n  playerJoined(state, player, dock) { state.personal(player.sessionId).save = dock.available && !player.uid ? 'loading' : 'ready' },"],
