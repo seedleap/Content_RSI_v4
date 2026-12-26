@@ -50,7 +50,7 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        制作中断后按原会话、原工作区和已完成阶段续作，沿用原发布模式。--detach 转入后台续作
        返修后仍未通过的作品先按当前验收复验，不通过再由原会话返修一次。每条命令最多返修一次。
        --staging-only 把还没发过正式号的作品改为仅测试号，再续作
-       --latest 本作改用主目录现行的一版工坊，check 和 publish 也可用。不带时沿用建档时那一版
+       --latest 本作改用 GitHub main 最新的一版工坊，check 和 publish 也可用。不带时沿用建档时那一版
   wait <编号> [--after 序号] [--timeout 分钟]
        只读等待：有新的关键节点或本作的操作结束时返回，期间不输出。--after 传上次返回的序号，
        省略时从头列出。--timeout 到点仍无新节点就返回，可照原样再等
@@ -81,7 +81,7 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        自动恢复。设置会保存，运行中也能改
   queue pause | status | drop <条目>... | retry <条目>... [--staging-only] [--latest]
        暂停派发和发布，查看进度与待处理条目，移出条目，重试失败的条目。在途制作都不受影响。
-       retry --staging-only 重试并改为仅测试号，--latest 重试并改用现行的一版工坊
+       retry --staging-only 重试并改为仅测试号，--latest 重试并改用最新的一版工坊
   tidy [编号] [--apply]
        列出已签收作品和已结束改版里可重新安装的依赖，以及改版证据里要抽稀的连拍帧，--apply 才删除
   recommend (<编号> | --pid <PID>) [--status | --apply [--vv 500]]
@@ -93,8 +93,8 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   tag <编号> [--status]
        单独补交一款已公开的作品，会写线上名单，不受总开关影响。--status 只查询
   version [--check]
-       查看各版工坊的固定样例结果，以及还没公开的作品各用哪一版。新作和整批入队时固定用当前这一版，直到公开。
-       --check 现在就用固定样例验收当前这一版，约一分钟，没通过时退出码为 1
+       查看各版工坊的固定样例结果，以及还没公开的作品各用哪一版。新作和整批入队时自动取 GitHub main 的最新一版并固定下来，直到公开。
+       --check 现在就取最新一版并用固定样例验收，约一分钟，没通过时退出码为 1
   login [网址]    打开工坊浏览器的窗口，人工登录 B 站等测评网站。之后制作在后台沿用这份登录`
 const log = (s:string) => console.error(safeLine(s))
 const message = (e:unknown) => e instanceof SyntaxError ? '本机记录解析失败，请核对档案' :

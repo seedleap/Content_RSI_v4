@@ -25,12 +25,32 @@ function mark(commit:string):Mark {
   const rows = git('ls-tree','-r',commit,'--',...parts).split('\n').filter(row => !row.includes('\tsystem/tests/'))
   return {id:sha(rows.join('\n')).slice(0,12),commit}
 }
-/** 主目录当前提交对应的版本。取自提交而不是文件，正在 pull 或有没提交的改动都不会混进来。不是 Git 检出时没有。 */
-export function current():Mark|undefined {
-  try { if (realpathSync(git('rev-parse','--show-toplevel'))!==realpathSync(home)) return } catch { return }
-  return mark(git('rev-parse','HEAD'))
+const tried = (...args:string[]) => { try { return git(...args) } catch { return } }
+/** 主目录检出的那一版，队列调度和公开后的改版等命令直接用它。不是 Git 检出时没有。 */
+export function local():Mark|undefined {
+  const top = tried('rev-parse','--show-toplevel')
+  if (top && realpathSync(top)===realpathSync(home)) return mark(git('rev-parse','HEAD'))
 }
-export const unsaved = () => git('status','--porcelain','--',...parts)!==''
+// 主目录固定在 main，新作取 GitHub 上 main 的最新提交，不用先更新主目录。在别的分支上或没有 origin 的检出用自己的提交。
+const remote = 'refs/remotes/origin/main'
+const follows = () => tried('symbolic-ref','--short','HEAD')==='main' && !!tried('remote','get-url','origin')
+// 只更新远程引用，主目录的文件和分支都不动。
+function fetchMain() {
+  for (let left = 2; left; left--) try {
+    execFileSync('git',['-C',home,'fetch','--quiet','--no-tags','origin','+refs/heads/main:'+remote],
+      {stdio:'ignore',timeout:20000,env:{...process.env,GIT_TERMINAL_PROMPT:'0'}})
+    return true
+  } catch { /* 再试一次 */ }
+  return false
+}
+/** 新作该用的提交，按最近一次取到的 GitHub main，这里不联网。取自提交而不是文件，没提交的改动不会混进来。 */
+export function current():Mark|undefined {
+  const mine = local(), latest = mine && follows() ? tried('rev-parse','--verify','--quiet',remote) : undefined
+  return latest ? mark(latest) : mine
+}
+// 主目录里不会用到新作上的改动：没提交的，或提交了但不在 GitHub main 上的。
+const unsaved = () => git('status','--porcelain','--',...parts)!=='' ||
+  (follows() && !!tried('rev-parse','--verify','--quiet',remote) && tried('merge-base','--is-ancestor','HEAD',remote)===undefined)
 
 const folder = (id:string) => {
   if (!named.test(id)) throw new Error('工坊版本无效')
@@ -46,7 +66,9 @@ function dependencies(to:string) {
   try { have = readJSON<{packages:typeof wanted}>(join(mine,'.package-lock.json')).packages } catch { /* 主目录没装好，另装 */ }
   if (Object.entries(wanted).every(([name,p]) => !name || p.optional || have[name]?.version===p.version))
     cpSync(realpathSync(mine),join(to,'node_modules'),{recursive:true,verbatimSymlinks:true,mode:constants.COPYFILE_FICLONE})
-  else execFileSync('npm',['ci','--prefer-offline','--no-audit','--no-fund'],{cwd:to,stdio:'ignore',shell:process.platform==='win32'})
+  // 断网时早点放弃，好沿用上一个通过的版本。
+  else execFileSync('npm',['ci','--prefer-offline','--no-audit','--no-fund','--fetch-retries=1','--fetch-retry-mintimeout=1000','--fetch-timeout=20000'],
+    {cwd:to,stdio:'ignore',timeout:120000,shell:process.platform==='win32'})
 }
 /** 导出一版。一周没用过的会清掉，再用到时从提交重建。 */
 export function install(v:Mark):Version {
@@ -124,23 +146,27 @@ async function examine(v:Version, library:string):Promise<Checked & {slow?:boole
 }
 
 export type Ready = {version:Version, note?:string}
-/** 新作该用的版本：主目录当前这一版，通过固定样例才行，否则沿用上一个通过的版本。没有 Git 检出时不固定。 */
+/** 新作该用的版本：GitHub main 最新的一版，通过固定样例才行，否则沿用上一个通过的版本。没有 Git 检出时不固定。 */
 export async function ready(library:string, log:Report, again=false):Promise<Ready|undefined> {
-  const now = current()
-  if (!now) { log('主目录不是 Git 检出，本次不固定工坊版本'); return }
-  if (unsaved()) log('主目录有没提交的改动，新作按提交 '+short(now)+' 制作，不含这些改动')
+  if (!local()) { log('主目录不是 Git 检出，本次不固定工坊版本'); return }
   return exclusive(log,async () => {
-    const version = install(now)
-    let seen:Awaited<ReturnType<typeof examine>>|undefined = again ? undefined : checked(version.id)
-    if (!seen) {
-      log('工坊 '+short(now)+' 第一次用于新作，先用固定样例走一遍验收，约一分钟')
-      seen = await examine(version,library)
-      // 太慢或没跑成说明不了好坏，不记，下次再跑。
-      if (!seen.slow && !seen.unrun) writeJSON(join(folder(version.id),'samples.json'),{at:seen.at,passed:seen.passed,seconds:seen.seconds,problems:seen.problems} satisfies Checked)
-      else rmSync(join(folder(version.id),'samples.json'),{force:true})
-    }
-    if (seen.passed) { prune(version.id); return {version} }
-    const why = safeLine(seen.problems.join('；')), prior = lastGood(version.id)
+    const fresh = !follows() || fetchMain(), now = current()!
+    if (!fresh) log('连不上 GitHub，新作用上次取到的 '+short(now))
+    if (unsaved()) log('主目录有没提交或不在 GitHub main 上的改动，新作按 '+short(now)+' 制作，不含这些改动')
+    let version:Version|undefined, seen:Awaited<ReturnType<typeof examine>>|undefined
+    try {
+      version = install(now)
+      seen = again ? undefined : checked(version.id)
+      if (!seen) {
+        log('工坊 '+short(now)+' 第一次用于新作，先用固定样例走一遍验收，约一分钟')
+        seen = await examine(version,library)
+        // 太慢或没跑成说明不了好坏，不记，下次再跑。
+        if (!seen.slow && !seen.unrun) writeJSON(join(folder(version.id),'samples.json'),{at:seen.at,passed:seen.passed,seconds:seen.seconds,problems:seen.problems} satisfies Checked)
+        else rmSync(join(folder(version.id),'samples.json'),{force:true})
+      }
+    } catch (e) { seen = {at:new Date().toISOString(),passed:false,problems:['这一版没有准备好：'+((e as Error)?.message ?? e)]} }
+    if (version && seen.passed) { prune(version.id); return {version} }
+    const why = safeLine(seen.problems.join('；')), prior = lastGood(now.id)
     if (!prior) throw new Error('工坊 '+short(now)+' 没有通过固定样例，也没有可以沿用的上一版，先不开新作。'+why)
     const note = '工坊 '+short(now)+' 没有通过固定样例，新作沿用上一个通过的 '+short(prior)+'。'+why
     log(note)
@@ -167,7 +193,9 @@ export function overview(library:string) {
     if (v) (games[v.id] ??= []).push(id)
   } catch { /* 不是作品目录 */ }
   const ids = new Set([...(now ? [now.id] : []),...Object.keys(games),...(existsSync(root) ? readdirSync(root).filter(id => named.test(id)) : [])])
-  return {current:now?.id,commit:now && short(now),versions:[...ids].map(id => {
+  const mine = local(), behind = mine && now ? Number(git('rev-list','--count',mine.commit+'..'+now.commit)) : 0
+  // behind 是主目录落后新作所用提交的个数。落后不影响新作，只影响直接用主目录的命令。
+  return {current:now?.id,commit:now && short(now),...(mine ? {local:short(mine),behind} : {}),versions:[...ids].map(id => {
     const v = read<Version>(id,'version.json') ?? (now?.id===id ? now : undefined), seen = checked(id)
     return {id,commit:v && short(v),samples:!seen ? '还没跑过' : seen.passed ? '通过' : '没通过：'+seen.problems.join('；'),games:games[id] ?? []}
   })}

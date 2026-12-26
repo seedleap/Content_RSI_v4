@@ -1,5 +1,5 @@
 // npm run v4 的入口，只决定这条命令用哪一版工坊，其余交给那一版的 cli.ts。
-// 新作用通过固定样例的最新一版，建档后一直用到公开。没有记录版本的旧作和不属于某款作品的命令用主目录现行代码。
+// 新作用 GitHub main 上通过固定样例的最新一版，建档后一直用到公开。没有记录版本的旧作和不属于某款作品的命令用主目录现行代码。
 import { spawn } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { gamePath, home, readJSON } from './workshop/files.ts'

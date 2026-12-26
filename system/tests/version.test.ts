@@ -86,7 +86,7 @@ test('a game keeps the version it started with while the main directory moves on
   writeFileSync(join(main,'system/cli.ts'),'<<<<<<< broken')
   assert.equal(v4('status',one).row.gameId,one)
   const four_ = make(four)
-  assert.match(four_.err,/没提交的改动，新作按提交/)
+  assert.match(four_.err,/没提交或不在 GitHub main 上的改动，新作按/)
   assert.equal(game(four).version.id,game(two).version.id)
 })
 
@@ -149,6 +149,71 @@ test('a game moves to a newer version only when asked, and an old version is reb
   assert.deepEqual(readdirSync(versions).filter(name => name.startsWith('.new-')),[])
 })
 
+// 主目录是 GitHub 仓库的检出，停在合入之前。push 只发生在同事那份检出里。
+function published(t:TestContext) {
+  const w = workshop(t), hub = join(w.root,'hub.git'), peer = join(w.root,'peer')
+  const git = (cwd:string, ...args:string[]) => execFileSync('git',['-C',cwd,'-c','user.name=t','-c','user.email=t@example.org',...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim()
+  git(w.main,'branch','-M','main')
+  git(w.root,'clone','-q','--bare',w.main,hub)
+  git(w.main,'remote','add','origin',hub)
+  git(w.main,'fetch','-q','origin')
+  git(w.root,'clone','-q',hub,peer)
+  return {...w,hub,git,merge(files:Record<string,(text:string) => string>) {
+    for (const [name,change] of Object.entries(files)) writeFileSync(join(peer,name),change(readFileSync(join(peer,name),'utf8')))
+    git(peer,'commit','-qam','pr')
+    git(peer,'push','-q','origin','HEAD:main')
+    return git(peer,'rev-parse','HEAD')
+  }}
+}
+
+test('new games follow GitHub main without touching the main directory, games in progress do not',{skip,timeout:120000},t => {
+  const {first,main,hub,git,merge,make,v4,game,video} = published(t)
+  make(one)
+  const pr = merge(second), before = readFileSync(join(main,'system/cli.ts'),'utf8')
+  make(two)
+  assert.equal(game(two).version.commit,pr)
+  assert.equal(v4('queue','add',video,'--local-only').row.version,pr.slice(0,7))
+  // 主目录的分支和文件都没动，在制作品也不会自己换版。
+  assert.equal(git(main,'rev-parse','HEAD'),first)
+  assert.equal(readFileSync(join(main,'system/cli.ts'),'utf8'),before)
+  assert.equal(git(main,'status','--porcelain','--','system','method'),'')
+  assert.match(v4('resume',one).err,/^续作 game_1226_0001$/m)
+  assert.equal(game(one).version.commit,first)
+  const seen = v4('version').row
+  assert.deepEqual([seen.commit,seen.local,seen.behind],[pr.slice(0,7),first.slice(0,7),1])
+  // 合进来的一版没通过样例，沿用上一个通过的。
+  merge({'system/samples/run.ts':() => poor})
+  assert.match(make(three).err,new RegExp('没有通过固定样例，新作沿用上一个通过的 '+pr.slice(0,7)))
+  assert.equal(game(three).version.commit,pr)
+  // 断网时用上次取到的，照常开工。
+  const last = merge({'system/samples/run.ts':() => good,'method/prompts/create.md':s => s+'\n第三版\n'})
+  git(main,'remote','set-url','origin',join(hub,'gone'))
+  const offline = make(four)
+  assert.match(offline.err,/连不上 GitHub，新作用上次取到的/)
+  assert.equal(game(four).version.commit,pr)
+  git(main,'remote','set-url','origin',hub)
+  make('game_1226_0005')
+  assert.equal(game('game_1226_0005').version.commit,last)
+  // 主目录里不在 GitHub 上的提交不会用到新作上。
+  writeFileSync(join(main,'method/prompts/create.md'),'只在本机')
+  git(main,'commit','-qam','local')
+  assert.match(make('game_1226_0006').err,/不在 GitHub main 上的改动/)
+  assert.equal(game('game_1226_0006').version.commit,last)
+  // 在别的分支上的检出是开发目录，用自己的提交。
+  git(main,'checkout','-qb','codex/dev')
+  make('game_1226_0007')
+  assert.equal(game('game_1226_0007').version.commit,git(main,'rev-parse','HEAD'))
+})
+
+test('a version that cannot be prepared does not stop new games',{skip,timeout:60000},t => {
+  const {first,commit,make,game} = workshop(t)
+  make(one)
+  // 依赖变了而安装失败，好比断网。
+  commit({'package-lock.json':s => s.replaceAll('1.58.2','0.0.0-none').replaceAll('https://registry.npmjs.org','http://127.0.0.1:9')})
+  assert.match(make(two).err,/这一版没有准备好/)
+  assert.equal(game(two).version.commit,first)
+})
+
 test('a queued batch starts on the version it was added with, however late',{skip,timeout:120000},async t => {
   const {root,first,commit,v4,game,games,video,argv,main,env} = workshop(t)
   const other = join(root,'other.mp4')
@@ -175,7 +240,7 @@ test('a queued batch starts on the version it was added with, however late',{ski
 test('commands reach the pinned version intact, with its exit code and a forwarded stop',{skip,timeout:60000},async t => {
   const {commit,make,v4,argv,main,env,game} = workshop(t)
   commit({'system/cli.ts':`const [command,...rest] = process.argv.slice(2)
-if (command==='play') { process.once('SIGTERM',() => { console.log('stopped'); process.exit(130) }); setInterval(() => {},1000); console.log('up') }
+if (command==='play') { process.once('SIGTERM',() => { console.log('stopped'); process.exit(130) }); setInterval(() => { if (process.ppid===1) process.exit() },200); console.log('up') }
 else if (command==='wait') process.kill(process.pid,'SIGKILL')
 else { console.log(JSON.stringify([command,...rest,process.env.CONTENT_RSI_V4_VERSION ?? null])); process.exitCode = 7 }
 `})
@@ -191,8 +256,10 @@ else { console.log(JSON.stringify([command,...rest,process.env.CONTENT_RSI_V4_VE
   let out = ''
   child.stdout.on('data',b => { out += b })
   for (const end = Date.now()+20000; !out.includes('up') && Date.now()<end;) await sleep(50)
+  t.after(() => child.kill('SIGKILL'))
   child.kill('SIGTERM')
-  assert.deepEqual(await once(child,'exit'),[130,null])
+  const ended = await Promise.race([once(child,'exit'),sleep(8000,'入口收到停止信号后 8 秒没有结束',{ref:false})])
+  assert.deepEqual(ended,[130,null])
   assert.match(out,/stopped/)
   // 那一版的进程被强行结束时，入口也以同一信号结束。
   assert.equal(spawnSync(process.execPath,[...argv,'wait',one],{cwd:main,env}).signal,'SIGKILL')

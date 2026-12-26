@@ -14,7 +14,7 @@ import type { Report } from '../workshop/runtime.ts'
 import { readTag } from '../recommend/tag.ts'
 import { gauge } from './gauge.ts'
 import { ceiling } from './ramp.ts'
-import { adopt, current, versionKey } from '../version.ts'
+import { adopt, local, versionKey } from '../version.ts'
 import { createRunner, day, serve, strainOf } from './run.ts'
 import { openStore, unfinished, type Config, type Item, type Options, type Store } from './store.ts'
 
@@ -37,7 +37,7 @@ function ensureStagingOnly(store:Store) {
 
 // 作品各用自己的版本，调度器本身用启动时的代码。主目录更新后要重启它才用得上新的调度，不重启也不影响已入队的作品。
 function outdated(store:Store) {
-  const pid = writer(store.dir), now = pid ? current() : undefined
+  const pid = writer(store.dir), now = pid ? local() : undefined
   return now && store.memory()?.version!==now.id ? {outdated:'正在运行的队列还是更新前的调度。要用新的，先 kill -TERM '+pid+'，再运行 '+command+'queue run --detach，在途制作不受影响'} : {}
 }
 

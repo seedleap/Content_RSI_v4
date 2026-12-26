@@ -11,7 +11,7 @@ import { needsDecision } from '../workshop/resume.ts'
 import { safeLine, type Report } from '../workshop/runtime.ts'
 import { latest } from '../release/index.ts'
 import { readPin } from '../release/pin.ts'
-import { current, versionKey } from '../version.ts'
+import { local, versionKey } from '../version.ts'
 import { gauge, usage, type Gauge } from './gauge.ts'
 import { drained, observe, paced, perGame, rested, restore, roomFor, slipped } from './ramp.ts'
 import type { Config, Item, Memory, Pause, Store } from './store.ts'
@@ -421,7 +421,7 @@ export async function serve(library:string, store:Store, signal:AbortSignal, log
   store.ready()
   const every = Number(process.env.CONTENT_RSI_V4_QUEUE_TICK_MS) || 15*1000
   const runner = createRunner(library,store,{call:caller(store,signal),gauge,usage,now:Date.now,log})
-  runner.memory.version = current()?.id
+  runner.memory.version = local()?.id
   while (!signal.aborted) {
     // 一次读写失败不该让整夜的队列停下。
     try { runner.tick() } catch (e) { log('本轮调度出错，稍后再试：'+safeLine(String((e as Error)?.message ?? e))) }
