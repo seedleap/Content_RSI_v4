@@ -57,21 +57,10 @@ export function checkHash(){
 // 底座更新只影响本机自测、不改变成品内容和验收标准时，在新摘要下登记仍可续作的旧摘要。
 // 底座再次变化后新摘要不在表里，旧作照常拒绝，须重新判断能否兼容。没有这样的在途作品时留空。
 const sameFoundation:Record<string,readonly string[]>={
-  // 93ec 之后新增按需使用的 App 能力指南和 src/bridge.ts，56fd 之后安全区改为始终按系统报的值避让并扩充 layout 自测。
-  // 0ad1 之后固定文件只换了 server/dev.mjs，验收会补齐，其余是分享页的邀请按钮、share 自测和说明，旧副本没有也能玩。
-  // 换上新固定文件的旧副本已实测构建和未登录分享页自测通过。
-  // cebc 之后扩充 layout 自测和小屏布局说明，2018 之后让分享页的游客能进线上房间，改动都在固定文件里，验收补齐后旧副本同样生效。
-  // f916 之后只改了自测浏览器的启动参数，成品和验收标准不变。
-  // 109c 之后只改了 shop 自测的判断方式、说明和商店起步样式里一处不再使用的标记，成品和验收标准不变。
-  // e193 之后只在自测失败的日志里多记了最近的事件和每帧用时。
-  '565a80496d0e56a315e7b164dc4695957c01339a0328e6b278261efa3b63b483':['e1930b1e1767b425064b598d831af662b35058c619d10634efa6478e24af8836',
-    '109c72aaef659646ca1046a30b9c51eededd81a347e8489529376822b6ffae82',
-    'f9164eccb8dffd55df1cce20f075dab8532e9db1ded427b90ecb01b50027ae05',
-    '201855d6efc08113f329b8366f2524eaeaa85436fe16a730984189f81781a2f3',
-    'cebcc7c8c455f52798be9ecb1a2d40e5bcca7281c8bf4ac410fd014040d247a2',
-    '0ad1612c5dee096bdea0f3a049378508bd7c85834e3e73f99ef93981c10af0ac',
-    '56fd28d240e92f0d26622a0df95b812ea76ebb6e70aafbaf15c77be9281f7100',
-    '93ec8560bafa57ac91e2ecb0266d00d919470487572591006c91b0dcd1221c09'],
+  // 只剩一款中断的作品装着 93ec 这一版。之后的改动不在固定文件里的，旧副本没有也能玩；在固定文件里的，验收会补齐。
+  // 玩家语言改由 src/locale.ts 判断后，旧副本自己的文案照旧，index.html 写死的语言要由作品自己删掉。
+  // 用这一版底座装出的样例，补齐固定文件后已实测构建、双端回放和未登录分享页。
+  '8425a853ed9dde0bea10c0503480a14cc67ca4094321ca75a932afe587fcfeb2':['93ec8560bafa57ac91e2ecb0266d00d919470487572591006c91b0dcd1221c09'],
 }
 export const priorFoundations=()=>sameFoundation[foundationDigest()]??[]
 export const knownFoundation=(hash:string)=>hash===foundationDigest() || priorFoundations().includes(hash)

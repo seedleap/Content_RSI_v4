@@ -25,7 +25,8 @@
     <script>
       if (window && typeof window === 'object') {
         // env initialization
-        window.__Game_Context__ = { language: 'en-US', user_region: 'US', agent_variant: 'standard' }
+        // 这里不写 language：写死的值会让所有玩家看到同一种语言。玩家语言由 src/locale.ts 判断。
+        window.__Game_Context__ = { user_region: 'US', agent_variant: 'standard' }
 
         // performance timing
         if (typeof performance !== 'undefined' && typeof performance.now === 'function') {

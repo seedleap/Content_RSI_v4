@@ -15,6 +15,7 @@ const {createCommerce} = await load('backend/src/commerce.ts')
 const {default:plain} = await load('backend/src/handler.ts')
 const {claim, withCommerce} = await load('server/commerce.ts')
 const {createShop, outcomeText, selectTopUp} = await load('src/commerce.ts')
+const {baseTexts} = await load('src/baseCopy.ts')
 const {purchasesOf} = await load('server/shared/purchases.ts')
 const {DockClientError} = await load('src/dock/index.ts')
 const {catalogProblems, check} = await import(pathToFileURL(join(base, 'scripts/commerce.mjs')).href)
@@ -296,12 +297,12 @@ test('an unknown result is not retried until the player refreshes, a refused one
   await slow
 })
 
-test('every outcome has text in five languages and only certain ones promise no charge', () => {
+test('every outcome has text in every language and only certain ones promise no charge', () => {
   for (const outcome of ['delivered', 'owned', 'cancelled', 'failed', 'refunded', 'pending', 'support', 'unavailable', 'unknown', 'busy']) {
-    const texts = ['zh-CN', 'en-US', 'pt-BR', 'es-ES', 'id-ID'].map(language => outcomeText(outcome, language))
-    assert.equal(new Set(texts).size, 5, outcome)
-    assert.equal(/没有扣费/.test(texts[0]), outcome === 'cancelled', outcome)
-    assert.equal(outcomeText(outcome, 'fr-FR'), texts[1])
+    const texts = Object.values<Record<string, string>>(baseTexts).map(texts => texts['buy.' + outcome])
+    assert.equal(texts.filter(Boolean).length, 15, outcome)
+    assert.equal(/没有扣费/.test(baseTexts['zh-CN']['buy.' + outcome]), outcome === 'cancelled', outcome)
+    assert.equal(outcomeText(outcome), baseTexts['en-US']['buy.' + outcome])
   }
 })
 

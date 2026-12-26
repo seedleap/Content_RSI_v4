@@ -84,11 +84,15 @@ test('QA output never changes a sealed digest, and only the shop suite is pinned
   assert.notEqual(digestSource(base), before)
 })
 
-test('a language filter keeps the fixed order and refuses anything outside the five', async () => {
+test('a language filter keeps the fixed order and refuses anything unsupported', async () => {
   const kit = await import(pathToFileURL(join(repo, 'method/foundation/1214/qa/kit.mjs')).href)
-  assert.deepEqual(kit.chosenLanguages(''), ['en-US', 'zh-CN', 'pt-BR', 'es-ES', 'id-ID'])
+  assert.equal(kit.chosenLanguages('').length, 15)
+  assert.deepEqual(kit.chosenLanguages(''), kit.languages)
+  // 主要语言走全部尺寸，必须都在支持范围内。
+  assert.deepEqual(kit.mainLanguages, ['en-US', 'zh-CN', 'pt-BR', 'es-ES', 'id-ID'])
+  assert.ok(kit.mainLanguages.every((language:string) => kit.languages.includes(language)))
   assert.deepEqual(kit.chosenLanguages('id-ID, en-US'), ['en-US', 'id-ID'])
-  assert.throws(() => kit.chosenLanguages('en-US,fr-FR'), /LP_QA_LANGUAGES 只能是 .*收到 fr-FR/)
+  assert.throws(() => kit.chosenLanguages('en-US,ar-EG'), /LP_QA_LANGUAGES 只能是 .*收到 ar-EG/)
   assert.equal(kit.sheetColumns(10, 5), 5)
   assert.equal(kit.sheetColumns(3, 5), 3)
   assert.equal(kit.sheetColumns(4), 4)

@@ -1,18 +1,20 @@
-// 语言与竖屏：五种语言 × 五档尺寸 × 卡片、沉浸首页和全屏。能自动判断的只有 DOM 上的信息，
-// 画布里的文字和构图看拼图：每档尺寸一张，五列语言、三行模式，有问题的格子标题标红。
+// 语言与竖屏：五种主要语言 × 五档尺寸 × 卡片、沉浸首页和全屏，其余十种语言各看两格。能自动判断的只有 DOM 上的信息，
+// 画布里的文字和构图看拼图：每档尺寸一张，五列语言、三行模式，其余语言在 layout-more，有问题的格子标题标红。
 // 官方胶囊的位置画成虚线框，DOM 按钮压到胶囊或刘海会报出来，框内的文字和画布内容由看图的人判断。
 
-// 按钮露出来多少，扣掉屏幕外和被外层裁掉的部分。装进页面，下面两个检查共用。
+import { fixedNotice, languages, mainLanguages } from '../kit.mjs'
+
+// 按钮露出来多少，扣掉屏幕外和被外层裁掉的部分。装进页面，下面几个检查共用。
 // 在能滚动的列表里，滑一下就能看到，改看列表本身露出来多少。holds 判断一点此刻是否在看得见的范围里。
 function exposure() {
   const span = (start, end, limit) => ({ size: end - start, from: Math.max(start, 0), to: Math.min(end, limit) })
   const share = a => Math.max(0, a.to - a.from) / a.size
   const rolls = value => value === 'auto' || value === 'scroll'
-  window.__lp_qa__.exposed = el => {
-    const r = el.getBoundingClientRect()
+  // 传入文字的范围时量文字本身，文字所在的元素也可能把它裁掉。
+  window.__lp_qa__.exposed = (el, r = el.getBoundingClientRect(), inside = false) => {
     let x = span(r.left, r.right, innerWidth), y = span(r.top, r.bottom, innerHeight), rolled = false
-    let { position } = getComputedStyle(el)
-    for (let e = el.parentElement; e && position !== 'fixed'; e = e.parentElement) {
+    let { position } = inside ? { position: 'relative' } : getComputedStyle(el)
+    for (let e = inside ? el : el.parentElement; e && position !== 'fixed'; e = e.parentElement) {
       const s = getComputedStyle(e)
       // 绝对定位的元素只受定位它的那一层和更外层裁剪。
       if (position === 'absolute' && s.position === 'static') continue
@@ -97,9 +99,31 @@ function inspect({ language, dom, capsule, notch }) {
   const copy = document.body.cloneNode(true)
   for (const el of copy.querySelectorAll('[data-lp-heads],[translate=no],script,style')) el.remove()
   const text = copy.textContent
-  if (!language.startsWith('zh') && /[一-鿿]/.test(text)) issues.push('出现中文：' + text.match(/[一-鿿]+/)[0].slice(0, 8))
+  // 日文也用汉字，混进的中文只能看拼图。
+  if (!/^(zh|ja)/.test(language) && /[一-鿿]/.test(text)) issues.push('出现中文：' + text.match(/[一-鿿]+/)[0].slice(0, 8))
   if (/\bundefined\b|\[object Object\]/.test(text)) issues.push('文案里有 undefined 或 [object Object]')
+  const blank = /\{\w+\}/.exec(text)
+  if (blank) issues.push('文案里有没填上的 ' + blank[0])
   return issues
+}
+
+// 屏上每段 DOM 文字和它露出来多少。只用来提醒：跑马灯、故意截断的长名字也会量出被裁。
+// 昵称是玩家自己的文字，底座提示很快会收起，都不量。
+function wording() {
+  const found = [], walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const el = node.parentElement, text = node.data.trim().replace(/\s+/g, ' ')
+    if (!text || !el || el.closest('script,style,noscript,[data-lp-heads],[data-lp-notice],[translate=no],[aria-hidden=true]')) continue
+    if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    const r = range.getBoundingClientRect()
+    if (r.width < 1 || r.height < 1) continue
+    const { part, rolled } = window.__lp_qa__.exposed(el, r, true)
+    // 完全看不到的是收起的面板或屏外的抽屉，能滑到的也不算。行高比字矮时上下会量出一点，按一成放过。
+    found.push({ text, cut: !rolled && part > 0 && part < .9 ? Math.round((1 - part) * 100) : 0 })
+  }
+  return found
 }
 
 // 刘海高度和官方胶囊在屏幕上的位置，单位像素。胶囊由宿主从刘海下方画起，
@@ -154,7 +178,8 @@ function cramped(least) {
 
 export default async function layout(kit) {
   const { screens = [], dom = false } = kit.hooks
-  const cells = new Map(), problems = [], tight = new Map()
+  const cells = new Map(), problems = [], tight = new Map(), clipped = new Map(), said = new Map()
+  if (fixedNotice) problems.push({ text: fixedNotice })
   const settle = async page => {
     await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
     await page.waitForTimeout(120)
@@ -170,17 +195,28 @@ export default async function layout(kit) {
     await settle(page)
     const { notch, capsule } = await page.evaluate(platform)
     const issues = await page.evaluate(inspect, { language, dom, capsule, notch })
-    if (issues.length) problems.push(sheet + ' ' + label + '：' + issues.join('，'))
+    if (issues.length) problems.push({ language, text: sheet + ' ' + label + '：' + issues.join('，') })
     for (const { path, ...spot } of await page.evaluate(cramped, least)) {
       // 不同面板常共用一个容器，同一位置在各面板里是不同的控件。首屏已有的仍算同一个。
       const key = tight.has(path) || !panel ? path : panel + path
       const seen = tight.get(key)
       if (!seen || spot.width * spot.height < seen.width * seen.height) tight.set(key, { ...spot, at: sheet.slice('layout-'.length) + ' ' + label })
     }
+    for (const { text, cut } of await page.evaluate(wording)) {
+      if (!said.has(language)) said.set(language, new Set())
+      said.get(language).add(text)
+      const key = language + ' ' + text
+      if (cut && cut > (clipped.get(key)?.cut ?? 0)) clipped.set(key, { text, cut, at: sheet.slice('layout-'.length) + ' ' + label })
+    }
     if (!cells.has(sheet)) cells.set(sheet, [])
-    cells.get(sheet).push({ label, issue: issues.join('，'), capsule: ratio(capsule, page.viewportSize()), image: await page.screenshot({ type: 'jpeg', quality: 72 }) })
+    cells.get(sheet).push({ language, label, issue: issues.join('，'), capsule: ratio(capsule, page.viewportSize()), image: await page.screenshot({ type: 'jpeg', quality: 72 }) })
   }
-  for (const language of kit.languages) {
+  // 点名要跑的语言都走全套。没有点名时，其余十种只看默认手机的卡片和最小手机的全屏，首屏之外的界面只看最小手机。
+  const named = kit.languages.length < languages.length
+  const main = named ? kit.languages : kit.languages.filter(language => mainLanguages.includes(language))
+  const more = kit.languages.filter(language => !main.includes(language))
+  const [card, , full] = modes
+  const enter = async language => {
     const page = await kit.enter(await kit.phone({ locale: language }))
     // 底座的开局提示显示时会临时隐藏玩法指引，等它收起再截图。
     await page.locator('[data-lp-notice]').first().waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {})
@@ -188,14 +224,16 @@ export default async function layout(kit) {
     await page.evaluate(exposure)
     await resize(page, largest)
     await page.evaluate(remember)
-    for (const size of kit.sizes) {
+    return page
+  }
+  // spots 是首屏要看的尺寸和形态，panels 是首屏之外的界面要看的尺寸，各自写明放进哪张拼图。
+  const walk = async (language, spots, panels) => {
+    const page = await enter(language)
+    for (const { size, mode, sheet } of spots) {
       await view(page, size)
-      const tiny = size === kit.smallest
-      for (const mode of modes) {
-        await mode.set(kit, page, true, tiny)
-        await record(page, 'layout-' + size[0] + mode.key, language, language)
-        await mode.set(kit, page, false, tiny)
-      }
+      await mode.set(kit, page, true, size === kit.smallest)
+      await record(page, sheet, language, language)
+      await mode.set(kit, page, false, size === kit.smallest)
     }
     // 贴边的按钮随视口移动，等它到位再点。
     await resize(page, kit.sizes[0])
@@ -206,43 +244,73 @@ export default async function layout(kit) {
         await resize(page, largest)
         await page.evaluate(remember)
       }
-      await view(page, kit.sizes[0])
-      await record(page, 'layout-' + screen.name, language, language, screen.name)
-      await view(page, kit.smallest)
-      await record(page, 'layout-' + screen.name + '-' + kit.smallest[0], language, language, screen.name)
+      for (const { size, sheet } of panels) {
+        await view(page, size)
+        await record(page, sheet(screen.name), language, language, screen.name)
+      }
       await resize(page, kit.sizes[0])
       await screen.close?.(page, kit)
     }
     await page.context().close()
   }
+  const every = [kit.sizes.flatMap(size => modes.map(mode => ({ size, mode, sheet: 'layout-' + size[0] + mode.key }))),
+    [{ size: kit.sizes[0], sheet: name => 'layout-' + name }, { size: kit.smallest, sheet: name => 'layout-' + name + '-' + kit.smallest[0] }]]
+  const glance = [[[kit.sizes[0], card], [kit.smallest, full]].map(([size, mode]) => ({ size, mode, sheet: 'layout-more-' + size[0] })),
+    [{ size: kit.smallest, sheet: name => 'layout-more-' + name }]]
+  // 两台手机同时走，各自一种语言。结果按语言排好，和一台一台走时一样。
+  const queue = [...main, ...more]
+  await Promise.all(Array.from({ length: 2 }, async () => {
+    for (let language = queue.shift(); language; language = queue.shift()) await walk(language, ...(main.includes(language) ? every : glance))
+  }))
+  const order = ({ language }) => kit.languages.indexOf(language)
+  for (const list of [problems, ...cells.values()]) list.sort((a, b) => order(a) - order(b))
   // 每档尺寸一张，从上到下依次是卡片、沉浸首页和全屏。
   for (const [width] of kit.sizes) {
     const rows = modes.flatMap(({ key, label }) => cells.get('layout-' + width + key).map(cell => ({ ...cell, label: cell.label + ' ' + label })))
-    await kit.sheet('layout-' + width, rows, kit.languages.length)
+    await kit.sheet('layout-' + width, rows, main.length)
   }
   // 首屏之外的界面，上一行是默认手机，下一行是最小的手机。
   for (const { name } of screens) {
     const row = (sheet, [width, height]) => cells.get(sheet).map(cell => ({ ...cell, label: cell.label + ' ' + width + '×' + height }))
-    await kit.sheet('layout-' + name, [...row('layout-' + name, kit.sizes[0]), ...row('layout-' + name + '-' + kit.smallest[0], kit.smallest)], kit.languages.length)
+    await kit.sheet('layout-' + name, [...row('layout-' + name, kit.sizes[0]), ...row('layout-' + name + '-' + kit.smallest[0], kit.smallest)], main.length)
+  }
+  // 其余十种语言每行五格，先是默认手机，再是最小的手机，最后是首屏之外的界面。
+  if (more.length) {
+    const row = (sheet, note) => cells.get(sheet).map(cell => ({ ...cell, label: cell.label + ' ' + note }))
+    await kit.sheet('layout-more', [...row('layout-more-' + kit.sizes[0][0], card.label), ...row('layout-more-' + kit.smallest[0], full.label),
+      ...screens.flatMap(({ name }) => row('layout-more-' + name, name))], 5)
   }
 
   // 不支持的语言回退英文。
-  const other = await kit.enter(await kit.phone({ locale: 'fr-FR' }))
+  const other = await kit.enter(await kit.phone({ locale: 'ar-EG' }))
   const lang = (await kit.stage(other)).lang
-  if (lang !== 'en-US') problems.push('fr-FR 应回退 en-US，实际 html.lang=' + (lang || '空'))
+  if (lang !== 'en-US') problems.push({ text: 'ar-EG 应回退 en-US，实际 html.lang=' + (lang || '空') })
 
   // 触控区偏小只提醒，不算失败。全部明细进日志，结论里列最小的几个。
   const small = [...tight.values()].sort((a, b) => a.width * a.height - b.width * b.height)
     .map(({ name, width, height, at }) => name + ' ' + width + '×' + height + '（' + at + '）')
   if (small.length) console.log('有效点击区不足 ' + least + '×' + least + '：\n' + small.join('\n'))
 
+  // 文字被裁和漏译也只提醒。英文里出现过、换了语言仍原样出现的多词文字，多半没走 src/copy。
+  const cuts = [...clipped].sort(([, a], [, b]) => b.cut - a.cut).map(([, { text, cut, at }]) => '“' + text.slice(0, 24) + '”少了 ' + cut + '%（' + at + '）')
+  if (cuts.length) console.log('文字没有完整露出来：\n' + cuts.join('\n'))
+  const words = /\p{L}{2,}[^\p{L}]+\p{L}{2,}/u, same = new Map()
+  for (const text of said.get('en-US') ?? []) if (words.test(text)) {
+    const kept = [...said].filter(([language, texts]) => language !== 'en-US' && texts.has(text)).map(([language]) => language)
+    if (kept.length) same.set(text, kept)
+  }
+  const missed = [...same].map(([text, kept]) => '“' + text.slice(0, 40) + '”（' + (kept.length > 3 ? kept.length + ' 种语言' : kept.join('、')) + '）')
+  if (missed.length) console.log('换了语言仍显示英文：\n' + missed.join('\n'))
+
   const sheets = '拼图 .screenshots/qa/layout-*.jpg'
-  if (problems.length) console.log('布局或语言问题：\n' + problems.join('\n'))
-  if (problems.length) throw new Error(problems.length + ' 处布局或语言问题，' + sheets + '：' + problems.slice(0, 4).join('；') +
+  if (problems.length) console.log('布局或语言问题：\n' + problems.map(({ text }) => text).join('\n'))
+  if (problems.length) throw new Error(problems.length + ' 处布局或语言问题，' + sheets + '：' + problems.slice(0, 4).map(({ text }) => text).join('；') +
     (problems.length > 4 ? '；其余见日志和拼图上标红的格子' : ''))
   kit.note(sheets)
   if (small.length) kit.note('提醒：' + small.length + ' 个控件的有效点击区不足 ' + least + '×' + least + '：' + small.slice(0, 4).join('、') +
     (small.length > 4 ? '，其余见 .screenshots/qa/layout.log' : ''))
+  if (cuts.length) kit.note('提醒：' + cuts.length + ' 段文字被裁或伸出屏幕：' + cuts.slice(0, 3).join('、') + (cuts.length > 3 ? '，其余见 .screenshots/qa/layout.log' : ''))
+  if (missed.length) kit.note('提醒：' + missed.length + ' 段文字换了语言仍是英文，可能漏译：' + missed.slice(0, 3).join('、') + (missed.length > 3 ? '，其余见 .screenshots/qa/layout.log' : ''))
   if (!dom) kit.note('未开启 dom，按钮遮挡和文字溢出只能看拼图')
-  if (kit.languages.length < 5) kit.note('只跑了 ' + kit.languages.join('、'))
+  if (named) kit.note('只跑了 ' + kit.languages.join('、'))
 }

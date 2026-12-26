@@ -120,7 +120,7 @@ export function checkQa(project:string, env:Record<string, string|undefined>) {
   assert.doesNotMatch(report[5], /提醒/, '44×44 的按钮不应提醒')
   assert.match(report[6], /^pair 通过（\d+ 秒） 自写套件可用$/)
   assert.equal(report[7], '自测合计：7 通过，0 未通过，0 跳过')
-  for (const name of ['layout-400', 'layout-360', 'layout-390', 'layout-430', 'layout-320', 'layout-counter', 'core-ready', 'room-a', 'share-a', 'share-b', 'share-invite', 'full-room', 'offline-back'])
+  for (const name of ['layout-more', 'layout-400', 'layout-360', 'layout-390', 'layout-430', 'layout-320', 'layout-counter', 'core-ready', 'room-a', 'share-a', 'share-b', 'share-invite', 'full-room', 'offline-back'])
     assert.ok(existsSync(join(project, '.screenshots/qa', name + '.jpg')), name)
   assert.match(readFileSync(join(project, '.screenshots/qa/core.log'), 'utf8'), /^本机房间 http:\/\/127\.0\.0\.1:\d+\/$/m)
 
@@ -207,10 +207,39 @@ export function checkQa(project:string, env:Record<string, string|undefined>) {
     assert.match(lines(reminded.stdout)[0], /^layout 通过（\d+ 秒） 拼图 .*；提醒：1 个控件的有效点击区不足 44×44：\d+ 30×36（400-card en-US）/)
   } finally { writeFileSync(game, source) }
 
+  // 译文被窄框裁掉、没走文案表的英文只提醒。占位符没填上、index.html 写死语言算未通过。
+  const table = (name:string) => join(project, 'src/copy', name + '.json'), page = join(project, 'index.html'), opening = readFileSync(page, 'utf8')
+  const write = (texts:string) => {
+    const next = source.replace("import { SharedScene } from './SharedScene'", "import { SharedScene } from './SharedScene'\nimport { t } from './copy'")
+      .replace('return <><SharedScene game={game} />', 'return <><SharedScene game={game} /><div style={{position:"absolute", top:120, left:12, fontSize:14}}>' + texts + '</div>')
+    assert.ok(next.includes("from './copy'") && next.includes(texts))
+    writeFileSync(game, next)
+  }
+  try {
+    writeFileSync(table('en'), JSON.stringify({'btn.up':'Upgrade', 'hud.eggs':'{n} eggs left'}))
+    writeFileSync(table('generated'), JSON.stringify({source:{'btn.up':'Upgrade', 'hud.eggs':'{n} eggs left'}, 'de-DE':{'btn.up':'Jetzt verbessern', 'hud.eggs':'Noch {n} Eier'}}))
+    write('<p>{t("hud.eggs", {n:3})}</p><p style={{width:64, overflow:"hidden", whiteSpace:"nowrap"}}>{t("btn.up")}</p><p>Made by hand</p>')
+    const worded = start({LP_QA_LANGUAGES:'en-US,de-DE'}, 'layout')
+    assert.equal(worded.status, 0, worded.stdout + worded.stderr)
+    assert.match(lines(worded.stdout)[0], /提醒：1 段文字被裁或伸出屏幕：“Jetzt verbessern”少了 \d+%（[\w-]+ de-DE[^）]*）；提醒：1 段文字换了语言仍是英文，可能漏译：“Made by hand”（de-DE）/)
+    write('<p>{t("hud.eggs")}</p>')
+    assert.match(layout(), /^layout 未通过：.*文案里有没填上的 \{n\}/)
+    // 旧底座的写法：页面写死英文，作品照着它显示。只在这种页面上才替换语言，并且要点出来。
+    writeFileSync(game, source)
+    writeFileSync(page, opening.replace("__Game_Context__ = { ", "__Game_Context__ = { language: 'en-US', "))
+    assert.match(layout(), /^layout 未通过：1 处布局或语言问题，.*：index\.html 把语言写死为 en-US，线上玩家只会看到这一种/)
+    const old = run('share')
+    assert.equal(old.status, 0, old.stdout + old.stderr)
+    assert.match(lines(old.stdout)[0], /^share 通过（\d+ 秒） index\.html 把语言写死为 en-US/)
+  } finally {
+    writeFileSync(game, source); writeFileSync(page, opening)
+    writeFileSync(table('en'), '{}\n'); writeFileSync(table('generated'), '{}\n')
+  }
+
   // 确实不适用的套件写明原因后跳过，不算失败。
   writeFileSync(join(project, 'qa/game.mjs'), "export default { skip: { full: '样例只测跳过' } }\n")
   const skipped = run('full')
   assert.equal(skipped.status, 0, skipped.stdout + skipped.stderr)
   assert.deepEqual(lines(skipped.stdout), ['full 跳过：样例只测跳过', '自测合计：0 通过，0 未通过，1 跳过'])
-  console.log('底座通用自测在样例上通过：就绪与首操、双端同房、满房分房、断线练习和五语五档布局，自写套件、失败定位和跳过也按约定输出')
+  console.log('底座通用自测在样例上通过：就绪与首操、双端同房、满房分房、断线练习、15 种语言和五档布局，自写套件、失败定位和跳过也按约定输出')
 }

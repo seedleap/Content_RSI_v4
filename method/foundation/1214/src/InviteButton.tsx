@@ -1,15 +1,9 @@
 import { useEffect, useState } from 'react'
+import { baseText } from './baseCopy'
 import { shareGame, shareLink } from './bridge'
 import { inWebPage } from './guestRoom'
 import { readPlayerToken } from './room/managedSession'
 import type { Session } from './useSession'
-
-const strings = {
-  invite: ['邀请好友','Invite friends','Convidar amigos','Invitar amigos','Undang teman'],
-  unsaved: ['关闭页面后进度不保留','Progress is lost when you close','O progresso some ao fechar','El progreso se pierde al cerrar','Progres hilang saat ditutup'],
-  hold: ['长按链接复制，好友打开就和你同房','Press and hold to copy. Friends who open it join your room','Segure para copiar. Quem abrir entra na sua sala','Mantén pulsado para copiar. Quien lo abra entra en tu sala','Tekan lama untuk menyalin. Teman yang membukanya masuk ke ruangmu'],
-  close: ['关闭','Close','Fechar','Cerrar','Tutup'],
-}
 
 // 没登录的玩家在浏览器里打开了分享页。App 有官方胶囊，官网有账号和自己的分享。
 const onSharePage = async () => inWebPage() && !await readPlayerToken()
@@ -31,19 +25,17 @@ export function InviteButton({ game }: { game: Session }) {
   }, [])
   const { shareUrl, recovery, paused } = game
   if (!guest || paused || recovery || !shareUrl) return null
-  const lang = (document.documentElement.lang || navigator.language).slice(0, 2).toLowerCase()
-  const t = (key: keyof typeof strings) => strings[key][['zh','en','pt','es','id'].indexOf(lang)] ?? strings[key][1]
   const link = open && shareLink(shareUrl)
   return (
     <div data-lp-web-guest onPointerDown={event => event.stopPropagation()}>
-      <button type="button" data-lp-invite onClick={() => { if (copyBlocked()) setOpen(value => !value); else void shareGame(shareUrl) }}>{t('invite')}</button>
+      <button type="button" data-lp-invite onClick={() => { if (copyBlocked()) setOpen(value => !value); else void shareGame(shareUrl) }}>{baseText('share.invite')}</button>
       {link ? (
         <div data-lp-invite-panel>
-          <span>{t('hold')}</span>
-          <input data-lp-invite-link readOnly value={link} aria-label={t('invite')} onFocus={event => event.target.select()} />
-          <button type="button" onClick={() => setOpen(false)}>{t('close')}</button>
+          <span>{baseText('share.hold')}</span>
+          <input data-lp-invite-link readOnly value={link} aria-label={baseText('share.invite')} onFocus={event => event.target.select()} />
+          <button type="button" onClick={() => setOpen(false)}>{baseText('close')}</button>
         </div>
-      ) : <small>{t('unsaved')}</small>}
+      ) : <small>{baseText('share.unsaved')}</small>}
     </div>
   )
 }

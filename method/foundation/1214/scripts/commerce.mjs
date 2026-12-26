@@ -1,7 +1,7 @@
 // 内购的起步与检查。没有 public/commerce.json 的作品不会用到。
 //   node scripts/commerce.mjs init    铺好商品表、后端入口和商店起步样式，已有文件不覆盖
 //   node scripts/commerce.mjs check   核对商品表和接线，pnpm build 会自动运行
-import { copyFileSync, existsSync, readFileSync, readdirSync } from 'node:fs'
+import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -88,6 +88,16 @@ function init(root) {
     if (existsSync(dest) && !(from === 'extend.ts' && stub.test(readFileSync(dest, 'utf8')))) { console.log('保留 ' + to); continue }
     copyFileSync(join(starter, from), dest)
     console.log('写入 ' + to)
+  }
+  // 起步商品的名称和说明进本作的文案表，和其他文案一起翻译。
+  const copy = join(root, 'src/copy/en.json')
+  if (existsSync(copy)) {
+    const texts = JSON.parse(readFileSync(copy, 'utf8')), before = Object.keys(texts).length
+    for (const { product_id: id, title, description } of JSON.parse(readFileSync(join(starter, 'commerce.json'), 'utf8')).products) {
+      texts['item.' + id + '.title'] ??= title
+      if (description) texts['item.' + id + '.about'] ??= description
+    }
+    if (Object.keys(texts).length > before) { writeFileSync(copy, JSON.stringify(texts, null, 2) + '\n'); console.log('写入 src/copy/en.json') }
   }
   console.log('按 guides/commerce.md 接入商店和发货。卖局内资源时，把余额不足的花费按钮也接到 commerce.buy，用 pnpm -s qa shop 试玩。')
 }
