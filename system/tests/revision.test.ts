@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, copyFileSync, readFileSync, realpathSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, readFileSync, realpathSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { copySource, digestSource, repo, sha, writeJSON } from '../workshop/files.ts'
 import { readGame, type Game, type Evidence } from '../workshop/ledger.ts'
 import { commands, project } from '../release/loopit.ts'
@@ -401,10 +401,32 @@ test('前台只更新明确配置的采集清单。失败不覆盖上一版',t=>
   assert.equal(JSON.parse(first).ready[0].project,latest(dir,'prod')!.projectId)
   assert.ok(!first.includes(cur))
   assert.equal(warnings.length,0)
+  // 内容没变就不重写。
+  const {mtimeMs}=statSync(catalog)
+  refreshCatalog(dirname(dir),m=>warnings.push(m),cfg)
+  assert.equal(statSync(catalog).mtimeMs,mtimeMs)
   rmSync(join(dir,'releases/prod.json'))
   refreshCatalog(dirname(dir),m=>warnings.push(m),cfg)
   assert.equal(warnings.length,1)
   assert.equal(readFileSync(catalog,'utf8'),first)
+})
+
+test('几款同时发完时，采集清单以写完后再次生成的为准',{skip:process.platform==='win32' && '替身 Python 需要 POSIX'},t=>{
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'v4-catalog-'))), old=process.env.PATH
+  t.after(()=>{process.env.PATH=old;rmSync(root,{recursive:true,force:true})})
+  const catalog=join(root,'catalog.json'), cfg=join(root,'collector.json')
+  writeJSON(catalog,{mode:'discovery_only',ready:[]})
+  writeJSON(cfg,{catalog})
+  // 第一次生成时另一款还没公开，写入时它已公开。
+  writeFileSync(join(root,'python3'),`#!/bin/sh
+echo x >> '${root}/calls'
+[ "$(wc -l < '${root}/calls')" -gt 1 ] && more=',{"project":"b"}'
+echo '{"mode":"discovery_only","conflicts":0,"ready":[{"project":"a"}'"$more"']}'
+`,{mode:0o700})
+  process.env.PATH=root+':'+old
+  refreshCatalog(root,m=>assert.fail(m),cfg)
+  assert.deepEqual(JSON.parse(readFileSync(catalog,'utf8')).ready,[{project:'a'},{project:'b'}])
+  assert.equal(readFileSync(join(root,'calls'),'utf8').trim().split('\n').length,3)
 })
 
 test('旧清单给出事件线索，但不会授权采集筛选字段或忽略新版清单',t=>{

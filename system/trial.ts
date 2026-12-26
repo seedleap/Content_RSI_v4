@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { check, checkBundle } from './release/loopit.ts'
 import { copySource, readJSON, repo, sha, writeJSON } from './workshop/files.ts'
 import { upgradeEvents } from './workshop/foundation.ts'
@@ -66,14 +67,18 @@ export function refreshCatalog(root:string,log:(s:string)=>void,config=join(repo
   try{
     const {catalog}=readJSON<{catalog:string}>(config)
     check(isAbsolute(catalog) && basename(catalog)==='catalog.json' && lstatSync(catalog).isFile(),'请核对清单位置')
-    const prev=readJSON<{mode:string,ready:unknown[]}>(catalog)
-    check(prev.mode==='discovery_only' && Array.isArray(prev.ready),'不是已有采集清单')
-    const p=spawnSync(process.platform==='win32'?'python':'python3',['-B','-X','utf8',join(repo,'system/feedback.py'),'scope'],
-      {encoding:'utf8',timeout:30000,env:{...process.env,CONTENT_RSI_V4_GAMES_DIR:root}})
-    check(p.status===0,'无法生成项目清单')
-    const next=JSON.parse(p.stdout)
-    check(next.mode==='discovery_only' && !next.conflicts && next.ready?.length,'项目为空或有冲突')
-    writeJSON(catalog,next)
+    // 几款同时发完时，先生成的旧清单可能后写进去。写完再生成一次，与文件一致才算完。
+    for(let turn=0;turn<5;turn++){
+      const prev=readJSON<{mode:string,ready:unknown[]}>(catalog)
+      check(prev.mode==='discovery_only' && Array.isArray(prev.ready),'不是已有采集清单')
+      const p=spawnSync(process.platform==='win32'?'python':'python3',['-B','-X','utf8',join(repo,'system/feedback.py'),'scope'],
+        {encoding:'utf8',timeout:30000,env:{...process.env,CONTENT_RSI_V4_GAMES_DIR:root}})
+      check(p.status===0,'无法生成项目清单')
+      const next=JSON.parse(p.stdout)
+      check(next.mode==='discovery_only' && !next.conflicts && next.ready?.length,'项目为空或有冲突')
+      if(isDeepStrictEqual(next,prev))break
+      writeJSON(catalog,next)
+    }
   }catch{
     log('作品已公开，采集清单更新失败。保留已有清单，请核对 scope 与本机配置，不要重复发布。')
   }

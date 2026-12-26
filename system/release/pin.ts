@@ -4,6 +4,7 @@ import { readJSON, sha, writeJSON } from '../workshop/files.ts'
 import type { Game } from '../workshop/ledger.ts'
 import { heavy } from '../workshop/heavy.ts'
 import type { Report } from '../workshop/runtime.ts'
+import { clearance } from './guest.ts'
 import { latest, type Receipt } from './index.ts'
 import { readListing } from './listing.ts'
 import { check, regular } from './loopit.ts'
@@ -100,6 +101,15 @@ export async function ensureCover(dir:string, g:Game, staging:Receipt|undefined,
   save(dir,g.gameId,png,digest,{source:'ai',threadId})
   log('已生成并固定封面 '+coverFile(dir,digest))
   return load(dir,digest)
+}
+
+// 首发前把不用联系平台的事先做完：缺未登录分享页记录的先补验，再画封面。已有封面的不动，可以反复执行。
+export async function prepareCover(dir:string, g:Game, signal:AbortSignal, log:Report) {
+  check(g.status==='ready' && g.current && g.run.phase==='done','只能为已验收的成品准备封面')
+  const staging = latest(dir,'staging')
+  check(staging || !latest(dir,'prod') || readPin(dir,g.gameId),'只有正式号的旧作沿用线上封面，需要更换时用 --redraw')
+  await clearance(dir,g,join(dir,'current'),signal,log)
+  await ensureCover(dir,g,staging,signal,log)
 }
 
 export type Replacement = {file:string} | {redraw:true}
