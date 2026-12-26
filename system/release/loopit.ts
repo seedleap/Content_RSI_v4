@@ -125,6 +125,9 @@ export function dockPath(temp:string,path=process.env.PATH,home=homedir(),platfo
     return {path:dir+delimiter+path,used:()=>existsSync(mark)}
   }catch{return plain}
 }
+// Creator reinstalls and rebuilds the game inside these steps. Without the shared store it sees another HOME,
+// drops node_modules and downloads every package again, which can outlast its own 300 second wait.
+const rebuilds=['deploy-colyseus','publish']
 export function commands(home:string, temp:string, signal?:AbortSignal, binary=process.env.CONTENT_RSI_V4_LOOPIT_BIN,
   tags?:ReleaseTags, options?:{optionalServer?:boolean;report?:(message:string)=>void}) {
   if(binary!==undefined) check(isAbsolute(binary),'CONTENT_RSI_V4_LOOPIT_BIN 必须是可执行文件的绝对路径')
@@ -142,7 +145,7 @@ export function commands(home:string, temp:string, signal?:AbortSignal, binary=p
     try {
       stop.throwIfAborted()
       result=await exec(tool==='loopit' && binary ? binary : tool,args,{
-        cwd, signal:stop, env:tool==='loopit' ? {...env,...(dock ? {PATH:dock.path} : {}),LOOPIT_HOME:home,LOOPIT_NO_BROWSER:'1'}
+        cwd, signal:stop, env:tool==='loopit' ? {...env,...(rebuilds.includes(args[0]) ? installEnv() : {}),...(dock ? {PATH:dock.path} : {}),LOOPIT_HOME:home,LOOPIT_NO_BROWSER:'1'}
           : args[0]==='install' ? {...env,...installEnv()} : {...env,...extra},
         encoding:'utf8', maxBuffer:8*1024*1024, killSignal:'SIGKILL'
       })
