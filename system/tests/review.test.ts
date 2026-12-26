@@ -13,7 +13,8 @@ import { dirname, join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Chrome, reviewBrowserEnv } from '../review/cdp.ts'
-import { ensureBroker, playReview, probeReview, reviewSocket, type BrokerClient } from '../review/client.ts'
+import { downloadReview, ensureBroker, playReview, probeReview, reviewSocket, type BrokerClient } from '../review/client.ts'
+import { download } from '../review/download.ts'
 import { login } from '../review/login.ts'
 import { viewed } from '../review/record.ts'
 import { frame, label, watch } from '../review/view.ts'
@@ -76,6 +77,22 @@ const whole:Record<string, string> = {
 const wholePage = (name:string) => `<!doctype html><title>短视频</title><video id=v src="/clip.mp4" playsinline ${name === 'loop' ? 'loop' : ''}></video>
 <script>${name === 'short' ? "Object.defineProperty(v, 'duration', {get: () => 24})" : ''}
 v.addEventListener('play', () => { ${whole[name]} }, {once: true})</script>`
+// TikTok shows its logo as a small looping clip while the review itself is still loading.
+const splash = `<!doctype html><title>开屏动画</title><video src="/black.mp4" muted loop style="width:50px;height:50px"></video>
+<script>setTimeout(() => { document.body.innerHTML = '<video src="/clip.mp4" playsinline style="width:320px"></video>' }, 2000)</script>`
+// Stands in for yt-dlp: notes how it was called, then saves a clip, refuses or hangs.
+const ytdlp = `#!${process.execPath}
+const fs = require('node:fs'), args = process.argv.slice(2), jar = args[args.indexOf('--cookies') + 1], url = args.at(-1)
+const kind = url.split('/')[3]
+fs.writeFileSync(${JSON.stringify(join(root, 'ytdlp-'))} + kind + '.json', JSON.stringify({args, jar, mode: fs.statSync(jar).mode & 0o777, cookies: fs.readFileSync(jar, 'utf8')}))
+if (kind === 'save') {
+  fs.copyFileSync(${JSON.stringify(join(import.meta.dirname, 'fixtures/review.mp4'))}, 'Site-1.mp4')
+  console.log(JSON.stringify({title: '下载的测评', duration: 12, filepath: process.cwd() + '/Site-1.mp4'}))
+} else if (kind === 'refuse') {
+  console.error('ERROR: [Site] 1: Sign in to confirm; please report this issue on  https://example.org/issues')
+  process.exitCode = 1
+} else if (kind === 'stall') setInterval(() => {}, 1000)
+`
 const vtt = 'WEBVTT\n\n00:00.000 --> 00:02.000\n第一句\n\n00:06.000 --> 00:09.000\n第二句\n'
 
 before(async () => {
@@ -97,7 +114,9 @@ before(async () => {
     const remote = req.url === '/cross-black/' ? 'black' : req.url === '/cross-video/' ? 'clip' : undefined
     if (remote) return res.writeHead(200, {'content-type': 'text/html'}).end(
       `<video src="https://media.example.test:${port}/${remote}.mp4" playsinline></video>`)
+    if (req.url === '/save/') res.setHeader('set-cookie', 'sid=guest; Path=/; Secure; HttpOnly')
     res.writeHead(200, {'content-type': 'text/html; charset=utf-8'}).end(req.url?.startsWith('/review/') ? page
+      : req.url?.startsWith('/splash/') ? splash
       : req.url?.startsWith('/mine/') ? mine
       : req.url?.startsWith('/reload/') ? reloading
       : req.url?.startsWith('/whole/') ? wholePage(req.url.split('/')[2])
@@ -116,8 +135,9 @@ done
 exec ${JSON.stringify(binary)} --headless=new --ignore-certificate-errors --use-mock-keychain --password-store=basic ` +
     `"--host-resolver-rules=MAP ${host}:443 127.0.0.1:${port}, MAP ${host} 127.0.0.1, MAP media.example.test 127.0.0.1, MAP api.bilibili.com 127.0.0.1" ` +
     `--remote-debugging-port=0 "$@"\n`, {mode: 0o700})
+  writeFileSync(join(root, 'yt-dlp'), ytdlp, {mode: 0o700})
   // Brokers started from this process by probe and login use the same Chrome.
-  process.env = {...env, CONTENT_RSI_V4_REVIEW_CHROME: wrapper, CONTENT_RSI_V4_REVIEW_LINGER_MS: '1500'}
+  process.env = {...env, PATH: root + ':' + env.PATH, CONTENT_RSI_V4_REVIEW_CHROME: wrapper, CONTENT_RSI_V4_REVIEW_LINGER_MS: '1500'}
 })
 
 after(async () => {
@@ -431,6 +451,7 @@ test('a probe plays the review and checks its pictures, and stops on a black or 
   assert.equal(seen.frames, 4)
   assert.equal(seen.login, undefined, '只有 B 站核对登录')
   await assert.rejects(probeReview(site + '/black/', {profile}), /画面全黑或没有内容/)
+  assert.equal((await probeReview(site + '/splash/', {profile})).duration, 12, '开屏动画不算测评')
   assert.equal(await settle(0), 0, '试看结束即关闭窗口')
   const chrome = await Chrome.launch(join(root, 'bare-profile'), {headless: true})
   try {
@@ -485,6 +506,49 @@ test('a full playback passes only when the video really plays from start to end,
   assert.match(failed.problem, /跳过了内容或快放/)
   assert.deepEqual(readdirSync(games), [], '不建档')
   assert.equal(await settle(0), 0, '播完即关闭窗口')
+})
+
+// The dispatcher's way round a review that will not play. Only the broker ever holds the cookies.
+test('download saves the review with the workshop browser\'s own cookies and leaves none behind', {skip}, async () => {
+  const games = join(root, 'download-games')
+  mkdirSync(games)
+  const cli = (path:string) => new Promise<{code:number, stdout:string, stderr:string}>(ok => {
+    execFile(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../cli.ts'), 'download', 'https://' + host + path], {cwd: root, env: {
+      PATH: root, HOME: root, TMPDIR: root, CONTENT_RSI_V4_GAMES_DIR: games, CONTENT_RSI_V4_REVIEW_CHROME: wrapper,
+      CONTENT_RSI_V4_REVIEW_PROFILE: profile, CONTENT_RSI_V4_REVIEW_LINGER_MS: '1500',
+    }}, (e, stdout, stderr) => ok({code: e ? Number(e.code) : 0, stdout, stderr}))
+  })
+  const called = (kind:string) => JSON.parse(readFileSync(join(root, 'ytdlp-' + kind + '.json'), 'utf8'))
+  const controller = new AbortController()
+  const stalled = assert.rejects(downloadReview(site + '/stall/', {profile, signal: controller.signal}), /观看代理连接已断开/)
+  const [saved, refused] = await Promise.all([cli('/save/'), cli('/refuse/')])
+  assert.equal(saved.code, 0, saved.stderr)
+  const file = join(root, 'downloads/Site-1.mp4')
+  assert.deepEqual(JSON.parse(saved.stdout), {downloaded: true, file, title: '下载的测评', duration: 12})
+  assert.deepEqual(readFileSync(file), readFileSync(join(import.meta.dirname, 'fixtures/review.mp4')))
+  const {args, jar, mode, cookies} = called('save')
+  assert.deepEqual(args.slice(-2), ['--', 'https://' + host + '/save/'])
+  assert.equal(mode, 0o600)
+  assert.ok(cookies.includes(`#HttpOnly_${host}\tFALSE\t/\tTRUE\t0\tsid\tguest\n`), cookies)
+  assert.doesNotMatch(saved.stdout + saved.stderr, /guest/)
+  assert.equal(refused.code, 1)
+  assert.deepEqual(JSON.parse(refused.stdout), {downloaded: false, problem: 'yt-dlp 退出 1 ERROR: [Site] 1: Sign in to confirm'})
+  assert.deepEqual(readdirSync(games), [], '不建档')
+
+  // A caller that goes away ends the download, its window and its cookie file.
+  for (let i = 0; i < 100 && !existsSync(join(root, 'ytdlp-stall.json')); i++) await sleep(100)
+  const held = called('stall').jar
+  assert.ok(existsSync(held))
+  controller.abort()
+  await stalled
+  for (let i = 0; i < 50 && existsSync(held); i++) await sleep(100)
+  for (const used of [jar, called('refuse').jar, held]) assert.ok(!existsSync(dirname(used)), used)
+  assert.equal(await settle(0), 0)
+
+  const path = process.env.PATH
+  process.env.PATH = join(root, 'nothing')
+  try { await assert.rejects(download(review, [], join(root, 'downloads'), new AbortController().signal), /没有找到 yt-dlp/) }
+  finally { process.env.PATH = path }
 })
 
 test('cancelling a stalled probe promptly closes just that window', {skip}, async t => {

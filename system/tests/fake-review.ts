@@ -32,6 +32,11 @@ net.createServer(c=>{
         reply=a.error?{id:req.id,ok:false,error:a.error}:{id:req.id,ok:true,result:a}
         if(a.delay){setTimeout(()=>c.write(JSON.stringify(reply)+'\\n'),a.delay);continue}
       }
+      if(req.op==='download'){
+        fs.appendFileSync(answer+'.log',req.op+'\\n')
+        const d=JSON.parse(fs.readFileSync(answer,'utf8')).download??{error:'没有找到 yt-dlp'}
+        reply=d.error?{id:req.id,ok:false,error:d.error}:{id:req.id,ok:true,result:d}
+      }
       c.write(JSON.stringify(reply)+'\\n')
     }
   })
@@ -41,6 +46,7 @@ process.stdin.on('end',()=>process.exit(0))
 `
 
 // answer is the file holding the next probe's result, or {error} for a review that cannot be watched.
+// Its download field answers make's attempt to save that review instead, which fails when left out.
 export function fakeReview(profile:string, answer:string) {
   const socket = reviewSocket(profile)
   // Windows named pipes are not filesystem entries. A file in the test's temp folder
@@ -52,9 +58,11 @@ export function fakeReview(profile:string, answer:string) {
   const pause = (ms:number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
   for (let i = 0; i < 200 && !existsSync(ready); i++) pause(25)
   if (!existsSync(ready)) {child.kill(); throw new Error('fake review broker did not start')}
+  const count = (op:string) => existsSync(answer + '.log') ? readFileSync(answer + '.log', 'utf8').split('\n').filter(line => line === op).length : 0
   return {
     socket,
-    probes: () => existsSync(answer + '.log') ? readFileSync(answer + '.log', 'utf8').split('\n').filter(Boolean).length : 0,
+    probes: () => count('probe'),
+    downloads: () => count('download'),
     stop() { child.kill(); if(process.platform!=='win32') rmSync(dirname(socket), {recursive: true, force: true}) },
   }
 }

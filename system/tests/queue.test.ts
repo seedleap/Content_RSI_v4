@@ -271,14 +271,28 @@ test('a usage limit pauses the queue without spending retries, and a reboot does
   assert.equal(f.did('resume').length,2)
 })
 
-test('a dead link is tried again later and then given up without leaving a game',async t => {
+test('videos that can neither be watched nor downloaded are listed at once while the rest go on',async t => {
+  const f = setup(t)
+  f.add(5)
+  const make = f.act.make
+  const problem = '测评无法观看：稿件已失效；下载也没成功：yt-dlp 退出 1 HTTP Error 429: Too Many Requests'
+  f.act.make = args => args[1]===link(5) ? make(args) : {code:1,problem}
+  await f.ticks(8,3*minute)
+  assert.deepEqual(f.states(),['failed','failed','failed','failed','making'])
+  assert.equal(f.did('make').length,5,'不反复访问网站')
+  assert.equal(f.item(1).problem,problem)
+  assert.equal(f.store.paused(),undefined,'不算连续失败，网站的 429 也不是模型用量到顶')
+})
+
+test('a browser that does not start is tried again later and then given up without leaving a game',async t => {
   const f = setup(t)
   f.add(1)
-  f.act.make = () => ({code:1,problem:'测评无法观看：稿件已失效'})
+  const problem = '测评无法观看：工坊浏览器的资料目录正被另一个 Chrome 使用'
+  f.act.make = () => ({code:1,problem})
   await f.ticks(12,3*minute)
   assert.equal(f.did('make').length,3)
   assert.equal(new Set(f.did('make').map(c => c[3])).size,1)
-  assert.deepEqual([f.item(1).state,f.item(1).problem],['failed','测评无法观看：稿件已失效'])
+  assert.deepEqual([f.item(1).state,f.item(1).problem],['failed',problem])
   assert.deepEqual(readdirSync(f.library),['.queue'])
 })
 
@@ -813,13 +827,13 @@ look(3)
     for (let i=0; i<400; i++) { if (done()) return; await sleep(50) }
     assert.fail(what+' '+readFileSync(join(games,'.queue/queue.log'),'utf8'))
   }
-  // 清单里有一条不对，整份都不加入。
-  writeFileSync(join(home,'list.txt'),'# 今天的\n'+link(1)+'\n\nhttp://127.0.0.1/x\n')
-  assert.match(cli(1,'queue','add','--file','list.txt','--local-only'),/有 1 条输入不可用，全部未加入/)
+  assert.match(cli(1,'queue','add','http://127.0.0.1/x','没有链接'),/没有可用的输入。http:\/\/127\.0\.0\.1\/x：.*没有链接：没有找到链接/)
   assert.ok(!existsSync(join(games,'.queue')))
-  writeFileSync(join(home,'list.txt'),'# 今天的\n'+link(1)+'\n\n'+link(2)+'\n')
+  // 清单里用不了的单独列出，其余照常加入。
+  writeFileSync(join(home,'list.txt'),'# 今天的\n看看这个 '+link(1)+' 复制打开\n\nhttp://127.0.0.1/x\n'+link(2)+'\n')
   const added = cli(0,'queue','add',link(2),'--file','list.txt','--local-only')
   assert.deepEqual([added.added,added.skipped,added.running],[2,[link(2)],false])
+  assert.deepEqual(added.rejected.map((r:{input:string}) => r.input),['http://127.0.0.1/x'])
   assert.equal(added.next,'npm run -s v4 -- queue run --detach')
   // 默认开启内购，选择随条目保存。
   const options = (id:string) => readJSON<{options:object}>(join(games,'.queue/items',id+'.json')).options
@@ -851,6 +865,7 @@ look(3)
   const status = cli(0,'queue','status')
   assert.equal(status.attention.length,2)
   assert.match(status.attention[0].next,/queue retry 0001$/)
+  assert.deepEqual(status.attention.map((a:{input:string}) => a.input).sort(),[link(1),link(2)])
   const ended = once(front,'exit')
   front.kill('SIGINT')
   await ended

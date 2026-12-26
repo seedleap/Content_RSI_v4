@@ -13,8 +13,24 @@ import { environmentFailure, isLate, late, safeLine, type Report } from './runti
 import { tidyQuietly } from './tidy.ts'
 import { checkLaunch, installLaunch, launchInstruction, registerLaunch } from '../trial.ts'
 import { discardDraft, workPath } from './workspace.ts'
+import { findLinks, videoLink } from '../review/link.ts'
 
-export function reviewLink(raw:string) {
+// 一段文案里的全部链接，同一条视频只留一次。用不了的单独列出，不带查询参数。
+export function reviewLinks(text:string) {
+  const links = new Set<string>(), wrong = new Map<string,string>()
+  for (const raw of findLinks(text)) {
+    try { links.add(checkLink(raw)) } catch (e) { wrong.set(raw.split('?')[0].slice(0,120),(e as Error).message) }
+  }
+  return {links:[...links],wrong}
+}
+// 链接或带链接的分享文案，里面只能有一条视频。
+export function reviewLink(text:string) {
+  const {links,wrong} = reviewLinks(text)
+  if (links.length>1) throw new Error('里面有 '+links.length+' 条不同的链接，这里只接受一条，批量请用 queue add')
+  if (!links.length) throw new Error([...wrong.values()][0] ?? '需要一条无凭据的公开 HTTPS 测评链接')
+  return links[0]
+}
+function checkLink(raw:string) {
   const value = raw.trim()
   const link = URL.parse(value)
   if(!link || !/^https:\/\/(?!.*https?:\/\/)\S+$/i.test(value) || link.port || link.username || link.password ||
@@ -25,14 +41,11 @@ export function reviewLink(raw:string) {
     if(/(token|signature|cookie|password|api[-_]?key|credential|authorization)/i.test(key))
       throw new Error('测评链接不能包含凭据')
   }
-  const bv=/(^|\.)bilibili\.com$/i.test(link.hostname) && link.pathname.match(/^\/video\/(BV[0-9a-z]{10})(?:\/|$)/i)?.[1]
-  const page=link.searchParams.get('p')
-  if(bv)return 'https://www.bilibili.com/video/'+bv+'/'+(page && page!=='1' && /^[1-9]\d*$/.test(page)?'?p='+page:'')
-  return link.href
+  return videoLink(link)??link.href
 }
 // Only local files take this route. URLs ending in a video extension still use the browser.
 export function localVideo(value:string){
-  if(/^[a-z][a-z\d+.-]*:/i.test(value.trim()))return
+  if(/^[a-z][a-z\d+.-]*:|https?:\/\//i.test(value.trim()))return
   const ext=value.match(/\.(mov|mp4|webm|m4v|mkv|avi)$/i)?.[1]
   if(!ext)return
   if(!lstatSync(value,{throwIfNoEntry:false})?.isFile())throw new Error('找不到本地视频文件')
