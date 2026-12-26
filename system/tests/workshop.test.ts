@@ -591,7 +591,7 @@ test('a merged round one carries the shop request, the two-round one keeps it fo
     const {prompt,work}=instructions(dir,g)
     assert.equal(ask.test(prompt),merged)
     const goal=merged?'做一个能让我玩一个小时的游戏':'做一个能让用户玩一个小时的游戏'
-    const shop=merged?'加上商业化入口，商品形式不限':'加上商业化入口，与局内金币区分'
+    const shop=merged?'加上商业化入口，商品形式不限':'加上商业化入口，与局内经济体系区分'
     for(const part of [goal,'不要开屏和开始界面',shop])assert.ok(prompt.includes(part),part)
     assert.equal(prompt.includes('没有另外写明开启内购时，点击直接在游戏内生效，不接真实商店，不创建 public/commerce.json'),merged)
     assert.equal(existsSync(join(work,'loopit')),merged)
