@@ -1,4 +1,4 @@
-// The image studio. Drawing the cover is the only turn that runs on Codex.
+// The image studio.
 import { type Actor } from './ledger.ts'
 import { type Report, cleanEnv, run, safeLine } from './runtime.ts'
 
