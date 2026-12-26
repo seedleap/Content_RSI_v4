@@ -7,18 +7,17 @@ const minute = 60*1000
 const see = (r:Ramp, at:number, s:Partial<Reading> = {}) =>
   observe(r,{load:4,limit:18,running:r.level,waiting:true,room:20,max:30,now:at*minute,...s})
 
-test('a full queue with room to spare gets two more every ten minutes, up to the ceiling',() => {
+test('a batch opens with fifteen and gets three more every three minutes, up to the ceiling',() => {
   const r = fresh(30,0), seen:number[] = []
-  assert.equal(r.level,3)
-  for (let at=0; at<=150; at+=0.25) { see(r,at); if (r.level!==seen.at(-1)) seen.push(r.level) }
-  assert.deepEqual(seen,[3,5,7,9,11,13,15,17,19,21,23,25,27,29,30])
-  assert.equal(r.history[1].at,new Date(20.25*minute).toISOString())
+  for (let at=0; at<=20; at+=0.25) { see(r,at); if (r.level!==seen.at(-1)) seen.push(r.level) }
+  assert.deepEqual(seen,[15,18,21,24,27,30])
+  assert.equal(r.history[1].at,new Date(6.25*minute).toISOString())
   assert.match(see(r,200)!,/上限 30 款/)
   // 调低上限立刻收紧，在途作品不归它管。调高后接着加。
   see(r,201,{max:8})
   assert.equal(r.level,8)
   assert.equal(r.history.at(-1)?.why,'调整了上限')
-  assert.equal(fresh(2,0).level,2)
+  assert.deepEqual([fresh(20,0).level,fresh(2,0).level],[15,2])
   const small = fresh(1,0)
   see(small,1,{running:1})
   assert.equal(small.level,3)
@@ -26,14 +25,22 @@ test('a full queue with room to spare gets two more every ten minutes, up to the
 
 test('nothing is added while the queue is not full, nothing waits, or the machine has little left',() => {
   const r = fresh(30,0)
-  for (let at=0; at<60; at++) see(r,at,{running:2})
+  for (let at=0; at<60; at++) see(r,at,{running:14})
   for (let at=60; at<90; at++) see(r,at,{waiting:false})
-  assert.equal(r.level,3)
+  assert.equal(r.level,15)
   assert.match(see(r,91,{load:12})!,/负载 12\.0，低于 12 才加款/)
   see(r,92,{room:0})
-  assert.equal(r.level,3)
+  assert.equal(r.level,15)
   see(r,93,{room:1})
-  assert.equal(r.level,4,'只剩一款的余量就只加一款')
+  assert.equal(r.level,16,'只剩一款的余量就只加一款')
+})
+
+test('strain left over from before a batch only holds new games back and keeps the fifteen',() => {
+  const r = fresh(30,0), strain = '负载 40.0，超过 18'
+  for (let at=0; at<15; at++) assert.equal(see(r,at,{strain,running:3}),strain)
+  assert.deepEqual([r.level,r.holdUntil],[15,undefined])
+  see(r,15,{strain,running:9})
+  assert.equal(r.level,7,'做到一半才吃紧的照样减')
 })
 
 test('strain has to last a minute, then takes two off what is running and holds for twenty',() => {
@@ -49,8 +56,8 @@ test('strain has to last a minute, then takes two off what is running and holds 
   assert.equal(at(14,strain,12),10)
   // 最后一次减在第 14 分钟，第 34 分钟才重新加。
   for (let now=15; now<34; now++) assert.equal(at(now,undefined,10),10)
-  assert.equal(at(34,undefined,10),12)
-  for (let now=40; now<200; now+=11) at(now,strain,1), at(now+2,strain,1)
+  assert.equal(at(34,undefined,10),13)
+  for (let now=40; now<200; now+=11) at(now,strain,4), at(now+2,strain,4)
   assert.equal(r.level,3,'最低 3 款')
 })
 
@@ -59,47 +66,55 @@ test('a timeout takes two off at once, and a slow run of games only stops the ri
   slipped(r,'条目 0001 出现超时',{running:10,max:30,now:minute})
   slipped(r,'条目 0002 出现超时',{running:10,max:30,now:2*minute})
   assert.equal(r.level,8,'同一阵超时只减一次')
-  for (const pace of [100,104,96]) paced(r,pace)
+  // 同一波里先做完的本来就快，第一波 15 款整个拿来作对照，中位数是 100。
+  for (const pace of [60,70,80,85,90,95,98,100,102,105,110,115,120,130,140]) paced(r,pace)
+  assert.deepEqual([r.first.length,r.recent.length],[15,0])
   for (const pace of [131,140,90,135,150]) paced(r,pace)
   see(r,30)
-  see(r,41)
-  assert.equal(r.level,10,'还不到六款，看不出变慢')
+  see(r,33)
+  assert.equal(r.level,11,'还不到六款，看不出变慢')
   paced(r,133)
-  see(r,42)
-  assert.match(see(r,53)!,/最近 6 款用时 134 分钟，比最先做完的 100 分钟慢三成以上/)
-  assert.equal(r.level,10)
+  see(r,34)
+  assert.match(see(r,37)!,/最近 6 款用时 134 分钟，比最先做完的 100 分钟慢三成以上/)
+  assert.equal(r.level,11)
   for (const pace of [110,110,110,110]) paced(r,pace)
   assert.equal(r.recent.length,6)
-  see(r,54)
-  assert.equal(r.level,12)
-  rested(r)
-  assert.deepEqual([r.first,r.recent,r.full,r.level],[[],[],undefined,12])
+  see(r,38)
+  assert.equal(r.level,14)
+  // 做空后重新从 15 款起步，上一批减款的等待时间不带过去。
+  rested(r,30,39*minute)
+  assert.deepEqual([r.first,r.recent,r.full,r.loweredAt,r.holdUntil,r.level],[[],[],undefined,undefined,undefined,15])
+  const changes = r.history.length
+  rested(r,30,40*minute)
+  assert.equal(r.history.length,changes,'空着时不反复记')
 })
 
-test('a usage limit starts over from the lowest number, and an old record keeps its number',() => {
+test('a usage limit starts over from the lowest number, and an old record starts again from fifteen',() => {
   const r:Ramp = {...fresh(30,0),level:12,full:0}
   drained(r,30,minute)
   see(r,2)
   assert.deepEqual([r.level,r.history.at(-1)?.why],[3,'模型用量到顶'])
-  see(r,11)
+  see(r,4.75)
   assert.equal(r.level,3)
-  see(r,12)
-  assert.equal(r.level,5)
+  see(r,5)
+  assert.equal(r.level,6)
+  assert.equal(restore(r,30,0),r,'按现行起步款数记的照原样接着用')
+  // 旧记录低于 15 款的重新起步，更高的保留。
   const history = [{at:'2026-12-25T15:40:18.942Z',from:3,to:10,why:'人工调整'}]
   const old = restore({level:10,since:5,full:true,history},30,minute)
-  assert.deepEqual(old,{level:10,since:5,full:5,first:[],recent:[],history})
-  assert.equal(restore(old,30,0),old)
-  assert.equal(restore(undefined,30,0).level,3)
+  assert.deepEqual([old.level,old.full,old.history.length,old.history[0]],[15,undefined,2,history[0]])
+  assert.equal(restore({level:17,since:5,first:[],recent:[],history},20,minute).level,17)
+  assert.deepEqual([restore({level:3,history},8,0).level,restore(undefined,30,0).level],[8,15])
 })
 
 test('memory is kept for what running games will still use before a new one is let in',() => {
-  assert.equal(perGame([0.8,0.8],[0.5]),3,'做完三款之前按 3 GB')
-  assert.equal(perGame([1,2,1.5],[0.5]).toFixed(1),'2.4')
-  assert.equal(perGame([0.1,0.1,0.1],[]),1)
-  assert.equal(perGame([1,2,1.5],[5]),5,'在途作品已超出时以它为准')
-  assert.equal(perGame([9,...Array(10).fill(2)],[]),2.4,'只看最近十款')
+  assert.equal(perGame([]),3,'还没测到时按 3 GB')
+  assert.equal(perGame([0.5,0.8]),3,'刚开工占得少，也按 3 GB 留')
+  assert.equal(perGame([1,2,12]),5,'一款的尖峰只抬高平均')
   // 84 GB 可用，10 款各用了 0.5 GB，还要给它们留 25 GB。
   assert.equal(roomFor(84,32,3,Array(10).fill(0.5)),9)
   assert.equal(roomFor(30,32,3,[]),0)
   assert.equal(roomFor(40,32,3,[8]),2)
+  // 90 GB 可用、底线 32 GB 时，从空队列派满 15 款仍有余。
+  assert.equal(roomFor(90,32,3,[]),19)
 })

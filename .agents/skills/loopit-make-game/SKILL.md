@@ -81,7 +81,7 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 ## 批量队列
 
 1. **加入**　`npm run -s v4 -- queue add '<链接或视频>' '<链接或视频>'`，条目多时用 `npm run -s v4 -- queue add --file '<清单路径>'`，每行一条。按意图追加 `--local-only`、`--staging-only`、`--blind`、`--no-iap` 或 `--no-tag`，对这次加入的全部条目生效。队列暂不支持 `--merged`，用户要求一步到位时逐条 `make`。没有 `--local-only` 或 `--staging-only` 时，验收通过后会自动双号公开，默认开启的内购商品一并真实上架。
-2. **运行**　返回里有 `next` 时执行 `npm run -s v4 -- queue run --detach`。同时款数由机器决定，从 3 款起步，有余量就每十分钟加 2 款，吃紧就减，最多 30 款。签收后先画封面，再先测试号后正式号发布，默认同时发 6 款，每天不限量。用户指定时用 `--max`、`--publish`（同时发布的款数，最多 20）、`--daily`（每天最多发布的款数，`none` 为不限）、`--memory` 和 `--load` 调整。
+2. **运行**　返回里有 `next` 时执行 `npm run -s v4 -- queue run --detach`。同时款数由机器决定，每批先开 15 款，有余量就每三分钟加 3 款，吃紧就减，最多 30 款。签收后先画封面，再先测试号后正式号发布，默认同时发 6 款，每天不限量。用户指定时用 `--max`、`--publish`（同时发布的款数，最多 20）、`--daily`（每天最多发布的款数，`none` 为不限）、`--memory` 和 `--load` 调整。
 3. **报告**　告诉用户加入的条目数和跳过的重复输入，然后结束，不逐款等待。用户询问时运行一次 `npm run -s v4 -- queue status`，报告 `counts`、`making`、`paused` 和 `attention`，后者附原因和 `next`。有 `hold` 时说明现在为什么没有再开一款。有 `coverAt` 时说明画封面的模型用量到顶，到这个时间自动接着画，不用处理。有 `staged` 时说明这些作品只公开到测试号，转不转正式号由用户决定。有 `untagged` 时说明这些作品已公开、标签待补交，同样附原因和 `next`。
 4. **处理**　`paused` 有值时先说明 `reason`。`kind` 是 `limit` 时队列会在 `nextAt` 自动试跑并恢复，不用处理。其余等用户确认已处理后再执行 `npm run -s v4 -- queue run --detach`。电脑重启后同样执行这条接着跑。重试条目用 `npm run -s v4 -- queue retry <条目>`，移出用 `npm run -s v4 -- queue drop <条目>`。用户说工具已修好、要让停下的条目用上时，重试加 `--latest`。结果里有 `outdated` 时说明调度要重启才更新，经用户同意后按提示重启，在途制作不受影响。带 `--staging-only` 时提示队列还是旧版本，就把原因告诉用户，经同意后按提示重启队列再试，不改用不带选项的命令。用户要求暂停时用 `npm run -s v4 -- queue pause`。
 
