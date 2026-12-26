@@ -23,6 +23,7 @@ export const fixedLanguage = (() => {
   const page = join(root, 'index.html')
   return existsSync(page) ? /__Game_Context__\s*=\s*\{[^}]*?\blanguage\s*:\s*['"]([\w-]+)['"]/.exec(readFileSync(page, 'utf8'))?.[1] : undefined
 })()
+export const fixedNotice = fixedLanguage && 'index.html 把语言写死为 ' + fixedLanguage + '，线上玩家只会看到这一种，请删掉 __Game_Context__ 里的 language'
 // 默认手机与工坊验收用同一个视口。五档尺寸只用于 layout 的布局核对，smallest 是要适配的最小屏幕。
 export const acceptance = [400, 580]
 export const smallest = [320, 568]
@@ -146,7 +147,7 @@ export async function open(name, hooks = {}, env = {}) {
   const channel = process.env.LP_QA_BROWSER || 'chrome'
   const browser = await chromium.launch({ ...(channel === 'bundled' ? {} : { channel }), ...options }).catch(async error => { await server.close(); throw error })
   const pages = new Set(), problems = new WeakMap(), matches = new WeakMap(), rooms = new Set(), notes = []
-  if (fixedLanguage) notes.push('index.html 把语言写死为 ' + fixedLanguage + '，线上玩家只会看到这一种，请删掉 __Game_Context__ 里的 language')
+  if (fixedNotice) notes.push(fixedNotice)
   const box = async (page, target) => {
     if (typeof target === 'object' && typeof target.x === 'number') return { x: target.x, y: target.y, width: 0, height: 0 }
     const locator = typeof target === 'string' ? page.locator(target).filter({ visible: true }).first() : target

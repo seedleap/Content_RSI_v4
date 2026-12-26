@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { createDockClient, DockClientError, objectValue, type Command, type Query } from './dock'
 import { createDockSession, dockRecovery, startDockGame } from './dock/bootstrap'
 import { baseText } from './baseCopy'
-import { matchLanguage } from './locale'
 import { readPurchases, type Purchases } from '../server/shared/purchases'
 import type { Session } from './useSession'
 
@@ -27,7 +26,7 @@ export function selectTopUp(gap: number, packs: readonly { id: string; amount: n
 }
 
 /** 购买结果的提示。没有扣费的说法只用在确定没有提交的结果上。 */
-export const outcomeText = (outcome: Outcome, to?: string) => baseText(`buy.${outcome}`, to === undefined ? undefined : matchLanguage(to) ?? 'en-US')
+export const outcomeText = (outcome: Outcome) => baseText(`buy.${outcome}`)
 
 function parseStored(value: unknown): Stored {
   const { consume, stale, more } = objectValue(value)

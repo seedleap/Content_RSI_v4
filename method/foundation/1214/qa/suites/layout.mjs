@@ -2,7 +2,7 @@
 // 画布里的文字和构图看拼图：每档尺寸一张，五列语言、三行模式，其余语言在 layout-more，有问题的格子标题标红。
 // 官方胶囊的位置画成虚线框，DOM 按钮压到胶囊或刘海会报出来，框内的文字和画布内容由看图的人判断。
 
-import { fixedLanguage, languages, mainLanguages } from '../kit.mjs'
+import { fixedNotice, languages, mainLanguages } from '../kit.mjs'
 
 // 按钮露出来多少，扣掉屏幕外和被外层裁掉的部分。装进页面，下面几个检查共用。
 // 在能滚动的列表里，滑一下就能看到，改看列表本身露出来多少。holds 判断一点此刻是否在看得见的范围里。
@@ -179,7 +179,7 @@ function cramped(least) {
 export default async function layout(kit) {
   const { screens = [], dom = false } = kit.hooks
   const cells = new Map(), problems = [], tight = new Map(), clipped = new Map(), said = new Map()
-  if (fixedLanguage) problems.push({ text: 'index.html 把语言写死为 ' + fixedLanguage + '，线上玩家只会看到这一种，请删掉 __Game_Context__ 里的 language' })
+  if (fixedNotice) problems.push({ text: fixedNotice })
   const settle = async page => {
     await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
     await page.waitForTimeout(120)

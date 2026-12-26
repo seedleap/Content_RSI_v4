@@ -523,7 +523,7 @@ npm ci
 
 支持的 15 种语言列在 `src/locale.ts`，`scripts/translate.mjs` 另有一份带英文名的，测试核对两边一致。做法参考 codex-agent 的 [#359](https://github.com/seedleap/codex-agent/pull/359) 和 [#361](https://github.com/seedleap/codex-agent/pull/361)，文案集中在 JSON 里，不扫描源码。
 
-- **玩家语言**　只由 `src/locale.ts` 判断：先看网址的 `?lang=`，再按顺序看浏览器给出的系统语言，都不支持时用英文。`index.html` 不写 `__Game_Context__.language`。它是构建时写死的。2026 年 12 月 24 日加进接入说明的写法让作品优先读它，照做的作品在真实浏览器里只显示英文，而当时的自测把它换成了要测的语言，没有发现。自测现在不替换，直接用浏览器语言。写死语言的旧作在 `layout`、`share` 和 `shop` 的结论里会被点出来，按提示删掉 `index.html` 里的 `language` 再改版即可。
+- **玩家语言**　只由 `src/locale.ts` 判断：先看网址的 `?lang=`，再按顺序看浏览器给出的系统语言，都不支持时用英文。`index.html` 不写 `__Game_Context__.language`，那是构建时写死的值，照它显示所有玩家只看到一种语言。自测直接用浏览器语言，只对页面里写死语言的旧作替换这个值。这样的旧作在 `layout`、`share` 和 `shop` 的结论里会被点出来，按提示删掉 `index.html` 里的 `language` 再改版即可。
 - **翻译**　用 `codex exec` 在空的临时目录里只读运行，不加载个人配置，默认模型 `gpt-6-luna`，可用 `LP_COPY_MODEL` 更换。只发送英文文案、作品的英文标题和介绍。每条译文核对占位符和文字种类，不合格的不收。每批一完成就写盘，超时或中断不丢已完成的批次。`generated.json` 的 `source` 记下译文对应的英文，英文改了，旧译文立即失效并显示英文，等下次补齐。
 - **底座文案**　连接提示、邀请、购买结果和商店起步样式在 `src/baseCopy.ts`，译文已定稿，不随作品重新翻译。改英文时 15 种语言一起改。`src/locale.ts` 和 `src/baseCopy.ts` 都是固定文件。
 
