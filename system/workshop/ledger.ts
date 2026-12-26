@@ -5,12 +5,9 @@ import { assertDigest, copySource, readJSON, repo, sha, validGame, writeJSON } f
 import { foundationDigest } from './foundation.ts'
 
 export type Actor = { model:string, effort:string }
-// 分步新作另存接入作者。旧方法没有此字段，接入沿用首轮作者和会话。
-export type Authors = Actor & {integrationActor?:Actor}
 // blind 是接入后盲玩的原句提示词。建档时启用才有，续作不补做。
 // 一步到位的作品只有 create，内容是 merged.md 的完整提示词，没有接入回合也就没有 integrate。
 type Method = {
-  integrationActor?:Actor,
   actor:Actor, create:string, integrate?:string, foundationHash:string, checksHash:string,
   blind?:string
 }
@@ -34,8 +31,6 @@ export type Game = {
     runId:string, methodId:string, phase:'create'|'integrate'|'done',
     // restored 是工作副本换回的快照，下一次返修完成后清除。
     repairs:number, restored?:string, inputTokens:number|null, outputTokens:number|null
-    // 上面仍是全程用量。独立接入会话在这里另记，随每个节点写入 runs.jsonl。
-    integration?:{threadId?:string, initialDigest?:string, inputTokens:number|null, outputTokens:number|null}
   },
   // 本作自存底座的摘要，第一次装入底座时写入，文件在 foundation/。自存之前就装好底座的旧作没有。
   foundation?:string,
@@ -78,10 +73,10 @@ export function heldReason(g:Game){
   if(e?.core==='verified')return
   return '首个核心操作未经工坊回放证实，未自动公开。人工试玩确认后运行 publish。'+(e?.problem??'缺少验收证据')
 }
-export function beginRun(dir:string, {integrationActor,...actor}:Authors, opts:{blind?:boolean,merged?:boolean}={}):Game['run'] {
+export function beginRun(dir:string, actor:Actor, opts:{blind?:boolean,merged?:boolean}={}):Game['run'] {
   const prompt=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8')
   const method:Method={
-    actor,...(opts.merged ? {create:prompt('merged').trim()} : {integrationActor,create:prompt('create'),integrate:prompt('integrate').trim()}),
+    actor,...(opts.merged ? {create:prompt('merged').trim()} : {create:prompt('create'),integrate:prompt('integrate').trim()}),
     foundationHash:foundationDigest(),checksHash:checkHash(),
     ...(opts.blind ? {blind:prompt('blind').trim()} : {}),
   }

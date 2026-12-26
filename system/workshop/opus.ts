@@ -1,5 +1,5 @@
-// Both authors receive the same workspace notes and temporary commands.
-import { runIntegration } from './integration.ts'
+// Use the local interactive Claude launcher. The session UUID, not the terminal,
+// is the durable handle. A reply can move from the draft into the sealed copy.
 import { homedir } from 'node:os'
 import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
@@ -20,7 +20,6 @@ export type Request={
   game?:string
   // Round one of a merged production builds straight on the foundation.
   merged?:boolean
-  codex?:boolean
   // Set only when resume continues a turn that may already have reached the thread.
   resumed?:boolean
   timeout?:number
@@ -29,7 +28,7 @@ export type Request={
 // Progressive disclosure. The outer layer only dispatches: these notes set the
 // workspace and its limits, never creative or integration requirements. Round
 // one gets the creative prompt, which asks for a LAN multiplayer game, and the review. The
-// integration author receives a copy of the sealed prototype, and the foundation arrives
+// same session then integrates a copy of the sealed prototype, and the foundation arrives
 // with that prompt. Every writing turn over a review link has the viewer, and how much to
 // watch is the session's call. A merged round one starts with the foundation in its draft
 // and hands in the finished game, so it also gets the room check. The boundary sentence is
@@ -55,9 +54,7 @@ export function supported(actor:Actor){
 // The blind tester always opens a new session, told only where the game runs.
 export function brief(req:Request){
   const {phase,thread,resumed=false,game}=req
-  if(req.codex && (phase!=='integrate' || req.merged || (resumed && !thread)))
-    throw new Error('独立 Codex 会话只用于分步接入，续作必须指定原接入会话')
-  if((phase==='integrate' && !req.codex && !thread) || (phase==='create' && Boolean(thread)!==resumed))
+  if((phase==='integrate' && !thread) || (phase==='create' && Boolean(thread)!==resumed))
     throw new Error('首轮必须新开会话，只有续作中断的首轮可接回本作会话；接入只能续接原会话')
   if(phase==='blind' && (thread || resumed || !game))throw new Error('盲玩必须新开会话，并给出游戏地址')
   return notes[phase](req)
@@ -98,7 +95,7 @@ function tool(dir:string,cwd:string,name:string,script:string,args:string[],env:
 }
 
 export async function invoke(req:Request){
-  if(!req.codex)supported(req.actor)
+  supported(req.actor)
   let note=brief(req)
   const review=req.review && req.phase!=='blind' ? reviewEnv(req.review) : undefined
   // make、resume 和 check 在派发前已确认工具包可用。找不到时这一回合不提自检，验收仍会拦下。
@@ -106,7 +103,12 @@ export async function invoke(req:Request){
   if(req.phase==='integrate' || (req.phase==='create' && req.merged))try{room=installedRoomCheck()}catch{}
   req.signal.throwIfAborted()
   const {phase}=req
+  const launcher=hub()
+  if(!lstatSync(launcher,{throwIfNoEntry:false})?.isFile())throw new SetupError('未安装 Claude 制作工具 claude-control-hub')
   const timeout=req.timeout??turnLimit
+  const args=[launcher,...(req.thread?['reply','--session',req.thread]:['run']),
+    '--owner','codex','--cwd',req.cwd,'--model',req.actor.model,'--effort',req.actor.effort,
+    '--title','V4 '+phase,'--timeout-sec',String(Math.ceil(timeout/1000)),'--text','-']
   const tmp=room||review ? toolsIn(req.cwd) : undefined
   let id='',term='',output='',problem=''
   try{
@@ -121,12 +123,6 @@ export async function invoke(req:Request){
     }
     if(phase!=='blind' && !boundaryOnly(req))note+='仅创作原创游戏。'
     const input=(note+boundary+'\n\n'+req.prompt).replaceAll('127.0.0.1','localhost')
-    if(req.codex)return await runIntegration(req,input,timeout)
-    const launcher=hub()
-    if(!lstatSync(launcher,{throwIfNoEntry:false})?.isFile())throw new SetupError('未安装 Claude 制作工具 claude-control-hub')
-    const args=[launcher,...(req.thread?['reply','--session',req.thread]:['run']),
-      '--owner','codex','--cwd',req.cwd,'--model',req.actor.model,'--effort',req.actor.effort,
-      '--title','V4 '+phase,'--timeout-sec',String(Math.ceil(timeout/1000)),'--text','-']
     try {
       await run(process.execPath,args,req.cwd,req.signal,line=>{output+=line+'\n'},{
         input,timeout:timeout+60000,error:line=>{

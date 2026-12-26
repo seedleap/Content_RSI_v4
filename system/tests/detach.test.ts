@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { repo } from '../workshop/files.ts'
 import { progress, writer } from '../workshop/progress.ts'
-import { fakeWriters } from './fake-hub.ts'
+import { fakeHub } from './fake-hub.ts'
 import { fakeReview } from './fake-review.ts'
 
 // make/resume --detach 和 wait。会话是替身：每个回合停在闸门前，测试放行后才结束，
@@ -26,10 +26,10 @@ function sandbox(t:TestContext) {
   const review=fakeReview(profile,join(home,'probe.json'))
   const env:Record<string,string>={HOME:home,PATH:home,TMPDIR:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
     CONTENT_RSI_V4_REVIEW_PROFILE:profile}
-  fakeWriters(home,`
-fs.appendFileSync(home+'/calls',(codex?(session?'resume':'exec'):args[0])+'\\n')
+  fakeHub(home,`
+fs.appendFileSync(home+'/calls',args[0]+'\\n')
 const turn = fs.readFileSync(home+'/calls','utf8').trim().split('\\n').length
-const id=codex?'22222222-2222-2222-2222-222222222222':'11111111-2222-3333-4444-555555555555'
+const id='11111111-2222-3333-4444-555555555555'
 started(id)
 look(6)
 const gate = home+'/go-'+turn
@@ -128,7 +128,7 @@ test('make --detach hands the production to a background process that outlives i
   const two=await failed.done
   assert.equal(two.running,false)
   assert.deepEqual(two.milestones.map((m:{action:string})=>m.action),['blocked'])
-  assert.match(two.milestones[0].problem,/Codex 接入回合未完成 .*退出 3/)
+  assert.match(two.milestones[0].problem,/Claude 回合未完成 .*退出 3/)
   assert.equal(two.result.status,'blocked')
   assert.equal(two.result.resume,'npm run -s v4 -- resume '+id)
   await gone(pid)
@@ -160,7 +160,7 @@ test('make --detach hands the production to a background process that outlives i
   } while (last.running)
   assert.deepEqual(actions,['integrate','blocked'])
   assert.match(last.result.problem,/盲玩所需的本机环境异常/)
-  assert.deepEqual(readFileSync(join(home,'calls'),'utf8').trim().split('\n'),['run','exec','resume'])
+  assert.deepEqual(readFileSync(join(home,'calls'),'utf8').trim().split('\n'),['run','reply','reply'])
   await gone(again.pid)
   assert.equal(progress(game).seq,cursor)
 })
@@ -194,7 +194,7 @@ for (const choice of [[],['--no-blind']]) {
     assert.deepEqual(actions,['integrate','repair-started','repair','failed'])
     assert.equal(seen.result.blind,undefined)
     assert.doesNotMatch(readFileSync(join(game,'runs.jsonl'),'utf8'),/"action":"blind/)
-    assert.deepEqual(readFileSync(join(home,'calls'),'utf8').trim().split('\n'),['run','exec','resume','resume'])
+    assert.deepEqual(readFileSync(join(home,'calls'),'utf8').trim().split('\n'),['run','reply','reply','reply'])
     await gone(again.pid)
   })
 }

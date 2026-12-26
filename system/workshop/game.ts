@@ -2,7 +2,7 @@ import { constants, copyFileSync, realpathSync, existsSync, lstatSync, mkdirSync
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { assertDigest, copySource, digestSource, nextGameId, validGame, version } from './files.ts'
-import { checkHash, beginRun, logState, now, readMethod, accept, type Authors, type Evidence, type Game } from './ledger.ts'
+import { checkHash, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
 import { installBase, restorePinned } from './foundation.ts'
 import { foundationFor, keepFoundation } from './ownFoundation.ts'
 import { verify, verifyShare, verifyShop } from './check.ts'
@@ -52,31 +52,15 @@ export function localVideo(value:string){
   if(!lstatSync(value,{throwIfNoEntry:false})?.isFile())throw new Error('找不到本地视频文件')
   return 'reference.'+ext.toLowerCase()
 }
-function validThread(id?:string):asserts id is string{
+export function bind(g:Game, id?:string){
   if(!id || !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(id))
     throw new Error('制作会话编号无效')
-}
-export function integrationThread(g:Game,id=g.run.integration?.threadId){
-  validThread(id)
-  if(!g.threadId || g.merged || g.run.phase!=='integrate' || id.toLowerCase()===g.threadId.toLowerCase())
-    throw new Error('接入必须使用独立会话')
-  return id
-}
-export function bind(g:Game, id?:string, codex=false){
-  validThread(id)
-  if(codex){
-    const account=g.run.integration
-    if(!account || (account.threadId && account.threadId!==id))throw new Error('接入会话与原记录不一致')
-    account.threadId=integrationThread(g,id)
-    delete account.initialDigest
-    return
-  }
   if(g.threadId && g.threadId!==id)throw new Error('会话与原制作记录不一致')
   g.threadId=id
 }
 
 // blind 在接入后盲玩一次，仅 make --blind 开启。选择和提示词都随方法记录固定，后台制作与续作照此执行。
-export function create(root:string,link:string,actor:Authors,opts:{id?:string,localOnly?:boolean,stagingOnly?:boolean,card?:string,blind?:boolean,iap?:boolean,queue?:string,merged?:boolean,noTag?:boolean}={}){
+export function create(root:string,link:string,actor:Actor,opts:{id?:string,localOnly?:boolean,stagingOnly?:boolean,card?:string,blind?:boolean,iap?:boolean,queue?:string,merged?:boolean,noTag?:boolean}={}){
   const video=localVideo(link), url=video?'':reviewLink(link)
   mkdirSync(root,{recursive:true})
   const at=now(), gameId=opts.id??nextGameId(root,new Date(at))
@@ -106,7 +90,7 @@ export function create(root:string,link:string,actor:Authors,opts:{id?:string,lo
 }
 
 // The only source of session prompts, sent verbatim. Round one sees the creative
-// prompt and the review. Integration opens only over the sealed,
+// prompt and the review. Integration opens to the original session only over the sealed,
 // intact prototype, and the foundation only with it. A merged production has one prompt
 // for both, so its round one also gets what would have come with integration.
 // A forged ledger or a reopened round one is refused.
@@ -130,7 +114,7 @@ export function instructions(dir:string,g:Game){
   assertDigest(join(dir,'prototype'),g.prototype.digest)
   const work=workPath(dir,g)
   if(!lstatSync(work,{throwIfNoEntry:false})?.isDirectory())throw new Error('工作副本缺失，停止制作')
-  return {phase,work,prompt:(method.integrate??'')+extra(),actor:method.integrationActor??actor,codex:!!method.integrationActor}
+  return {phase,work,prompt:(method.integrate??'')+extra(),actor}
 }
 const iapInstruction='\n\n本作开启内购。按 loopit/INTEGRATION.md 的“内购（按需）”接入商店，至少上架一件永久商品，卖什么由你按玩法决定。免费玩家也要能完整玩到核心循环。卖会花掉的资源时，余额不够也要能点，点了直接弹出付款。用 pnpm -s qa shop 跑通缺币、取消、购买、生效和重进，签收会再跑一遍。'
 // 商品会随正式发布真实上架，只有建档时开启内购的作品才能带。
@@ -226,9 +210,6 @@ export function integrate(dir:string,g:Game) {
   copyPrototype(dir,g,folder=>{
     if(!g.merged)addFoundation(dir,g,folder)
   })
-  if(readMethod(dir,g.run.methodId).integrationActor){
-    g.run.integration={initialDigest:digestSource(join(dir,'work')),inputTokens:null,outputTokens:null}
-  }
   g.run.phase='integrate'
   g.status='integrating'
   delete g.problem

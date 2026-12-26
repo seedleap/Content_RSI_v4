@@ -2,8 +2,7 @@ import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { logState, readMethod, type Game } from './ledger.ts'
 import { invoke, supported } from './opus.ts'
-import { digestSource } from './files.ts'
-import { integrationThread, untouchedFoundation } from './game.ts'
+import { untouchedFoundation } from './game.ts'
 import { foundationFor } from './ownFoundation.ts'
 import { blindStep, finished, integrated, produce, type Turn } from './produce.ts'
 import type { Report } from './runtime.ts'
@@ -44,17 +43,9 @@ export function resumePoint(dir:string, g:Game) {
   } else if (!lstatSync(join(dir,'work','loopit'),{throwIfNoEntry:false})?.isDirectory()) {
     throw new Error('工作副本缺失，无法续作')
   }
-  // 底座就位和 CLI 报出 thread.started 之间可能中断。尚未绑定时才允许首发。
-  const separate=method.integrationActor && g.run.phase==='integrate'
-  if(separate){
-    const account=g.run.integration
-    if(step==='integrate' && account?.initialDigest && !account.threadId){
-      if(digestSource(join(dir,'work'))!==account.initialDigest)throw new Error('接入工作副本已有改动但没有会话记录')
-    }else integrationThread(g)
-  }
   // The turn that may already have reached the original thread.
   const resumed:Turn|undefined = step==='create' ? (g.threadId ? 'create' : undefined)
-    : step==='integrate' ? (g.run.phase===step && (!separate || g.run.integration?.threadId) ? step : undefined)
+    : step==='integrate' ? (g.run.phase===step ? step : undefined)
     : step==='reply' ? 'reply' : step==='repair' ? 'repair' : undefined
   return {step,resumed}
 }
