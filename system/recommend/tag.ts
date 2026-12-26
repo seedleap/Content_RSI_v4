@@ -25,6 +25,7 @@ const exec=promisify(execFile)
 const command=(gameId:string)=>'npm run -s v4 -- tag '+gameId
 const problems:Record<string,string>={
   tool:'本机推荐工具版本过旧，不支持访问来源名单',
+  client:'本机推荐工具无法处理这次请求，不是网络问题，请核对工具版本与工坊代码',
   login:'未能登录后台，请检查推荐工具和它的登录配置',
   cloudflare1010:'来源名单访问被拒绝（HTTP 403，Cloudflare 1010），请核对客户端标识与站点访问规则',
   401:'后台登录未通过（HTTP 401）',
