@@ -27,6 +27,7 @@ export default {
 `
 // 通用套件之外的玩法检查由作品自己写。这里用多指接口、里程碑事件和宿主语言代表这类检查。
 const own = `export default async function pair(kit) {
+  setInterval(() => {}, 1000) // 得出结论后不肯退出，仍要按结论算通过。
   const page = await kit.enter(await kit.phone({ locale: 'id-ID' }))
   const box = await page.locator('[data-probe-tap]').boundingBox()
   const touch = await kit.fingers(page)
@@ -43,7 +44,7 @@ const own = `export default async function pair(kit) {
 }
 `
 
-// 分享页套件要拦下的坏作品：等一个没有账号的玩家读档、画面全黑、邀请按钮被拿掉、邀请链接没带房间。
+// 分享页套件要拦下的坏作品：等一个没有账号的玩家读档、带着网关不认的票据进房、画面全黑、邀请按钮被拿掉、邀请链接没带房间。
 type Result = {status:number|null, stdout:string}
 function checkShare(project:string, run:(...suites:string[]) => Result) {
   const broken = (edits:Record<string, [string, string]>, expected:RegExp, also?:() => void) => {
@@ -60,11 +61,25 @@ function checkShare(project:string, run:(...suites:string[]) => Result) {
       also?.()
     } finally { for (const [path, source] of kept) writeFileSync(path, source) }
   }
+  // 操作键多在屏幕最下方。自测浏览器的启动参数不对时，分享页里这一带点不动，好作品会被误判。
+  const game = join(project, 'src/Game.tsx'), source = readFileSync(game, 'utf8')
+  try {
+    const low = source.replace('top:"calc(var(--safe-top) + 8px)", left:8,', 'bottom:4, right:4,')
+    assert.notEqual(low, source)
+    writeFileSync(game, low)
+    const result = run('share')
+    assert.equal(result.status, 0, result.stdout)
+  } finally { writeFileSync(game, source) }
   // 线上房间有云端而游客没有 uid。本机房间没有云端，平时的双端自测看不出这个问题。
   broken({
     'server/rules.ts': ['addPlayer() {},', "addPlayer() {},\n  playerJoined(state, player, dock) { state.personal(player.sessionId).save = dock.available && !player.uid ? 'loading' : 'ready' },"],
     'src/view.ts': ["progress: 'ready'", "progress: (_state as any)?.details?.get(_sessionId)?.save === 'ready' ? 'ready' : 'loading'"],
   }, /^share 未通过：第一位玩家没登录，从分享页打不开正式局/, () => assert.equal(run('room').status, 0, '同一作品的双端自测应照常通过'))
+  // 带着分享页的旧游客票据进房会被网关拒绝。连续失败后要如实说连不上，不能一直显示连接中。
+  broken({'src/guestRoom.ts': ['window.fetch = guestFetch(', 'void guestFetch(']}, /^share 未通过：第一位玩家没登录，从分享页打不开正式局/, () => {
+    assert.match(readFileSync(join(project, '.screenshots/qa/share.log'), 'utf8'), /手机 1 \{"mode":"practice","link":"unreachable"/)
+    assert.equal(run('room').status, 0, '同一作品的双端自测应照常通过')
+  })
   broken({'src/Game.tsx': ['return <><SharedScene', "return <><style>{'[data-game-stage]>*:not([data-lp-web-guest]){filter:brightness(0)}'}</style><SharedScene"]},
     /^share 未通过：第一位玩家已进正式局，但画面只有一种颜色/)
   broken({'src/App.tsx': ['      <InviteButton game={game} />\n', '']}, /^share 未通过：分享页里没有出现邀请按钮/)
@@ -105,7 +120,7 @@ export function checkQa(project:string, env:Record<string, string|undefined>) {
   assert.doesNotMatch(report[5], /提醒/, '44×44 的按钮不应提醒')
   assert.match(report[6], /^pair 通过（\d+ 秒） 自写套件可用$/)
   assert.equal(report[7], '自测合计：7 通过，0 未通过，0 跳过')
-  for (const name of ['layout-400', 'layout-360', 'layout-390', 'layout-430', 'layout-counter', 'core-ready', 'room-a', 'share-a', 'share-b', 'share-invite', 'full-room', 'offline-back'])
+  for (const name of ['layout-400', 'layout-360', 'layout-390', 'layout-430', 'layout-320', 'layout-counter', 'core-ready', 'room-a', 'share-a', 'share-b', 'share-invite', 'full-room', 'offline-back'])
     assert.ok(existsSync(join(project, '.screenshots/qa', name + '.jpg')), name)
   assert.match(readFileSync(join(project, '.screenshots/qa/core.log'), 'utf8'), /^本机房间 http:\/\/127\.0\.0\.1:\d+\/$/m)
 
@@ -145,17 +160,42 @@ export function checkQa(project:string, env:Record<string, string|undefined>) {
     const right = source.replace('left:8,', 'right:8,')
     assert.notEqual(right, source)
     writeFileSync(game, right)
-    // 四档尺寸各三种形态，加上 screens 钩子打开的一个界面。
-    assert.match(layout(), /^layout 未通过：13 处布局或语言问题，.*：layout-400-card en-US：按钮 \d+ 压到官方胶囊；layout-400-feed en-US：按钮 \d+ 压到官方胶囊；/)
+    // 五档尺寸各三种形态，加上 screens 钩子打开的界面在两档尺寸各一次。
+    assert.match(layout(), /^layout 未通过：17 处布局或语言问题，.*：layout-400-card en-US：按钮 \d+ 压到官方胶囊；layout-400-feed en-US：按钮 \d+ 压到官方胶囊；/)
     writeFileSync(game, source)
     const flat = styles.replace('--safe-top: var(--lp-host-safe-top, env(safe-area-inset-top, 0px));', '--safe-top: 0px;')
     assert.notEqual(flat, styles)
     writeFileSync(css, flat + '\n:root[data-lp-fullscreen] { --safe-top: env(safe-area-inset-top, 0px); }\n')
-    assert.match(layout(), /^layout 未通过：4 处布局或语言问题，.*：layout-400-feed en-US：按钮 \d+ 伸进刘海；layout-360-feed en-US：/)
+    assert.match(layout(), /^layout 未通过：5 处布局或语言问题，.*：layout-400-feed en-US：按钮 \d+ 伸进刘海；layout-360-feed en-US：/)
     // 宿主给出的值优先于系统安全区，包括 0。
     writeFileSync(css, styles + '\n:root { --lp-host-safe-top: 0px; }\n')
-    assert.match(layout(), /^layout 未通过：8 处布局或语言问题，.*：layout-400-feed en-US：按钮 \d+ 伸进刘海；layout-400-full en-US：/)
+    assert.match(layout(), /^layout 未通过：10 处布局或语言问题，.*：layout-400-feed en-US：按钮 \d+ 伸进刘海；layout-400-full en-US：/)
   } finally { writeFileSync(game, source); writeFileSync(css, styles) }
+
+  // 玩法区按大屏写死高度，屏幕一矮底部按钮就被切掉或挤出去，不开 dom 也要报出来。
+  // 照 INTEGRATION.md 的小屏布局改成弹性后，五档尺寸都完整。中间的列表滑一下能看到，不算在屏外。
+  const kept = readFileSync(join(project, 'qa/game.mjs'), 'utf8')
+  const farm = (box:string, middle:string, button:string) => {
+    const next = source.replace('return <><SharedScene game={game} />', 'return <><SharedScene game={game} />' +
+      `<div data-lp-hud="" ${box}>${middle}<button ${button}>+</button></div>`)
+    assert.notEqual(next, source)
+    writeFileSync(game, next)
+  }
+  try {
+    writeFileSync(join(project, 'qa/game.mjs'), 'export default {}\n')
+    farm('', '<div style={{height:513}} />', 'style={{display:"block", width:"100%", height:64}}')
+    const fixed = layout()
+    assert.match(fixed, /^layout 未通过：\d+ 处布局或语言问题，.*：layout-400-card en-US：按钮 \+ 被挤出屏幕；/)
+    const log = readFileSync(join(project, '.screenshots/qa/layout.log'), 'utf8')
+    assert.match(log, /layout-360-card en-US：按钮 \+ 被切掉 20%/)
+    assert.match(log, /layout-320-card en-US：按钮 \+ 被挤出屏幕/)
+    assert.doesNotMatch(log, /layout-(390|430)-card/)
+    writeFileSync(join(project, 'qa/game.mjs'), 'export default { dom: true }\n')
+    farm('className="flex flex-col"', '<div className="flex-1 min-h-0 overflow-y-auto">{Array.from({length:20}, (_, i) => <button key={i} style={{display:"block", height:60, minWidth:60}}>{i}</button>)}</div>',
+      'className="shrink-0" style={{height:64}}')
+    const fluid = start({LP_QA_LANGUAGES:'en-US'}, 'layout')
+    assert.equal(fluid.status, 0, fluid.stdout + fluid.stderr)
+  } finally { writeFileSync(game, source); writeFileSync(join(project, 'qa/game.mjs'), kept) }
 
   // 触控区偏小只提醒，套件照常通过。
   try {
@@ -172,5 +212,5 @@ export function checkQa(project:string, env:Record<string, string|undefined>) {
   const skipped = run('full')
   assert.equal(skipped.status, 0, skipped.stdout + skipped.stderr)
   assert.deepEqual(lines(skipped.stdout), ['full 跳过：样例只测跳过', '自测合计：0 通过，0 未通过，1 跳过'])
-  console.log('底座通用自测在样例上通过：就绪与首操、双端同房、满房分房、断线练习和五语四档布局，自写套件、失败定位和跳过也按约定输出')
+  console.log('底座通用自测在样例上通过：就绪与首操、双端同房、满房分房、断线练习和五语五档布局，自写套件、失败定位和跳过也按约定输出')
 }

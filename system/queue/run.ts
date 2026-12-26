@@ -1,4 +1,4 @@
-// 队列的运行循环。只通过现有命令 make、resume、publish、status 办事，每款仍由自己的后台进程持有写锁，
+// 队列的运行循环。只通过现有命令 make、resume、cover、publish、status 办事，每款仍由自己的后台进程持有写锁，
 // 队列进程退出不影响在途制作。重新启动后按条目文件和作品记录接着走，不会重做已建档的作品。
 import { spawn } from 'node:child_process'
 import { closeSync, existsSync, openSync, readFileSync } from 'node:fs'
@@ -10,12 +10,15 @@ import { background, writer } from '../workshop/progress.ts'
 import { needsDecision } from '../workshop/resume.ts'
 import { safeLine, type Report } from '../workshop/runtime.ts'
 import { latest } from '../release/index.ts'
+import { readPin } from '../release/pin.ts'
 import { gauge, usage, type Gauge } from './gauge.ts'
 import { drained, observe, paced, perGame, rested, restore, roomFor, slipped } from './ramp.ts'
 import type { Config, Item, Memory, Pause, Store } from './store.ts'
 
 const minute = 60*1000
-const retries = 2, strikes = 3, publishers = 2
+const retries = 2, strikes = 3
+// 封面没画成多半是绘制服务一时不通，隔几次再试。
+const coverWaits = [5,15,45]
 // 模型用量到顶后每半小时放一款试跑，十分钟没有再到顶就恢复。
 const probeEvery = 30*minute, probeFor = 10*minute
 const reviewLimit = 24*60*minute
@@ -34,6 +37,13 @@ const inGB = (mb:number) => mb*2**20/1e9
 export const strainOf = (g:Gauge, c:Config) =>
   g.freeGB<c.memory ? '可用内存 '+Math.round(g.freeGB)+' GB，低于 '+c.memory+' GB'
     : g.load>c.load ? '负载 '+g.load.toFixed(1)+'，超过 '+c.load : undefined
+// 画封面和发布各能同时进行几款。封面在云端画，截图另有名额，只看内存。发布还有 Creator 在本机的检查和构建，
+// 负载高时减半。至少留两款，否则制作一直很忙时会永远轮不到发布。
+export function lanes(g:Gauge, c:Config) {
+  const few = Math.min(2,c.publish)
+  if (g.freeGB<c.memory) return {draw:few,send:few}
+  return {draw:c.publish,send:g.load>c.load ? Math.max(few,Math.ceil(c.publish/2)) : c.publish}
+}
 export function day(now:number) {
   const d = new Date(now)
   return [d.getFullYear(),d.getMonth()+1,d.getDate()].map(n => String(n).padStart(2,'0')).join('-')
@@ -59,7 +69,7 @@ export function timings(dir:string) {
 export function createRunner(library:string, store:Store, deps:Deps) {
   const items = new Map<string,Item>(), jobs = new Map<string,Promise<void>>()
   const before = store.memory()
-  const memory:Memory = {fails:before?.fails ?? {make:0,publish:0},ramp:restore(before?.ramp,store.config().max,deps.now())}
+  const memory:Memory = {fails:before?.fails ?? {make:0,publish:0},coverAt:before?.coverAt,ramp:restore(before?.ramp,store.config().max,deps.now())}
   // 在途各款此刻的内存占用。没测到的按还没占用算，预留最多。
   let measured = 0, using = new Map<string,number>()
   const dirOf = (item:Item) => join(library,item.gameId!)
@@ -176,6 +186,36 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     save(item,{state:'signed',signedAt,problem:undefined,nextAt:undefined})
   }
 
+  // 首发前先把封面画好固定，发布名额只用来联系平台。已写过平台的不再画，记录异常的交给 publish 报出原因。
+  function covered(item:Item) {
+    try { const dir = dirOf(item); return !!(readPin(dir,item.gameId!) || latest(dir,'staging') || latest(dir,'prod')) } catch { return true }
+  }
+  async function draw(item:Item) {
+    save(item,{state:'covering',problem:undefined,nextAt:undefined})
+    note(item,'开始画封面')
+    const reply = await deps.call(['cover',item.gameId!,'--ensure'],item.id+'-cover')
+    if (!reply.stopped) await settleCover(item,reply.problem)
+  }
+  // 封面没画成只影响这一款，不计入连续失败，也不暂停制作和其他作品的发布。
+  async function settleCover(item:Item, reason?:string) {
+    if (covered(item)) {
+      note(item,'封面已固定，等待发布')
+      return save(item,{state:'signed',cover:undefined,problem:undefined,nextAt:undefined})
+    }
+    const problem = safeLine(reason || '封面没有画完'), tries = item.cover?.tries ?? 0
+    if (limited(problem)) {
+      memory.coverAt = deps.now()+probeEvery
+      note(item,'封面的模型用量到顶，半小时后再画：'+problem)
+      return save(item,{state:'signed',problem})
+    }
+    if (tries>=coverWaits.length) {
+      note(item,'封面要人工处理：'+problem)
+      return save(item,{state:'held',problem:'发布前画封面 '+(tries+1)+' 次没有完成：'+problem})
+    }
+    note(item,'封面没有画成，'+coverWaits[tries]+' 分钟后再试：'+problem)
+    save(item,{state:'signed',cover:{tries:tries+1},problem,nextAt:deps.now()+coverWaits[tries]*minute})
+  }
+
   async function publish(item:Item) {
     const {day:first,since,tries,stuck} = item.publish ?? {since:deps.now(),tries:0}
     save(item,{state:'publishing',problem:undefined,nextAt:undefined,publish:{day:first ?? day(deps.now()),since,tries,stuck}})
@@ -219,11 +259,6 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       if (deps.now()-p.since>reviewLimit) return hold('平台审核超过 24 小时')
       return save(item,{state:'signed',publish:p,problem:'平台审核中',nextAt:deps.now()+10*minute})
     }
-    // 还没写过平台就到顶，说的是绘制封面的用量。平台自己的限流按普通失败重试。
-    if (!states.length && limited(problem)) {
-      pause('limit','模型用量到顶：'+problem)
-      return save(item,{state:'signed',publish:p,problem})
-    }
     if (p.tries>=retries) return hold(problem)
     note(item,'发布未完成，稍后再试：'+problem)
     save(item,{state:'signed',publish:{...p,tries:p.tries+1},problem,nextAt:deps.now()+10*minute})
@@ -250,7 +285,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
         item.state = 'waiting'
         // 返修后仍未通过的直接续办，先复验再返修一次。其余已建档的先按作品记录判断。
         const state = !ours(item) ? 'waiting' : needsDecision(dirOf(item),readGame(dirOf(item))) ? 'retry' : 'making'
-        save(item,{state,retries:0,nextAt:undefined,problem:undefined,
+        save(item,{state,retries:0,nextAt:undefined,problem:undefined,cover:undefined,
           publish:item.publish && {...item.publish,since:deps.now(),tries:0,stuck:undefined}})
       }
     }
@@ -263,7 +298,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     if (item) {
       const running = item.state==='starting' || item.state==='making'
       if (running && (jobs.has(item.id) || now-Date.parse(p.probe!.at)<probeFor)) return
-      if (running || ['signed','publishing','live','done','held'].includes(item.state)) return resume(name(item)+' 试跑没有再到顶')
+      if (running || ['signed','covering','publishing','live','done','held'].includes(item.state)) return resume(name(item)+' 试跑没有再到顶')
     }
     if (now<(p.nextAt ? Date.parse(p.nextAt) : Date.parse(p.at)+probeEvery)) return
     // 没有要制作的了，剩下的是发布，直接放开，再到顶会重新暂停。
@@ -282,6 +317,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       if (jobs.has(item.id)) continue
       if (item.state==='starting') save(item,{state:ours(item) ? 'making' : 'waiting'})
       if (item.state==='making' && writer(dirOf(item))===undefined) job(item,() => settle(item))
+      else if (item.state==='covering' && writer(dirOf(item))===undefined) job(item,() => settleCover(item))
       else if (item.state==='publishing' && writer(dirOf(item))===undefined) job(item,() => settlePublish(item))
       else if ((item.state==='held' || item.state==='failed') && item.gameId && published(item)) {
         note(item,'已由人工发布，双号已公开')
@@ -322,11 +358,19 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       // 每轮最多派一款。
       if (next && !strain && room && making.length<ramp.level && !jobs.has(next.id)) job(next,() => start(next))
       const today = day(now)
+      const lane = lanes(g,config)
+      let drawing = all.filter(i => i.state==='covering').length
       let sending = all.filter(i => i.state==='publishing').length
       let used = all.filter(i => i.publish?.day===today).length
       for (const item of due('signed').sort((a,b) => (a.signedAt ?? 0)-(b.signedAt ?? 0))) {
-        if (sending>=publishers) break
-        if (!item.publish?.day) { if (used>=config.daily) continue; used++ }
+        if (!covered(item)) {
+          if (drawing>=lane.draw || now<(memory.coverAt ?? 0)) continue
+          drawing++
+          job(item,() => draw(item))
+          continue
+        }
+        if (sending>=lane.send) continue
+        if (!item.publish?.day) { if (config.daily!==null && used>=config.daily) continue; used++ }
         sending++
         job(item,() => publish(item))
       }

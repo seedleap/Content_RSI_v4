@@ -69,9 +69,14 @@ async function supervise(suite, seconds) {
   const stop = () => {
     try { process.kill(process.platform === 'win32' ? child.pid : -child.pid, 'SIGKILL') } catch { /* 已全部退出 */ }
   }
-  let verdict, late = false
-  child.on('message', message => { verdict = message })
-  const timer = setTimeout(() => { late = true; stop() }, seconds * 1000)
+  let verdict, late = false, lingered = false
+  let timer = setTimeout(() => { late = true; stop() }, seconds * 1000)
+  // 结论已经得出，只剩关浏览器和房间。偶尔会卡在这一步，到点直接结束，以结论为准，不算没跑完。
+  child.on('message', message => {
+    verdict = message
+    clearTimeout(timer)
+    timer = setTimeout(() => { lingered = true; stop() }, 10000)
+  })
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { stop(); process.exit(130) })
   const closed = new Promise(resolve => child.once('close', resolve))
   const code = await new Promise(resolve => child.once('exit', resolve))
@@ -84,7 +89,7 @@ async function supervise(suite, seconds) {
   const took = '（' + ((Date.now() - started) / 1000).toFixed(0) + ' 秒）'
   const where = '.screenshots/qa/' + suite.name + '.log'
   if (verdict?.skip) return { state: 'skipped', line: suite.name + ' 跳过：' + verdict.skip }
-  if (verdict?.notes && code === 0)
+  if (verdict?.notes && (code === 0 || lingered))
     return { state: 'passed', line: suite.name + ' 通过' + took + (verdict.notes.length ? ' ' + verdict.notes.join('；') : '') }
   const problem = late ? seconds + ' 秒内没有跑完' : verdict?.error ?? '套件异常退出，退出码 ' + code
   return { state: 'failed', line: suite.name + ' 未通过：' + problem + '。明细 ' + where +
@@ -97,11 +102,12 @@ async function main(args) {
   const unknown = args.filter(name => !all.some(suite => suite.name === name))
   if (unknown.length) throw new Error('没有这个套件：' + unknown.join('、') + '。可用：' + all.map(suite => suite.name).join('、'))
   const chosen = args.length ? all.filter(suite => args.includes(suite.name)) : all
-  const seconds = Number(process.env.LP_QA_TIMEOUT) > 0 ? Number(process.env.LP_QA_TIMEOUT) : 300
+  // layout 要走完五种语言和五档尺寸，界面多的作品在忙的机器上会超过 300 秒。
+  const limit = name => Number(process.env.LP_QA_TIMEOUT) > 0 ? Number(process.env.LP_QA_TIMEOUT) : name === 'layout' ? 600 : 300
   mkdirSync(out, { recursive: true })
   const count = { passed: 0, failed: 0, skipped: 0 }
   for (const suite of chosen) {
-    const result = await supervise(suite, seconds)
+    const result = await supervise(suite, limit(suite.name))
     count[result.state]++
     console.log(result.line)
   }

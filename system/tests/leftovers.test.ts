@@ -134,7 +134,7 @@ test('at most two heavy jobs run at once, in order, and tickets of dead or reboo
       running--
       if (n===1) throw new Error('job failed')
       return n
-    },20)
+    },20,() => false)
   }
   const results = await Promise.allSettled([0,1,2,3,4].map(job))
   assert.equal(most,2)
@@ -147,10 +147,33 @@ test('at most two heavy jobs run at once, in order, and tickets of dead or reboo
   const halt = new AbortController()
   const holders = [job(0),job(0)]
   while (running<2) await sleep(5)
-  const waiting = heavy(library,halt.signal,() => halt.abort(),async () => assert.fail('不应执行'),20)
+  const waiting = heavy(library,halt.signal,() => halt.abort(),async () => assert.fail('不应执行'),20,() => false)
   await assert.rejects(waiting,/abort/i)
   await Promise.all(holders)
   assert.deepEqual(readdirSync(tickets),[])
+})
+
+test('spare capacity opens two more heavy places, never a fifth, and they close again when it is gone',async t => {
+  const library = folder(t), signal = new AbortController().signal
+  let spare = true, running = 0, most = 0
+  const doors:(() => void)[] = []
+  const job = () => heavy(library,signal,() => {},async () => {
+    most = Math.max(most,++running)
+    await new Promise<void>(done => doors.push(done))
+    running--
+  },20,() => spare)
+  const jobs = Array.from({length:7},job)
+  while (running<4) await sleep(5)
+  await sleep(120)
+  assert.equal(running,4)
+  // 余量没了，已经在跑的不打断，空出来的只补到两个。
+  spare = false
+  doors.splice(0,2).forEach(open => open())
+  await sleep(120)
+  assert.equal(running,2)
+  while (running) { doors.splice(0).forEach(open => open()); await sleep(60); assert.ok(running<=2) }
+  await Promise.all(jobs)
+  assert.equal(most,4)
 })
 
 test('a lock written before the last boot has no holder, whatever its process number is now',async t => {

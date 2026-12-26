@@ -353,6 +353,30 @@ test('绘制失败时不触达平台，也不固定封面，下次发布重新�
   assert.equal(f.receipt('prod').coverDigest,f.pin().digest)
 })
 
+test('提前画好的封面不联系平台，重复执行不再画，发布时直接用',posix,t=>{
+  const f=fixture(t)
+  writeFileSync(join(f.root,'cover-mode'),'fail')
+  const failed=f.cli('cover',id,'--ensure')
+  assert.equal(failed.status,1)
+  assert.match(JSON.parse(failed.stdout).problem,/fixture drawing failed/)
+  rmSync(join(f.root,'cover-mode'))
+  const ready=f.cli('cover',id,'--ensure')
+  assert.equal(ready.status,0,ready.stderr)
+  assert.deepEqual([JSON.parse(ready.stdout).publication,JSON.parse(ready.stdout).cover.digest],['local-only',f.pin().digest])
+  const pin=f.pin()
+  assert.equal(f.cli('cover',id,'--ensure').status,0)
+  assert.deepEqual([f.pin(),f.captures(),f.platform()],[pin,'11',[]])
+  f.invoke(true)
+  assert.equal(f.captures(),'11')
+  for(const target of ['staging','prod'])assert.equal(f.receipt(target).coverDigest,pin.digest)
+  // 只有正式号回执又没有封面记录的旧作，不替它另画一张。
+  for(const name of ['staging.json','cover.json'])rmSync(join(f.game,'releases',name))
+  const history=join(f.game,'releases.jsonl')
+  writeFileSync(history,readFileSync(history,'utf8').split('\n').filter(line=>!line.includes('"target":"staging"')).join('\n'))
+  assert.match(JSON.parse(f.cli('cover',id,'--ensure').stdout).problem,/沿用线上封面/)
+  assert.equal(f.captures(),'11')
+})
+
 test('只有人工指定才换封面，换后两端按更新流程同步且不再绘制',posix,t=>{
   const f=fixture(t)
   f.invoke(true)
@@ -525,6 +549,7 @@ test('no game is made public before two signed-out players pass the share page c
   for(const evidence of [older,undefined,{...record.evidence,digest:'0'.repeat(64)}]){
     writeFileSync(file,JSON.stringify({...record,evidence}))
     assert.match(f.invoke(false).problem,/未登录分享页自测未通过，不能公开/)
+    assert.match(JSON.parse(f.cli('cover',id,'--ensure').stdout).problem,/未登录分享页自测未通过，不能公开/)
     assert.deepEqual(readJSON<{evidence?:unknown}>(file).evidence,evidence)
   }
   // Nothing was drawn or sent to either account.

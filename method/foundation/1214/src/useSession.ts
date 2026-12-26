@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import { ROOM_NAME, type Input } from '../server/shared/protocol'
+import './guestRoom'
 import { isNativeRoomHost, watchNativeAutoEntry } from './room/managedSession'
 import { useGameRoom } from './room/useGameRoom'
 import { toView } from './view'
@@ -7,7 +8,7 @@ import { useActivity } from './activity'
 import { ensureUserId, reportCustomProjectEvent } from '@seedleap/loopit-runtime'
 import { createGameEvents } from './events'
 import { createPrejoinPractice } from './prejoinPractice'
-import { createPlay, retryDelay, type Link } from './continuity'
+import { createPlay, retryDelay, unreachableAfter, type Link } from './continuity'
 import { createJoystickZone } from './joystickZone'
 import { bindPresence, createPresence } from './presence'
 import type { Pose, PoseInput } from '../server/shared/pose'
@@ -123,7 +124,7 @@ function useEntry(room: Room, active: boolean) {
   if (!exited && !seated) {
     if (offline) recovery = 'offline'
     else if (friend && failed) recovery = 'invite'
-    else recovery = hasJoined ? 'reconnecting' : 'joining'
+    else recovery = hasJoined ? 'reconnecting' : !friend && attempts >= unreachableAfter ? 'unreachable' : 'joining'
   }
   return { exited, exit, recovery, rematch: () => { if (friend) anyRoom() }, seated }
 }

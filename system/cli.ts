@@ -14,7 +14,7 @@ import { restoreSnapshot, snapshots } from './workshop/snapshot.ts'
 import { safeLine } from './workshop/runtime.ts'
 import { autoRelease } from './release/automatic.ts'
 import { latest, type Receipt } from './release/index.ts'
-import { coverFile, readPin, replaceCover } from './release/pin.ts'
+import { coverFile, prepareCover, readPin, replaceCover } from './release/pin.ts'
 import { nextStep } from './release/recovery.ts'
 import { launchPaths, refreshCatalog } from './trial.ts'
 import { noRevision, revise } from './revision.ts'
@@ -57,18 +57,21 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   play <编号>     启动本地试玩，按 Ctrl+C 停止
   publish <编号> [--no-tag]
        公开发布已验收成品或核对上次未决任务。首发前按实机画面让 AI 绘制封面并固定
-  cover <编号> <图片路径|--redraw>
+  cover <编号> <图片路径|--redraw|--ensure>
        人工更换已固定的封面：指定 2:3 竖版图片，或按实机画面重新绘制。
        只换本机封面，已发布的作品再运行 publish 同步两端。
+       --ensure 只在还没有封面时画一张并固定，不联系平台，批量队列在发布前用它
   probe <公开 HTTPS 视频链接>
        只测这一条能否观看：从头连续播放到结尾，抽查画面有效才通过，耗时约等于视频全长。
        不建档，不制作。make 自带的快速试看不变
   queue add <链接或视频>... [--file 清单] [--local-only] [--blind] [--iap | --no-iap] [--no-tag]
        放入批量队列。清单每行一条，# 开头的行忽略。还没做完的相同输入不重复加入。选项对整批生效
-  queue run [--detach] [--max 款数] [--daily 款数] [--memory GB] [--load 负载]
+  queue run [--detach] [--max 款数] [--publish 款数] [--daily 款数|none] [--memory GB] [--load 负载]
        运行队列，也用来解除暂停和在重启后接着跑。从 3 款起步，跑满十分钟仍有余量就加 2 款，吃紧就减，最多 30 款。
-       --daily 每天最多发布的款数，默认 30。可用内存低于 --memory（默认 32）或负载超过 --load（默认核数）时
-       不派新作。模型用量到顶时每半小时试跑一款，自动恢复。设置会保存，运行中也能改
+       --publish 同时发布的款数，默认 6，最多 20，画封面另按同样的款数进行。--daily 每天最多发布的款数，
+       默认不限，设过后用 none 取消。可用内存低于 --memory（默认 32）或负载超过 --load（默认核数）时
+       不派新作，内存不够时封面和发布还各退回 2 款，负载高时发布减半。模型用量到顶时每半小时试跑一款，
+       自动恢复。设置会保存，运行中也能改
   queue pause | status | drop <条目>... | retry <条目>...
        暂停派发和发布，查看进度与待处理条目，移出条目，重试失败的条目。在途制作都不受影响
   tidy [编号] [--apply]
@@ -101,7 +104,7 @@ function receipt(r?:Receipt) {
 
 // 区分工坊实测、制作会话自报和尚未验证的范围。旧作品没有证据记录时不列出。
 // 精简前签收的证据带 touch 字段，按当时的验收范围列出。
-function acceptance(g:Game) {
+function acceptance(dir:string, g:Game) {
   const e = evidenceOf(g)
   if (!e) return undefined
   const {digest:_, ...evidence} = e
@@ -114,8 +117,10 @@ function acceptance(g:Game) {
   else if (legacy) self.push('单指玩法声明')
   if (e.core==='verified') tool.push('首个核心操作')
   else unverified.unshift('首个核心操作')
-  if (e.share==='verified') tool.push('未登录分享页的启动、同房、互见和操作')
-  else unverified.push('未登录分享页')
+  // 旧底座的作品本机能过，线上的房间网关仍会拒绝分享页的游客票据。
+  const enters = existsSync(join(dir,'current/src/guestRoom.ts'))
+  if (e.share==='verified' && enters) tool.push('未登录分享页的启动、同房、互见和操作')
+  else unverified.push(e.share==='verified' ? '未登录玩家在线上进房（旧底座会停在连接中）' : '未登录分享页')
   if (g.iap) unverified.push('真实扣币和到账')
   return {evidence,tool,self,unverified}
 }
@@ -138,7 +143,7 @@ function summary(dir:string, g:Game) {
   const play = current ? 'npm run -s v4 -- play '+gameId : undefined
   const kept = snapshots(dir)
   const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,iap:g.iap,merged:g.merged,
-    problem,play,resume:hint(dir,g),snapshots:kept.length ? kept : undefined,acceptance:acceptance(g),blind:blindOf(dir,g),tag:tagOf(dir,g),...launchPaths(dir,g)}
+    problem,play,resume:hint(dir,g),snapshots:kept.length ? kept : undefined,acceptance:acceptance(dir,g),blind:blindOf(dir,g),tag:tagOf(dir,g),...launchPaths(dir,g)}
   try {
     const staging = latest(dir,'staging'), prod = latest(dir,'prod')
     const both = [staging,prod]
@@ -416,8 +421,8 @@ async function restore(dir:string, args:string[]) {
 
 // Replacing a pinned cover is always an explicit request and never publishes by itself.
 async function cover(dir:string, args:string[]) {
-  if (args.length!==1 || !args[0] || (args[0].startsWith('-') && args[0]!=='--redraw')) throw new Error(help)
-  const choice = args[0]==='--redraw' ? {redraw:true as const}
+  if (args.length!==1 || !args[0] || (args[0].startsWith('-') && !['--redraw','--ensure'].includes(args[0]))) throw new Error(help)
+  const choice = args[0]==='--redraw' ? {redraw:true as const} : args[0]==='--ensure' ? undefined
     : {file:resolve(process.env.INIT_CWD || process.cwd(),args[0])}
   recoverLock(dir)
   await withLock(dir,async () => {
@@ -425,7 +430,7 @@ async function cover(dir:string, args:string[]) {
     recoverSwitch(dir)
     const g = readGame(dir)
     try {
-      await replaceCover(dir,g,choice,signal,log)
+      await (choice ? replaceCover(dir,g,choice,signal,log) : prepareCover(dir,g,signal,log))
       print(summary(dir,g))
     } catch (e) {
       if (!signal.aborted) process.exitCode = 1

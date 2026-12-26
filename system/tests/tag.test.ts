@@ -154,6 +154,20 @@ test('权限不足、名单已满、响应不符和一直未同步都留下原�
   assert.equal(f.run(0,'tag','demo').status,'synced')
 })
 
+test('本机请求出错单独说明，不当作断线，也不重试',skip,t=>{
+  const f=fixture(t)
+  f.run(0,'tag','--api',api)
+  f.game('demo')
+  f.mode('','broken')
+  const row=f.run(1,'tag','demo')
+  assert.equal(row.status,'failed')
+  assert.match(row.problem,/本机推荐工具/)
+  assert.doesNotMatch(row.problem,/连接中断/)
+  assert.deepEqual(f.calls(),[get,post+' broken'])
+  assert.deepEqual(f.remote().pids,others)
+  assert.equal(f.run(0,'tag','demo').status,'synced')
+})
+
 test('多款同时登记互不覆盖',skip,async t=>{
   const f=fixture(t), ids=['one','two','three']
   f.run(0,'tag','--api',api)

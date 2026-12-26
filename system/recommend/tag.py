@@ -82,8 +82,13 @@ def main(script, api, pid, mode):
         extra = {}
         if payload is not None and not any(key.lower() == "content-type" for key in headers):
             extra["Content-Type"] = "application/json"
+        # 借用的传输只收编码后的请求体。
+        data = None if payload is None else json.dumps(payload).encode()
         try:
-            status, _, body = call(method, origin + api + path, {**headers, **extra}, payload, TIMEOUT)
+            status, _, body = call(method, origin + api + path, {**headers, **extra}, data, TIMEOUT)
+        except (TypeError, ValueError, AttributeError):
+            # 本机代码与推荐工具对不上，重试也不会好，不能说成断线。
+            raise Stop("client") from None
         except Exception:
             raise Lost from None
         if status >= 500:

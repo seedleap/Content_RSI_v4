@@ -9,7 +9,8 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Gauge } from '../queue/gauge.ts'
-import { createRunner, day, limited, timings, type Deps } from '../queue/run.ts'
+import { queue } from '../queue/index.ts'
+import { createRunner, day, lanes, limited, timings, type Deps } from '../queue/run.ts'
 import { openStore, type Config } from '../queue/store.ts'
 import { nextGameId, readJSON, repo, writeJSON } from '../workshop/files.ts'
 import { create } from '../workshop/game.ts'
@@ -25,7 +26,7 @@ const actor = {model:'claude-test',effort:'high'}
 function setup(t:TestContext, config:Partial<Config> = {}) {
   const library = realpathSync(mkdtempSync(join(tmpdir(),'v4-queue-')))
   t.after(() => rmSync(library,{recursive:true,force:true}))
-  const store = openStore(library,{max:30,daily:30,memory:32,load:18,...config})
+  const store = openStore(library,{max:30,publish:6,daily:null,memory:32,load:18,...config})
   store.ready()
   let now = Date.now()
   const machine:Gauge = {freeGB:100,load:1}
@@ -35,6 +36,7 @@ function setup(t:TestContext, config:Partial<Config> = {}) {
   // 每款作品下一次 status 的结果，由用例设定。
   const status = new Map<string,object>()
   // 替身命令。用例可以换掉某一步的行为。
+  type Done = {code:number,problem?:string,stopped?:true}
   const act = {
     make(args:string[]):{code:number,problem?:string} {
       const at = (name:string) => args[args.indexOf(name)+1]
@@ -43,7 +45,13 @@ function setup(t:TestContext, config:Partial<Config> = {}) {
       return {code:0}
     },
     resume(args:string[]):{code:number,problem?:string} { busy(args[1]); return {code:0} },
-    publish(_args:string[]):{code:number,problem?:string}|Promise<{code:number,problem?:string}> { return {code:0} },
+    // 画成的封面固定在作品档案里。
+    cover(args:string[]):Done|Promise<Done> {
+      mkdirSync(join(dir(args[1]),'releases'),{recursive:true})
+      writeJSON(join(dir(args[1]),'releases/cover.json'),{schemaVersion:1,gameId:args[1],digest:'c'.repeat(64),source:'ai',pinnedAt:new Date().toISOString()})
+      return {code:0}
+    },
+    publish(_args:string[]):Done|Promise<Done> { return {code:0} },
   }
   const deps:Deps = {
     gauge:() => machine, usage:() => new Map(), now:() => now, log:s => log.push(s),
@@ -273,32 +281,137 @@ test('a dead link is tried again later and then given up without leaving a game'
   assert.deepEqual(readdirSync(f.library),['.queue'])
 })
 
-test('signed games are published two at a time up to the daily cap, the rest wait for the next day',async t => {
-  const f = setup(t,{daily:0})
+test('signed games get their covers first and go out six at a time, fewer under strain, with no daily cap unless one is set',async t => {
+  const f = setup(t)
+  f.add(9)
+  f.runner.memory.ramp.level = 9
+  await f.ticks(9)
+  // 命令停在闸门前，才看得出同时有几款。
+  const gate:(() => void)[] = [], cover = f.act.cover
+  const open = async () => { gate.splice(0).forEach(go => go()); await f.runner.idle() }
+  const round = async () => { f.runner.tick(); await sleep(20) }
+  const held = (state:string) => f.states().filter(s => s===state).length
+  f.act.cover = args => new Promise(done => gate.push(() => done(cover(args))))
+  f.act.publish = args => new Promise(done => gate.push(() => { f.status.set(args[1],live); done({code:0}) }))
+  for (let n=1; n<=9; n++) f.end(n,signed)
+  await round()
+  await round()
+  assert.deepEqual([held('covering'),f.did('publish').length],[6,0],'封面没固定之前不发布')
+  assert.deepEqual(f.did('cover')[0],['cover',f.item(1).gameId,'--ensure'])
+  await open()
+  await round()
+  // 封面和发布各用各的名额。
+  assert.deepEqual([held('covering'),held('publishing')],[3,6])
+  assert.equal(f.env[f.calls.findIndex(c => c[0]==='publish')]?.CONTENT_RSI_V4_REVIEW_WAIT_MS,'120000')
+  await open()
+  f.machine.freeGB = 20
+  await round()
+  await round()
+  assert.equal(held('publishing'),2,'内存不够时退回两款，不停下')
+  await open()
+  await round()
+  await open()
+  assert.equal(held('live'),9)
+  assert.equal(new Set(f.did('cover').map(c => c[1])).size,9)
+  assert.equal(f.did('cover').length,9)
+  assert.equal(day(new Date(2026,0,5,23,59).getTime()),'2026-01-05')
+  const at = (publish:number, freeGB:number, load:number) => Object.values(lanes({freeGB,load},{...f.store.config(),publish}))
+  // 依次为画封面和发布的款数。负载高只减发布。
+  assert.deepEqual([at(6,100,1),at(6,100,30),at(6,20,30),at(20,100,30),at(3,100,30),at(1,20,30)],[[6,6],[6,3],[2,2],[20,10],[3,2],[1,1]])
+})
+
+test('a daily cap holds the rest until the next day and can be lifted again',async t => {
+  const f = setup(t,{daily:0,publish:20})
   f.add(5)
   for (let n=1; n<=5; n++) { await f.ticks(2); f.end(n,signed) }
-  await f.tick()
-  assert.deepEqual(new Set(f.states()),new Set(['signed']))
-  f.store.configure({daily:3})
-  const gate:(() => void)[] = []
-  f.act.publish = args => new Promise(done => gate.push(() => { f.status.set(args[1],live); done({code:0}) }))
-  f.runner.tick()
-  await sleep(20)
-  f.runner.tick()
-  await sleep(20)
-  assert.equal(gate.length,2)
-  assert.equal(f.states().filter(s => s==='publishing').length,2)
-  assert.equal(f.env.at(-1)?.CONTENT_RSI_V4_REVIEW_WAIT_MS,'120000')
+  await f.ticks(3)
+  assert.deepEqual([new Set(f.states()),f.did('cover').length],[new Set(['signed']),5],'封面照画，只是不发')
   f.act.publish = args => { f.status.set(args[1],live); return {code:0} }
-  gate.forEach(open => open())
-  await f.runner.idle()
-  await f.ticks(6)
-  assert.equal(f.did('publish').length,3)
-  assert.deepEqual(f.states().sort(),['live','live','live','signed','signed'])
+  f.store.configure({daily:2})
+  await f.ticks(3)
+  assert.equal(f.did('publish').length,2)
   await f.tick(24*60*minute)
-  assert.equal(f.did('publish').length,5)
+  assert.equal(f.did('publish').length,4)
+  f.store.configure({daily:null})
+  await f.tick()
   assert.deepEqual(new Set(f.states()),new Set(['live']))
-  assert.equal(day(new Date(2026,0,5,23,59).getTime()),'2026-01-05')
+})
+
+test('a cover that cannot be drawn is tried four times on its own, without holding up or pausing anything else',async t => {
+  const f = setup(t), cover = f.act.cover
+  f.add(5)
+  f.runner.memory.ramp.level = 5
+  await f.ticks(5)
+  f.act.publish = args => { f.status.set(args[1],live); return {code:0} }
+  const bad = [1,2,3,4].map(n => f.item(n).gameId!)
+  f.act.cover = args => bad.includes(args[1]) ? {code:1,problem:'codex 退出 1 request timed out'} : cover(args)
+  for (let n=1; n<=5; n++) f.end(n,signed)
+  await f.ticks(3)
+  assert.deepEqual(f.states(),['signed','signed','signed','signed','live'])
+  const count = () => f.did('cover').filter(c => c[1]===bad[0]).length
+  assert.deepEqual([count(),f.item(1).cover],[1,{tries:1}])
+  await f.tick(4*minute)
+  assert.equal(count(),1)
+  await f.tick(minute)
+  assert.equal(count(),2)
+  await f.tick(15*minute)
+  assert.equal(count(),3)
+  // 其间服务恢复，画成后清掉次数，接着发布。
+  f.act.cover = args => bad.slice(0,3).includes(args[1]) ? {code:1,problem:'codex 退出 1 request timed out'} : cover(args)
+  await f.ticks(2,45*minute)
+  assert.deepEqual(f.states(),['held','held','held','live','live'])
+  assert.deepEqual([count(),f.item(4).cover],[4,undefined])
+  assert.match(f.item(1).problem!,/^发布前画封面 4 次没有完成：codex 退出 1/)
+  assert.deepEqual([f.store.paused(),f.runner.memory.fails],[undefined,{make:0,publish:0}])
+  const {attention} = await queue(f.library,['status'],new AbortController().signal,() => {}) as {attention:{next:string}[]}
+  assert.deepEqual(attention.map(a => a.next),['0001','0002','0003'].map(id => 'npm run -s v4 -- queue retry '+id))
+  f.act.cover = cover
+  f.store.request({op:'retry',item:'0001'})
+  await f.ticks(4)
+  assert.deepEqual([f.item(1).state,f.item(1).cover],['live',undefined])
+})
+
+test('a usage limit on covers only puts covers off for half an hour',async t => {
+  const f = setup(t), cover = f.act.cover
+  f.add(4)
+  await f.ticks(3)
+  // 第 1 款已有人工固定的封面。
+  cover(['cover',f.item(1).gameId!])
+  f.act.cover = () => ({code:1,problem:'usage limit reached'})
+  f.act.publish = args => { f.status.set(args[1],live); return {code:0} }
+  f.end(2,signed)
+  await f.ticks(2)
+  f.end(1,signed)
+  f.end(3,signed)
+  await f.ticks(4)
+  assert.deepEqual(f.states(),['live','signed','signed','making'],'照常制作，有封面的照常发布')
+  assert.deepEqual([f.store.paused(),f.did('cover').length,f.item(2).cover],[undefined,1,undefined])
+  f.act.cover = cover
+  f.restart()
+  await f.tick(20*minute)
+  assert.equal(f.did('cover').length,1,'队列重启也不提前')
+  await f.ticks(3,10*minute)
+  assert.deepEqual(f.states(),['live','live','live','making'])
+})
+
+test('a queue restarted while a cover is being drawn waits for it instead of drawing another',async t => {
+  const f = setup(t), cover = f.act.cover
+  f.add(1)
+  await f.tick()
+  const id = f.item(1).gameId!
+  f.end(1,signed)
+  await f.tick()
+  // 绘制进程仍在运行，队列先退出。
+  f.act.cover = args => { f.busy(args[1]); return {code:0,stopped:true} }
+  await f.tick()
+  f.restart()
+  await f.ticks(3)
+  assert.deepEqual([f.item(1).state,f.did('cover').length],['covering',1])
+  cover(['cover',id])
+  rmSync(join(f.dir(id),'.writer'))
+  f.act.publish = args => { f.status.set(args[1],live); return {code:0} }
+  await f.ticks(2)
+  assert.deepEqual([f.item(1).state,f.did('cover').length,f.did('publish').length],['live',1,1])
 })
 
 test('an unproven game stays local, a pending review is only checked again, an uncertain release is left to a person',async t => {
@@ -310,10 +423,10 @@ test('an unproven game stays local, a pending review is only checked again, an u
   }
   await f.tick()
   f.store.configure({daily:30})
-  const [,review,unknown,cover] = [1,2,3,4].map(n => f.item(n).gameId!)
+  const [,review,unknown,local] = [1,2,3,4].map(n => f.item(n).gameId!)
   f.act.publish = args => {
     const next = {[review]:released('in_review',null),[unknown]:released('unknown',null,'publish 阶段未确认'),
-      [cover]:released(null,null,'封面绘制失败')}[args[1]]!
+      [local]:released(null,null,'本机构建失败')}[args[1]]!
     f.status.set(args[1],next)
     return {code:1,problem:(next as {problem?:string}).problem}
   }
@@ -325,11 +438,11 @@ test('an unproven game stays local, a pending review is only checked again, an u
   assert.equal(f.item(4).publish!.day,undefined)
   assert.equal(f.item(2).publish!.day,day(f.now))
   const count = (id:string) => f.did('publish').filter(c => c[1]===id).length
-  assert.deepEqual([count(review),count(unknown),count(cover)],[1,1,1])
+  assert.deepEqual([count(review),count(unknown),count(local)],[1,1,1])
   await f.ticks(3,11*minute)
   assert.equal(count(unknown),1)
-  assert.equal(count(cover),3)
-  assert.deepEqual([f.item(4).state,f.item(4).problem],['held','封面绘制失败'])
+  assert.equal(count(local),3)
+  assert.deepEqual([f.item(4).state,f.item(4).problem],['held','本机构建失败'])
   assert.ok(count(review)>=3)
   await f.ticks(2,25*60*minute)
   assert.match(f.item(2).problem!,/审核超过 24 小时/)
@@ -442,16 +555,17 @@ test('a usage limit tries one game every half hour and recovers by itself, unlik
   assert.deepEqual([f.store.paused()?.kind,calls()],['user',last])
 })
 
-test('a usage limit met while publishing lifts by itself once no game is left to try',async t => {
+test('a usage limit lifts by itself once no game is left to try',async t => {
   const f = setup(t)
-  f.add(1)
-  await f.tick()
-  f.end(1,signed)
-  f.act.publish = args => { f.status.set(args[1],released(null,null,'usage limit reached')); return {code:1,problem:'usage limit reached'} }
+  f.add(2)
   await f.ticks(2)
+  f.end(1,signed)
+  f.end(2,stopped('Claude 回合未完成 usage limit reached'))
+  await f.tick()
   assert.deepEqual([f.store.paused()?.kind,f.item(1).state],['limit','signed'])
+  f.store.request({op:'drop',item:'0002'})
   f.act.publish = args => { f.status.set(args[1],live); return {code:0} }
-  await f.ticks(2,16*minute)
+  await f.ticks(4,16*minute)
   assert.deepEqual([f.store.paused(),f.item(1).state],[undefined,'live'])
 })
 
@@ -579,7 +693,7 @@ look(3)
   // 默认开启内购，选择随条目保存。
   const options = (id:string) => readJSON<{options:object}>(join(games,'.queue/items',id+'.json')).options
   assert.deepEqual(options('0001'),{localOnly:true,iap:true})
-  for (const bad of [['--max','31'],['--max','0'],['--daily','-1'],['--load','x'],['extra']]) cli(1,'queue','run',...bad)
+  for (const bad of [['--max','31'],['--max','0'],['--daily','-1'],['--publish','0'],['--publish','21'],['--load','x'],['extra']]) cli(1,'queue','run',...bad)
 
   const started = cli(0,'queue','run','--detach','--memory','4','--load','1000','--max','2')
   pids.add(started.pid)
@@ -587,8 +701,10 @@ look(3)
   const busy = making()
   busy.forEach(pid => pids.add(pid))
   // 再执行一次只更新设置，不会起第二个队列。
-  const again = cli(0,'queue','run','--daily','5')
-  assert.deepEqual([again.pid,again.config.daily,again.config.max],[started.pid,5,2])
+  assert.deepEqual([started.config.publish,started.config.daily],[6,null])
+  const again = cli(0,'queue','run','--daily','5','--publish','20')
+  assert.deepEqual([again.pid,again.config.daily,again.config.publish,again.config.max],[started.pid,5,20,2])
+  assert.equal(cli(0,'queue','run','--daily','none').config.daily,null)
   process.kill(started.pid,'SIGTERM')
   await until('队列应退出',() => !cli(0,'queue','status').running)
   for (const pid of busy) process.kill(pid,0)
