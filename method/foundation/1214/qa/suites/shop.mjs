@@ -6,8 +6,15 @@ import { join } from 'node:path'
 import { consumed } from '../../scripts/commerce.mjs'
 import { root } from '../kit.mjs'
 
+// 界面随时可能重画。按钮在滚动途中被换掉就重新取一次。
+const reveal = (kit, target) => kit.until(() => target.scrollIntoViewIfNeeded({ timeout: 2000 }).then(() => true, () => false), '购买按钮滚不进屏幕')
+// 这笔购买结束的依据是界面，不数埋点。底座每秒只收 8 条普通事件，连着点几个按钮时会丢掉一部分，购买本身不受影响。
+const usable = target => target.isEnabled({ timeout: 1000 }).catch(() => false)
+// 有的按钮付款期间不禁用，看不出何时结束，所以再停半秒，免得下一次点按撞上这一笔的收尾。
+const finished = async (kit, page, done, message) => { await kit.until(done, message, 20000); await page.waitForTimeout(500) }
+
 // 新玩家余额不够时，逐个点花费按钮，都要直接弹出收银台。禁用或只给提示都不算通过。
-async function shortage(kit, onSale, open, results) {
+async function shortage(kit, onSale, open) {
   const page = await kit.phone(), marks = page.locator('[data-lp-short]').filter({ visible: true })
   for (const show of kit.hooks.short?.length ? kit.hooks.short : [open]) {
     const enter = async () => {
@@ -21,20 +28,19 @@ async function shortage(kit, onSale, open, results) {
       if (await marks.count() !== total) await enter()
       const spend = marks.nth(i), id = await spend.getAttribute('data-lp-short')
       kit.assert.ok(onSale.some(p => p.product_id === id), 'data-lp-short 要写已上架的商品编号，现在是 ' + id)
-      await kit.until(() => spend.isEnabled(), '余额不够时花费按钮被禁用，买不到 ' + id, 5000)
-      await spend.scrollIntoViewIfNeeded()
-      const before = (await results(page)).length
+      await kit.until(() => usable(spend), '余额不够时花费按钮被禁用，买不到 ' + id, 5000)
+      await reveal(kit, spend)
       await kit.tap(page, spend)
       await kit.until(() => page.locator('[data-local-checkout="' + id + '"]').count(), '余额不够时点花费按钮，没有弹出 ' + id + ' 的收银台', 10000)
       await kit.tap(page, '[data-local-pay="closed"]')
-      await kit.until(async () => (await results(page)).length > before, '缺币购买的结果没有返回', 10000)
+      // 按钮恢复可点，或界面已经切走。
+      await finished(kit, page, async () => !await spend.count() || await usable(spend), '取消付款后花费按钮一直点不动：' + id)
     }
   }
 }
 
 export default async function shop(kit) {
   const catalog = await (await fetch(new URL('commerce.json', kit.url))).json()
-  const consumes = async page => (await page.locator('[data-lp-buy][data-lp-consumable]').evaluateAll(list => list.map(el => el.dataset.lpBuy)))
   const onSale = catalog.products.filter(p => p.enabled)
   kit.assert.ok(onSale.length, 'public/commerce.json 没有已上架的商品')
   const open = async page => {
@@ -46,33 +52,32 @@ export default async function shop(kit) {
   const state = (page, id) => button(page, id).getAttribute('data-lp-state')
   const buy = async (page, id, answer) => {
     await kit.until(async () => await state(page, id) === 'available' && await button(page, id).isEnabled(), id + ' 的购买按钮一直不可用', 15000)
-    await button(page, id).scrollIntoViewIfNeeded()
+    await reveal(kit, button(page, id))
     await kit.tap(page, button(page, id))
     await kit.until(async () => await page.locator('[data-local-checkout="' + id + '"]').count(), '点购买后没有弹出收银台', 15000)
     await kit.tap(page, '[data-local-pay="' + answer + '"]')
   }
   const results = async page => (await kit.events(page, 'gameplay_purchase_result')).map(e => e.data.outcome)
-  const settled = (page, count) => kit.until(async () => (await results(page)).length === count, '购买结果没有返回，或没有经 useCommerce 购买', 20000)
+  const settled = (page, id) => finished(kit, page, async () => await usable(button(page, id)) || ['owned', 'active'].includes(await state(page, id)),
+    '付款后 ' + id + ' 的购买按钮一直停在处理中')
 
+  // 消耗品以 backend/src/extend.ts 的 consume 为准。页面要等平台记录读到才知道，刚开店就按页面判断会把消耗品当成永久商品。
   const spent = consumed(readFileSync(join(root, 'backend/src/extend.ts'), 'utf8'))
-  if (onSale.some(p => spent.includes(p.reward.params.asset_id))) {
+  const consumable = onSale.filter(p => spent.includes(p.reward.params.asset_id)), lasting = onSale.find(p => !consumable.includes(p))
+  if (consumable.length) {
     if (kit.hooks.skip?.short) kit.note('没有核对缺币购买：' + kit.hooks.skip.short)
-    else await shortage(kit, onSale, open, results)
+    else await shortage(kit, onSale, open)
   }
 
   const a = await kit.enter(await kit.phone())
   await open(a)
-  const consumable = await consumes(a)
-  const lasting = onSale.find(p => !consumable.includes(p.product_id))
-  let count = 0
 
   if (lasting) {
     const id = lasting.product_id
     await buy(a, id, 'closed')
-    await settled(a, ++count)
+    await settled(a, id)
     kit.assert.equal(await state(a, id), 'available', '取消付款后商品变成了已拥有')
     await buy(a, id, 'confirm')
-    await settled(a, ++count)
     await kit.until(async () => await state(a, id) === 'active', '付款后房间一直没有让权益生效，检查 withCommerce 的 apply', 20000)
     await kit.shot(a, 'shop-active')
     // 同房的另一位玩家没有买，不应跟着拥有。
@@ -82,14 +87,16 @@ export default async function shop(kit) {
   } else kit.note('没有永久商品')
 
   if (consumable.length) {
-    const id = consumable[0], ledger = () => kit.hooks.ledger?.(a, kit)
+    const id = consumable[0].product_id, ledger = () => kit.hooks.ledger?.(a, kit)
     const before = await ledger()
     await buy(a, id, 'confirm')
-    await settled(a, ++count)
+    await settled(a, id)
     if (kit.hooks.ledger) await kit.until(async () => await ledger() !== before, '买了 ' + id + ' 之后进度没有变化', 20000)
     else kit.note('未提供 ledger，没有核对消耗品到账')
   }
-  kit.assert.deepEqual((await results(a)).filter(o => !['cancelled', 'delivered'].includes(o)), [], '购买返回了意外的结果')
+  // 埋点只核对接上了，不要求一条不少。
+  const outcomes = await kit.until(async () => { const list = await results(a); return list.length && list }, '没有收到购买埋点，购买要经 useCommerce 的 buy', 5000)
+  kit.assert.deepEqual(outcomes.filter(o => !['cancelled', 'delivered'].includes(o)), [], '购买返回了意外的结果')
 
   // 重进：永久商品仍在，消耗品不丢也不重复发。
   const after = await kit.hooks.ledger?.(a, kit)
