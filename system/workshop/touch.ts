@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { chromium, type Page } from 'playwright'
 import { openGame } from './check.ts'
 import type { Evidence } from './ledger.ts'
@@ -110,10 +112,21 @@ export async function verifyPlay(cwd: string, signal: AbortSignal, log: Report):
     signal.addEventListener('abort', close, {once:true})
     try {
       signal.throwIfAborted()
-      const errors: string[] = []
+      const errors: string[] = [], pages: Page[] = []
+      // 没过时给每台手机留一张截图和当时的状态，和自测套件的日志放在一起，由调用方随现场保存。
+      const keep = async () => {
+        const dir = join(cwd, '.screenshots/qa')
+        mkdirSync(dir, {recursive:true})
+        const lines = await Promise.all(pages.map(async (page, i) => {
+          await page.screenshot({path:join(dir, 'play-fail-' + (i + 1) + '.jpg'), type:'jpeg', quality:80, timeout:5000}).catch(() => {})
+          return '手机 ' + (i + 1) + ' ' + JSON.stringify(await page.evaluate(seat).catch(() => null))
+        }))
+        writeFileSync(join(dir, 'play.log'), [...lines, ...errors.map(e => '页面报错 ' + e)].join('\n') + '\n')
+      }
       const hint = () => errors.length ? '。页面报错：' + errors.join(' ').slice(0, 240) : ''
       const enter = async (who: string, watch: boolean) => {
         const page = await (await browser.newContext(phone)).newPage()
+        pages.push(page)
         page.on('pageerror', error => errors.push(error.message))
         const seen = watch ? await watchCore(page) : async () => []
         await page.goto(url, {waitUntil:'domcontentloaded', timeout:48000})
@@ -123,7 +136,8 @@ export async function verifyPlay(cwd: string, signal: AbortSignal, log: Report):
           .catch(() => { throw late(new Error(who + ' 已进入正式局，但未发出 useGameReady({ ready: true }) 就绪信号，平台会停在加载页')) })
         return {page, seen}
       }
-      const first = await enter('首位玩家', true).catch((error: Error) => {
+      const first = await enter('首位玩家', true).catch(async (error: Error) => {
+        await keep()
         const seen = new Error(error.message + hint())
         throw isLate(error) ? late(seen) : seen
       })
@@ -140,6 +154,7 @@ export async function verifyPlay(cwd: string, signal: AbortSignal, log: Report):
         log('两个独立客户端同在房间 ' + rooms[0].room + ' 的正式局，房间人数 ' + rooms.map(r => r.players || '未知').join(' / '))
       } catch (error) { together = (error as Error).message; slow = isLate(error) }
       const core = await replayCore(first.page, first.seen, log)
+      if (together || core.core === 'unverified') await keep()
       if (together) {
         const apart = new Error([together, core.core === 'unverified' && core.problem].filter(Boolean).join('；') + hint())
         throw slow ? late(apart) : apart

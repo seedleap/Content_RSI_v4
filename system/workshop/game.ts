@@ -6,6 +6,7 @@ import { checkHash, beginRun, logState, now, readMethod, accept, type Actor, typ
 import { installBase, restorePinned } from './foundation.ts'
 import { foundationFor, keepFoundation } from './ownFoundation.ts'
 import { verify, verifyShare, verifyShop } from './check.ts'
+import { failures, keepScene, sceneDir } from './scene.ts'
 import { verifyPlay } from './touch.ts'
 import { heavy } from './heavy.ts'
 import { environmentFailure, isLate, late, safeLine, type Report } from './runtime.ts'
@@ -211,6 +212,11 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
   delete g.evidence
   logState(dir,g,'checking')
   const temp=realpathSync(mkdtempSync(join(tmpdir(),'Content_RSI_v4-verify-')))
+  // 副本删掉之前留下当次的日志和截图，报错里的路径改指这一份。停止和本机环境问题不算作品没过。
+  const scene=(e:unknown,retried=false)=>{
+    if(!signal.aborted && !environmentFailure(e))
+      keepScene(e,{temp,source:input,into:sceneDir(dir,g),work:input,gameId:g.gameId,retried},log)
+  }
   try {
     assertDigest(join(dir,'prototype'),g.prototype.digest)
     const method=readMethod(dir,g.run.methodId)
@@ -237,7 +243,8 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
         if(g.iap)await verifyShop(temp,signal,log).catch(collect)
         await verifyShare(temp,signal,log,{core}).catch(collect)
         if(failed.length){
-          const all=new Error([...(core?[]:[played.problem]),...failed.map(e=>e.message)].join('；'))
+          const problems=[...(core?[]:[played.problem]),...failed.map(e=>e.message)]
+          const all=failures(new Error(problems.join('；')),problems)
           throw failed.some(isLate)?late(all):all
         }
         return {...played,share:'verified'}
@@ -246,6 +253,7 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
         if(signal.aborted || !isLate(e))throw e
         // 换一份干净的副本，从安装依赖开始重来。仍超时才算作品的问题。
         log('验收超时，可能是本机太慢，原样重试一次：'+safeLine(String((e as Error).message)))
+        scene(e,true)
         logState(dir,g,'check-retry')
         rmSync(temp,{recursive:true,force:true})
         copySource(input,temp)
@@ -253,7 +261,7 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
         return examine()
       })
     }catch(e){
-      if(note && e instanceof Error && !signal.aborted && !environmentFailure(e))e.message=note+e.message
+      if(note && e instanceof Error && !signal.aborted && !environmentFailure(e))failures(e,(e as {problems?:string[]}).problems ?? [e.message]).message=note+e.message
       throw e
     }
     signal.throwIfAborted()
@@ -262,7 +270,7 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
     assertDigest(temp,digest)
     assertDigest(join(dir,'prototype'),g.prototype.digest)
     if(evidence.core!=='verified'){
-      if(!final)throw new Error(note+evidence.problem)
+      if(!final)throw failures(new Error(note+evidence.problem),[evidence.problem])
       log('首个核心操作未证实，签收后不自动公开')
     }
     g.evidence={...evidence,digest}
@@ -271,7 +279,10 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
     tidyQuietly([join(dir,'work')],log)
     return signed
   }catch(e){
-    if(!existsSync(join(dir,'.switch','intent.json')))fail(dir,g,e,false,signal.aborted)
+    if(!existsSync(join(dir,'.switch','intent.json'))){
+      scene(e)
+      fail(dir,g,e,false,signal.aborted)
+    }
     throw e
   }finally{rmSync(temp,{recursive:true,force:true})}
 }

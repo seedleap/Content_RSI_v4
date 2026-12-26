@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { assertPinned, base } from './foundation.ts'
 import { installedRoomCheck, verifyRoom } from './roomCheck.ts'
@@ -42,16 +42,20 @@ export async function verify(cwd:string,signal:AbortSignal,log:Report,signed?:st
   audit(cwd,signed)
   installedRoomCheck()
   const build=async(args:string[])=>{
-    const last:string[]=[]
+    // 报错只带最后几行，完整输出在没过时写进日志，随现场一起留下。
+    const last:string[]=[],all:string[]=[]
     try{
       await run('pnpm',args,cwd,signal,s=>{
         if(!s.trim())return
         last.push(safeLine(s));if(last.length>12)last.shift()
+        all.push(safeLine(s));if(all.length>2000)all.shift()
         if(/^(ok \d|not ok|Workshop entry checked|# pass|# fail|.*error TS\d+)/.test(s))log(safeLine(s))
       },{env:{...cleanEnv(),CI:'true'},timeout:600000})
     }catch(e){
       if(signal.aborted || (e as NodeJS.ErrnoException).code)throw e
       const text=last.join('\n')||String(e)
+      mkdirSync(join(cwd,'.screenshots/qa'),{recursive:true})
+      writeFileSync(join(cwd,'.screenshots/qa/pnpm-'+args[0]+'.log'),all.join('\n')+'\n')
       if(isLate(e))throw late(new Error('pnpm '+args[0]+' 超过 10 分钟未完成：'+text))
       throw args[0]==='install'&&offline.test(text)?new SetupError('依赖下载失败，请检查本机网络：'+text):new Error(text)
     }

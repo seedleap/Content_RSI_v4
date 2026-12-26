@@ -5,8 +5,9 @@ import { verifyShare } from '../workshop/check.ts'
 import { assertDigest, copySource } from '../workshop/files.ts'
 import { heavy } from '../workshop/heavy.ts'
 import { evidenceOf, logState, type Game } from '../workshop/ledger.ts'
+import { keepScene, sceneDir } from '../workshop/scene.ts'
 import { install } from '../workshop/preview.ts'
-import { isLate, type Report } from '../workshop/runtime.ts'
+import { environmentFailure, isLate, type Report } from '../workshop/runtime.ts'
 import { latest } from './index.ts'
 
 // 公开前的硬门槛：没登录的外部玩家能从分享页打开、同房、互见和操作。没有手动放行的选项。
@@ -25,6 +26,9 @@ export async function clearance(dir:string, g:Game, source:string, signal:AbortS
   const {digest} = g.current!, seen = evidenceOf(g)
   log('本作还没有未登录分享页的验收记录，发布前补验')
   const temp = realpathSync(mkdtempSync(join(tmpdir(),'Content_RSI_v4-guest-')))
+  const scene = (e:unknown,retried=false) => {
+    if (!signal.aborted && !environmentFailure(e)) keepScene(e,{temp,source,into:sceneDir(dir,g),gameId:g.gameId,retried},log)
+  }
   try {
     copySource(source,temp)
     assertDigest(temp,digest)
@@ -34,10 +38,14 @@ export async function clearance(dir:string, g:Game, source:string, signal:AbortS
       const examine = () => verifyShare(temp,signal,log,{hook:false,core:seen?.core==='verified'})
       await examine().catch(e => {
         if (signal.aborted || !isLate(e)) throw e
+        scene(e,true)
         log('分享页试玩超时，可能是本机太慢，原样重试一次')
         return examine()
       })
     })
+  } catch (e) {
+    scene(e)
+    throw e
   } finally { rmSync(temp,{recursive:true,force:true}) }
   g.evidence = {...(seen ?? {core:'unverified' as const,problem:'缺少验收证据'}),share:'verified',digest}
   if (keep) logState(dir,g,'guest-share')
