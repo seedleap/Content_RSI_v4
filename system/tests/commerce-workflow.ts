@@ -59,6 +59,12 @@ try {
   for (const [broken, expected] of [['disabled', /花费按钮被禁用，买不到 coin_pouch/], ['silent', /没有弹出 coin_pouch 的收银台/]] as const)
     await assert.rejects(start(process.execPath, ['qa/run.mjs', 'shop'], {cwd, env:{...env, PROBE_SHORT:broken}, timeout:110000}),
       (e:{stdout:string}) => expected.test(e.stdout))
-  await verifyShop(cwd, new AbortController().signal, console.log)
-  console.log('内购样例通过：构建和接线检查，本机模拟平台上缺币直接购买、取消、购买、房间生效、同房隔离、消耗品入档和重进')
+  // 签收用工坊自己的套件，作品副本里的旧套件或改松的套件都不算数。消耗品排在最前时，也不能被当成永久商品。
+  writeFileSync(join(cwd, 'qa/suites/shop.mjs'), "export default async () => { throw new Error('用了副本里的套件') }\n")
+  const catalog = join(cwd, 'public/commerce.json'), listed = JSON.parse(readFileSync(catalog, 'utf8'))
+  writeFileSync(catalog, JSON.stringify({...listed, products:listed.products.toReversed()}))
+  let report = ''
+  await verifyShop(cwd, new AbortController().signal, line => { report = line; console.log(line) })
+  assert.match(report, /^shop 通过（\d+ 秒）$/, '永久商品和消耗品都应核对到')
+  console.log('内购样例通过：构建和接线检查，本机模拟平台上缺币直接购买、取消、购买、房间生效、同房隔离、消耗品入档和重进，以及工坊用自己的套件签收')
 } finally { rmSync(work, {recursive:true, force:true}) }

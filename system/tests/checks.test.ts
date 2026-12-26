@@ -293,18 +293,21 @@ test('only local tool and resource failures are classified as environment proble
   assert.equal(roomIssues('DB pressure gate failed')[0].code, 'db_pressure_failed')
 })
 
-test('a shop is only signed off when its own run says it passed', async t => {
+test('a shop is only signed off by the workshop’s own suite, and the copy cannot replace or skip it', async t => {
   const cwd = mkdtempSync(join(tmpdir(), 'Content_RSI_v4-shop-gate-'))
   t.after(() => rmSync(cwd, {recursive:true, force:true}))
-  mkdirSync(join(cwd, 'qa'))
-  const gate = (line:string, code=0) => {
-    writeFileSync(join(cwd, 'qa/run.mjs'), `console.log(${JSON.stringify(line)}); process.exitCode = ${code}`)
-    return verifyShop(cwd, new AbortController().signal, () => {})
-  }
-  await gate('shop 通过（9 秒）')
-  await assert.rejects(gate('shop 跳过：不想测'), /内购自测未通过.*跳过/)
-  await assert.rejects(gate('shop 未通过：花费按钮被禁用', 1), /内购自测未通过.*花费按钮被禁用/)
-  await assert.rejects(gate('', 1), /退出 1/)
+  for (const dir of ['qa/suites', 'server', 'public']) mkdirSync(join(cwd, dir), {recursive:true})
+  const gate = () => verifyShop(cwd, new AbortController().signal, () => {})
+  writeFileSync(join(cwd, 'qa/run.mjs'), "console.log('shop 通过（1 秒）')")
+  writeFileSync(join(cwd, 'qa/suites/shop.mjs'), 'export default async () => {}')
+  writeFileSync(join(cwd, 'server/dev.mjs'), 'process.exit(1)')
+  // Without a catalogue there is no shop to check, so nothing is reported as passed.
+  await assert.rejects(gate(), /退出 1/)
+  writeFileSync(join(cwd, 'public/commerce.json'), '{}')
+  writeFileSync(join(cwd, 'qa/game.mjs'), "export default { skip: { shop: '不想测' } }")
+  await assert.rejects(gate(), /内购自测未通过.*shop 跳过：不想测/)
+  writeFileSync(join(cwd, 'qa/game.mjs'), 'export default {}')
+  await assert.rejects(gate(), /内购自测未通过.*本机房间已退出/)
 })
 
 test('the guest share check accepts only an explicit pass, and a new game must describe its interaction', async t => {

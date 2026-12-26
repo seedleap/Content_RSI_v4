@@ -64,12 +64,13 @@ export async function verify(cwd:string,signal:AbortSignal,log:Report,signed?:st
   await verifyRoom(cwd,signal,log)
 }
 // 内购要实际点过才签收，含余额不够时能否直接买。整个套件被跳过也不算通过。
+// 和 share 一样用工坊自己的套件核对副本。作品自存底座里的旧套件有误判时，在制作品也能用上修好的这份。
 export async function verifyShop(cwd:string,signal:AbortSignal,log:Report){
   log('在本机模拟平台核对内购')
   let line=''
   try{
-    await run(process.execPath,['qa/run.mjs','shop'],cwd,signal,s=>{if(s.startsWith('shop '))line=safeLine(s)},
-      {env:{...cleanEnv(),CI:'true',LP_QA_BROWSER:process.env.CONTENT_RSI_V4_BROWSER||'chrome'},timeout:400000})
+    await run(process.execPath,[join(base,'qa/run.mjs'),'shop'],cwd,signal,s=>{if(s.startsWith('shop '))line=safeLine(s)},
+      {env:{...cleanEnv(),CI:'true',LP_QA_ROOT:cwd,LP_QA_BROWSER:process.env.CONTENT_RSI_V4_BROWSER||'chrome'},timeout:400000})
   }catch(e){if(signal.aborted || !line)throw e}
   ensure(line.startsWith('shop 通过'),'内购自测未通过，修好后用 pnpm -s qa shop 复查。'+line)
   log(line)

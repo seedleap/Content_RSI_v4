@@ -46,7 +46,7 @@ export function Shop({ commerce }: { commerce: Commerce }) {
               <div>{names[product.id]?.title[index] ?? product.title}</div>
               <div className="text-xs opacity-75">{names[product.id]?.description?.[index] ?? product.description}</div>
             </div>
-            <button type="button" data-lp-buy={product.id} data-lp-state={product.state} data-lp-consumable={product.consumable || undefined}
+            <button type="button" data-lp-buy={product.id} data-lp-state={product.state}
               disabled={!canBuy || product.state !== 'available'}
               className="shrink-0 rounded-lg bg-amber-300 px-3 py-2 text-black disabled:opacity-60"
               onClick={async () => setOutcome(await buy(product.id))}>

@@ -41,7 +41,6 @@ async function shortage(kit, onSale, open) {
 
 export default async function shop(kit) {
   const catalog = await (await fetch(new URL('commerce.json', kit.url))).json()
-  const consumes = async page => (await page.locator('[data-lp-buy][data-lp-consumable]').evaluateAll(list => list.map(el => el.dataset.lpBuy)))
   const onSale = catalog.products.filter(p => p.enabled)
   kit.assert.ok(onSale.length, 'public/commerce.json 没有已上架的商品')
   const open = async page => {
@@ -62,16 +61,16 @@ export default async function shop(kit) {
   const settled = (page, id) => finished(kit, page, async () => await usable(button(page, id)) || ['owned', 'active'].includes(await state(page, id)),
     '付款后 ' + id + ' 的购买按钮一直停在处理中')
 
+  // 消耗品以 backend/src/extend.ts 的 consume 为准。页面要等平台记录读到才知道，刚开店就按页面判断会把消耗品当成永久商品。
   const spent = consumed(readFileSync(join(root, 'backend/src/extend.ts'), 'utf8'))
-  if (onSale.some(p => spent.includes(p.reward.params.asset_id))) {
+  const consumable = onSale.filter(p => spent.includes(p.reward.params.asset_id)), lasting = onSale.find(p => !consumable.includes(p))
+  if (consumable.length) {
     if (kit.hooks.skip?.short) kit.note('没有核对缺币购买：' + kit.hooks.skip.short)
     else await shortage(kit, onSale, open)
   }
 
   const a = await kit.enter(await kit.phone())
   await open(a)
-  const consumable = await consumes(a)
-  const lasting = onSale.find(p => !consumable.includes(p.product_id))
 
   if (lasting) {
     const id = lasting.product_id
@@ -88,7 +87,7 @@ export default async function shop(kit) {
   } else kit.note('没有永久商品')
 
   if (consumable.length) {
-    const id = consumable[0], ledger = () => kit.hooks.ledger?.(a, kit)
+    const id = consumable[0].product_id, ledger = () => kit.hooks.ledger?.(a, kit)
     const before = await ledger()
     await buy(a, id, 'confirm')
     await settled(a, id)
