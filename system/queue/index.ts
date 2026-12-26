@@ -15,7 +15,7 @@ import { ceiling } from './ramp.ts'
 import { createRunner, day, serve, strainOf } from './run.ts'
 import { openStore, unfinished, type Config, type Item, type Options, type Store } from './store.ts'
 
-const defaults = ():Config => ({max:ceiling,daily:30,memory:32,load:availableParallelism()})
+const defaults = ():Config => ({max:ceiling,publish:6,daily:null,memory:32,load:availableParallelism()})
 const command = 'npm run -s v4 -- '
 
 function number(name:string, value:string|undefined, min:number, max:number) {
@@ -70,11 +70,12 @@ function report(library:string, store:Store) {
   for (const i of items) counts[i.state] = (counts[i.state] ?? 0)+1
   return {
     running:!!pid,pid:pid || undefined,paused:store.paused(),strain:strainOf(g,config),
+    ...(memory?.coverAt && memory.coverAt>now ? {coverAt:new Date(memory.coverAt).toISOString()} : {}),
     level:memory?.ramp.level,...(pid && !store.paused() && memory?.hold ? {hold:memory.hold} : {}),config,machine:{freeGB:Math.round(g.freeGB),load:Math.round(g.load*10)/10},
     counts,submittedToday:items.filter(i => i.publish?.day===day(now)).length,
     making:of('starting','making').map(i => ({item:i.id,gameId:i.gameId,pid:i.gameId && writer(join(library,i.gameId)) || undefined,minutes:Math.round((now-(i.startedAt ?? now))/60000),usage:i.usage})),
     attention:of('held','failed').map(i => ({item:i.id,gameId:i.gameId,state:i.state,problem:i.problem,input:i.gameId ? undefined : i.input,
-      next:i.state==='held' && !i.publish ? command+'play '+i.gameId : i.state==='held' ? command+'status '+i.gameId : command+'queue retry '+i.id})),
+      next:i.state==='failed' || i.cover ? command+'queue retry '+i.id : command+(i.publish ? 'status ' : 'play ')+i.gameId})),
     ...(untagged.length ? {untagged} : {}),
     changes:memory?.ramp.history.slice(-5),
     ...(pid || !items.some(unfinished) ? {} : {next:command+'queue run --detach'}),
@@ -98,9 +99,10 @@ async function detach(store:Store) {
 
 async function run(library:string, store:Store, args:string[], signal:AbortSignal, log:Report) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{detach:{type:'boolean'},
-    max:{type:'string'},daily:{type:'string'},memory:{type:'string'},load:{type:'string'}}})
+    max:{type:'string'},publish:{type:'string'},daily:{type:'string'},memory:{type:'string'},load:{type:'string'}}})
   if (positionals.length) throw new Error('queue run 不接受其他参数')
-  const change = {...number('max',values.max,1,ceiling),...number('daily',values.daily,0,1000),
+  const change = {...number('max',values.max,1,ceiling),...number('publish',values.publish,1,20),
+    ...(values.daily==='none' ? {daily:null} : number('daily',values.daily,0,1000)),
     ...number('memory',values.memory,4,1024),...number('load',values.load,1,1024)}
   store.ready()
   store.configure(change)
@@ -119,7 +121,7 @@ async function ask(library:string, store:Store, op:'drop'|'retry', ids:string[])
   const known = new Map(store.list().map(i => [i.id,i]))
   if (!ids.length) throw new Error('请给出队列条目号，用 queue status 查看')
   for (const id of ids) if (!known.has(id)) throw new Error('队列里没有条目 '+id)
-  const allowed = op==='drop' ? ['waiting','starting','making','retry','signed','held','failed'] : ['held','failed','dropped']
+  const allowed = op==='drop' ? ['waiting','starting','making','retry','signed','covering','held','failed'] : ['held','failed','dropped']
   for (const id of ids) if (!allowed.includes(known.get(id)!.state)) throw new Error('条目 '+id+' 当前是 '+known.get(id)!.state+'，不能'+(op==='drop' ? '移出' : '重试'))
   for (const item of ids) store.request({op,item})
   if (!writer(store.dir)) {

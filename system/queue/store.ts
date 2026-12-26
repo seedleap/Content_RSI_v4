@@ -6,26 +6,29 @@ import { join } from 'node:path'
 import { readJSON, writeJSON } from '../workshop/files.ts'
 import type { Ramp } from './ramp.ts'
 
-// waiting 待制作　starting 正在派发　making 制作中　retry 待续办　signed 已签收待发布　publishing 发布中
-// live 已双号公开　done 仅本地，已完成　held 要人工处理　failed 制作失败　dropped 已移出队列
-export type State = 'waiting'|'starting'|'making'|'retry'|'signed'|'publishing'|'live'|'done'|'held'|'failed'|'dropped'
+// waiting 待制作　starting 正在派发　making 制作中　retry 待续办　signed 已签收，待画封面或待发布
+// covering 封面绘制中　publishing 发布中　live 已双号公开　done 仅本地，已完成　held 要人工处理　failed 制作失败　dropped 已移出队列
+export type State = 'waiting'|'starting'|'making'|'retry'|'signed'|'covering'|'publishing'|'live'|'done'|'held'|'failed'|'dropped'
 export type Options = {localOnly?:true, blind?:true, iap?:true, noTag?:true}
 export type Item = {
   id:string, input:string, options:Options, addedAt:string, state:State, gameId?:string, problem?:string,
   // retries 已自动续办的次数，nextAt 之前不再派发。
   retries:number, nextAt?:number, startedAt?:number, signedAt?:number,
+  // 封面没画成的次数，画成后清掉。
+  cover?:{tries:number},
   // stuck 首发中断、等待核对后续办的起始时间。
   publish?:{day?:string, since:number, tries:number, stuck?:number},
   usage?:{memoryMB:number, cores:number}, turns?:Record<string,number>, late?:number,
 }
-export type Config = {max:number, daily:number, memory:number, load:number}
+// publish 是同时发布的款数，画封面另按同样的款数进行。daily 为 null 时每天不限量。
+export type Config = {max:number, publish:number, daily:number|null, memory:number, load:number}
 // limit 由队列自己恢复：到 nextAt 放一款试跑，probe 是正在试跑的条目。另两种等人处理。
 export type Pause = {at:string, kind:'user'|'failures'|'limit', reason:string, nextAt?:string, probe?:{item:string, at:string}}
 export type Request = {op:'drop'|'retry', item:string}
-// hold 是这一轮没有再开新作的原因。
-export type Memory = {ramp:Ramp, fails:{make:number, publish:number}, hold?:string}
+// hold 是这一轮没有再开新作的原因。coverAt 之前不再画封面，封面的模型用量到顶时才有。
+export type Memory = {ramp:Ramp, fails:{make:number, publish:number}, hold?:string, coverAt?:number}
 
-export const unfinished = (item:Item) => ['waiting','starting','making','retry','signed','publishing'].includes(item.state)
+export const unfinished = (item:Item) => ['waiting','starting','making','retry','signed','covering','publishing'].includes(item.state)
 
 export function openStore(library:string, defaults:Config) {
   const dir = join(library,'.queue'), items = join(dir,'items'), requests = join(dir,'requests')
