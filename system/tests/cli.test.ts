@@ -63,6 +63,13 @@ test('the CLI exposes its operations and rejects unsupported options before crea
   cli(1,'queue','start')
   cli(1,'tidy','..')
   cli(1,'publish',id,'--target','prod')
+  assert.match(cli(1,'make',url,'--id',id,'--local-only','--staging-only').stderr,/--local-only 与 --staging-only 只能选一个/)
+  assert.match(cli(1,'make',url,'--id',id,'--card','card.json','--staging-only').stderr,/--card 与 --staging-only 不能同用/)
+  assert.match(cli(1,'publish',id,'--staging-only','--prod').stderr,/--staging-only 与 --prod 只能选一个/)
+  // 转正式号只有 publish 一个入口。
+  for (const verb of ['make','resume','check','status']) cli(1,verb,verb==='make' ? url : id,'--prod')
+  cli(1,'queue','add',url,'--prod')
+  cli(1,'resume',id,'--staging-only','--staging-only')
   cli(1,'blind',id)
   cli(1,'resume',id,'--local-only')
   cli(1,'resume',id,'--detach','--local-only')

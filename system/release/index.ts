@@ -15,6 +15,7 @@ import { releaseTags } from './revs.ts'
 import { checkTrialMarker } from '../trial-marker.ts'
 import { productionReader, type Readiness } from './readiness.ts'
 import { deliveryParent } from './parent.ts'
+import { markPassed, passedAt, separable } from './tested.ts'
 
 export type Product = Snapshot & {
   gameId:string; dir:string; candidate?:string; listing?:Listing; listingDigest?:string; cover?:Buffer; coverDigest?:string
@@ -261,11 +262,14 @@ export async function publishTarget(product:Product, target:Target, account:{hom
         reset()
         copySource(input,source)
         assertDigest(source,digest)
-        await heavy(dirname(gameDir),signal,report,()=>build(source))
+        const shared=separable(source), before=shared ? passedAt(gameDir,product) : undefined
+        if(before)report('沿用本成品 '+before+' 通过的类型检查和测试，只重新构建')
+        await heavy(dirname(gameDir),signal,report,()=>build(source,!!before))
         checkTrialMarker(source,tags)
         if(tags && existsSync(join(source,'src/events.ts')))checkBundle(source,[tags.VITE_RSI_PUBLICATION_REV])
         assertDigest(source,digest)
         check(!lstatSync(join(source,'.loopit'),{throwIfNoEntry:false}),'构建后存在意外的项目绑定')
+        if(shared && !before)markPassed(gameDir,product)
       } catch(e) {
         // 此时尚未向平台写入。只追加失败事件，不覆盖上一版绑定。
         append({...state,status:'failed',checkedAt:new Date().toISOString(),diagnostic:diagnosticOf(e)??validationDiagnostic(state.step,e)})

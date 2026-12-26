@@ -25,6 +25,8 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 | 给链接或本地视频做新作（默认） | `npm run -s v4 -- make '<公开测评链接或本地视频路径>'`。每次新建一款，验收通过后默认双号公开 |
 | 一次给出多条链接或视频，或要求批量、排队制作 | 按下文「批量队列」处理，不逐条 `make` |
 | 仅本地、仅试玩或暂不发布 | 追加 `--local-only` |
+| 只发测试号 | 新作追加 `--staging-only`，`make` 和 `queue add` 都可用。已签收的用 `npm run -s v4 -- publish <编号> --staging-only`，没做完的用 `npm run -s v4 -- resume <编号> --staging-only --detach`，队列条目用 `npm run -s v4 -- queue retry <条目> --staging-only`。选择写进作品档案，之后不用重复。发过正式号的不能改 |
+| 用户明确要求把仅测试号的作品发到正式号 | `npm run -s v4 -- publish <编号> --prod`。只按用户点名的编号执行，不因测试号已公开就自行转正式号 |
 | 用户要求一步到位、合并制作或直接在底座上做 | 追加 `--merged`。用户没提时不加，默认走两轮。选择在建档时固定，之后不能更改 |
 | 用户要求对比两种制作方式 | 用同一条链接分别 `make` 两次，其中一次加 `--merged`。两次默认都会公开，先问用户是否都加 `--local-only` |
 | 用户要求盲玩 | 追加 `--blind`。默认不盲玩，用户明确说不要时可追加 `--no-blind`，两者不能同用。选择在建档时固定，之后不能更改 |
@@ -45,7 +47,7 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 1. **制作**　同一个 Claude Opus 5.6 xhigh 制作会话参考视频，首轮直接做出局域网联机的游戏原型，封存后接入 Loopit 底座。链接模式看不到测评画面就停止。本地视频由工坊复制进首轮目录，不走网页试看和观看记录检查，封存时排除参考视频。加 `--merged` 时首轮直接在底座上做完，没有单独的接入，其余步骤相同。
 2. **盲玩（默认跳过）**　仅加 `--blind` 时进行。接入后另开一个全新 Opus 5.6 xhigh 会话试玩运行中的游戏，报告和试玩会话 ID 交回原会话，由它自主决定是否优化。只盲玩一次。
 3. **验收**　工坊在临时副本检查底座固定文件、构建、官方房间检查、双端同房和首个核心操作回放。默认开启内购，另核对商品表和接线，`--no-iap` 的作品不允许自带商品表。购买只在本机模拟平台自测，真实扣币和到账列为未验证。失败由原会话返修一次，仍失败就留档退出。每次返修前自动留快照，用户要求时可按原编号继续返修，每条命令最多一次。
-4. **发布**　默认在验收通过且首个核心操作已证实后，固定一张 AI 封面，先发测试号，确认公开后再发正式号。`--local-only` 停在本地验收。
+4. **发布**　默认在验收通过且首个核心操作已证实后，固定一张 AI 封面，先发测试号，确认公开后再发正式号。`--local-only` 停在本地验收，`--staging-only` 停在测试号公开。两端共用同一成品的一次测试结果。
 
 链接模式的 `make` 先用工坊自己的后台 Chrome 试看测评。试看失败或缺少官方房间检查工具时，在新建作品前停止，直接报告原因。B 站未登录但能播放时会提示并继续。通过检查后会调用模型，可能运行很久。
 
@@ -53,7 +55,7 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 
 新作从新开的会话派发，不在做过仓库开发或其他长任务的会话里派发。等待期间每次调用都会重读整段对话，对话越长越费。
 
-1. **派发**　`npm run -s v4 -- make '<公开测评链接或本地视频路径>' --detach`，按意图追加 `--local-only`、`--merged`、`--blind`、`--card` 或 `--no-iap`。命令完成建档就返回一行 JSON，含 `gameId`、`pid`、`seq` 和下一步的 `wait` 命令。制作在后台继续，本次调用结束、工具超时或会话断开都不影响它。把编号告诉用户。返回的 `running` 为 false 时制作没有启动，按 `problem` 报告。
+1. **派发**　`npm run -s v4 -- make '<公开测评链接或本地视频路径>' --detach`，按意图追加 `--local-only`、`--staging-only`、`--merged`、`--blind`、`--card` 或 `--no-iap`。命令完成建档就返回一行 JSON，含 `gameId`、`pid`、`seq` 和下一步的 `wait` 命令。制作在后台继续，本次调用结束、工具超时或会话断开都不影响它。把编号告诉用户。返回的 `running` 为 false 时制作没有启动，按 `problem` 报告。
 2. **等待**　`npm run -s v4 -- wait <编号> --after <序号>`，序号用上一次返回的 `seq`。命令只读，期间不输出，有新的关键节点或制作结束才返回。
    - `milestones` 里的每个节点向用户简报一句，用它的 `text`，带 `problem` 时一并说。说完用新的 `seq` 接着等，不停下来问用户。
    - 关键节点依次是原型封存、接入完成、验收未通过转返修、返修完成和签收，另有受阻、中断、验收未通过，以及同一报错出现在多款作品上而没有派返修。一步到位的作品没有接入完成这个节点，封存后直接验收。开启盲玩时，接入完成后还有盲玩结束和原会话处理盲玩反馈。发布没有单独的节点，结果在结束时一起给出。
@@ -65,7 +67,7 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 
 结束后按 `result` 报告：
 
-- **编号与结果**　`status`、`publication`（`live` 双号已公开，`local-only` 本地已验收，`incomplete` 发布未完成），失败时附 `problem`。返修过的附次数 `repairs`。有 `merged` 字段的是一步到位，没有的是两轮。
+- **编号与结果**　`status`、`publication`（`live` 双号已公开，`staging-live` 仅测试号已公开、正式号没有发，`local-only` 本地已验收，`incomplete` 发布未完成），失败时附 `problem`。返修过的附次数 `repairs`。有 `merged` 字段的是一步到位，没有的是两轮。
 - **试玩方式**　`play` 字段给出的命令。
 - **验收范围**　分列 `acceptance.tool`（工坊实测）、`acceptance.self`（会话自报）和 `acceptance.unverified`（未验证）。`acceptance.evidence.core` 为 `verified` 才算证实首个核心操作，`acceptance.evidence.share` 为 `verified` 才算通过未登录分享页。
 - **盲玩**　仅开启盲玩的作品有，没有 `blind` 字段时不用提。`blind.status`（`played` 已盲玩，`skipped` 游戏未能打开而未盲玩）、`blind.changed`（原会话是否据报告改动了作品）和 `blind.report` 报告路径。盲玩是试玩反馈，不计入验收范围。
@@ -78,10 +80,10 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 
 ## 批量队列
 
-1. **加入**　`npm run -s v4 -- queue add '<链接或视频>' '<链接或视频>'`，条目多时用 `npm run -s v4 -- queue add --file '<清单路径>'`，每行一条。按意图追加 `--local-only`、`--blind`、`--no-iap` 或 `--no-tag`，对这次加入的全部条目生效。队列暂不支持 `--merged`，用户要求一步到位时逐条 `make`。没有 `--local-only` 时，验收通过后会自动双号公开，默认开启的内购商品一并真实上架。
+1. **加入**　`npm run -s v4 -- queue add '<链接或视频>' '<链接或视频>'`，条目多时用 `npm run -s v4 -- queue add --file '<清单路径>'`，每行一条。按意图追加 `--local-only`、`--staging-only`、`--blind`、`--no-iap` 或 `--no-tag`，对这次加入的全部条目生效。队列暂不支持 `--merged`，用户要求一步到位时逐条 `make`。没有 `--local-only` 或 `--staging-only` 时，验收通过后会自动双号公开，默认开启的内购商品一并真实上架。
 2. **运行**　返回里有 `next` 时执行 `npm run -s v4 -- queue run --detach`。同时款数由机器决定，从 3 款起步，有余量就每十分钟加 2 款，吃紧就减，最多 30 款。签收后先画封面，再先测试号后正式号发布，默认同时发 6 款，每天不限量。用户指定时用 `--max`、`--publish`（同时发布的款数，最多 20）、`--daily`（每天最多发布的款数，`none` 为不限）、`--memory` 和 `--load` 调整。
-3. **报告**　告诉用户加入的条目数和跳过的重复输入，然后结束，不逐款等待。用户询问时运行一次 `npm run -s v4 -- queue status`，报告 `counts`、`making`、`paused` 和 `attention`，后者附原因和 `next`。有 `hold` 时说明现在为什么没有再开一款。有 `coverAt` 时说明画封面的模型用量到顶，到这个时间自动接着画，不用处理。有 `untagged` 时说明这些作品已公开、标签待补交，同样附原因和 `next`。
-4. **处理**　`paused` 有值时先说明 `reason`。`kind` 是 `limit` 时队列会在 `nextAt` 自动试跑并恢复，不用处理。其余等用户确认已处理后再执行 `npm run -s v4 -- queue run --detach`。电脑重启后同样执行这条接着跑。重试条目用 `npm run -s v4 -- queue retry <条目>`，移出用 `npm run -s v4 -- queue drop <条目>`，用户要求暂停时用 `npm run -s v4 -- queue pause`。
+3. **报告**　告诉用户加入的条目数和跳过的重复输入，然后结束，不逐款等待。用户询问时运行一次 `npm run -s v4 -- queue status`，报告 `counts`、`making`、`paused` 和 `attention`，后者附原因和 `next`。有 `hold` 时说明现在为什么没有再开一款。有 `coverAt` 时说明画封面的模型用量到顶，到这个时间自动接着画，不用处理。有 `staged` 时说明这些作品只公开到测试号，转不转正式号由用户决定。有 `untagged` 时说明这些作品已公开、标签待补交，同样附原因和 `next`。
+4. **处理**　`paused` 有值时先说明 `reason`。`kind` 是 `limit` 时队列会在 `nextAt` 自动试跑并恢复，不用处理。其余等用户确认已处理后再执行 `npm run -s v4 -- queue run --detach`。电脑重启后同样执行这条接着跑。重试条目用 `npm run -s v4 -- queue retry <条目>`，移出用 `npm run -s v4 -- queue drop <条目>`。带 `--staging-only` 时提示队列还是旧版本，就把原因告诉用户，经同意后按提示重启队列再试，不改用不带选项的命令。用户要求暂停时用 `npm run -s v4 -- queue pause`。
 
 队列里的作品由队列续办和发布，不另起 `make` 或 `resume`。
 

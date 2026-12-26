@@ -1,12 +1,14 @@
 // queue 子命令。
 import { spawn } from 'node:child_process'
-import { closeSync, openSync, readFileSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { recoverLock, withLock } from '../workshop/files.ts'
 import { localVideo, reviewLink } from '../workshop/game.ts'
+import { latest } from '../release/index.ts'
+import { readGame } from '../workshop/ledger.ts'
 import { writer } from '../workshop/progress.ts'
 import type { Report } from '../workshop/runtime.ts'
 import { readTag } from '../recommend/tag.ts'
@@ -25,11 +27,20 @@ function number(name:string, value:string|undefined, min:number, max:number) {
   return {[name]:n}
 }
 
+// 队列进程一直用启动时的代码。更新仓库后没有重启的，不认识仅测试号，会照旧双号发布。
+function ensureStagingOnly(store:Store) {
+  const pid = writer(store.dir)
+  if (pid && !store.memory()?.stagingOnly) throw new Error('正在运行的队列（进程 '+pid+'）还是旧版本，不认识仅测试号，会照旧发到正式号。'+
+    '请先用 kill -TERM '+pid+' 停止它，再运行 '+command+'queue run --detach，然后重试。在途制作不受影响')
+}
+
 // 先核对全部输入再入队。有一条不对就一条也不加，改好后可以整份重来。
 function add(store:Store, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{file:{type:'string'},
-    'local-only':{type:'boolean'},blind:{type:'boolean'},iap:{type:'boolean'},'no-iap':{type:'boolean'},'no-tag':{type:'boolean'}}})
+    'local-only':{type:'boolean'},'staging-only':{type:'boolean'},blind:{type:'boolean'},iap:{type:'boolean'},'no-iap':{type:'boolean'},'no-tag':{type:'boolean'}}})
   if (values.iap && values['no-iap']) throw new Error('--iap 与 --no-iap 只能选一个')
+  if (values['local-only'] && values['staging-only']) throw new Error('--local-only 与 --staging-only 只能选一个')
+  if (values['staging-only']) ensureStagingOnly(store)
   const from = process.env.INIT_CWD || process.cwd()
   const listed = values.file===undefined ? [] : readFileSync(resolve(from,values.file),'utf8').split(/\r?\n/)
     .map(line => line.trim()).filter(line => line && !line.startsWith('#'))
@@ -43,10 +54,13 @@ function add(store:Store, args:string[]) {
     } catch (e) { wrong.push(raw.slice(0,120)+'：'+(e as Error).message); return [] }
   })
   if (wrong.length) throw new Error('有 '+wrong.length+' 条输入不可用，全部未加入。'+wrong.slice(0,5).join('；'))
-  const options:Options = {...(values['local-only'] ? {localOnly:true} : {}),...(values.blind ? {blind:true} : {}),...(values['no-iap'] ? {} : {iap:true}),
+  const options:Options = {...(values['local-only'] ? {localOnly:true} : {}),...(values['staging-only'] ? {stagingOnly:true} : {}),...(values.blind ? {blind:true} : {}),...(values['no-iap'] ? {} : {iap:true}),
     ...(values['no-tag'] ? {noTag:true} : {})}
   // 重复执行同一条 add 不会重做，还没做完的相同输入跳过。
-  const pending = new Set(store.list().filter(unfinished).map(item => item.input))
+  const waiting = store.list().filter(unfinished), pending = new Set(waiting.map(item => item.input))
+  // 跳过的条目沿用原来的选择。原来要双号公开的不能当成已经改为仅测试号。
+  const both = !options.stagingOnly ? [] : waiting.filter(item => ready.includes(item.input) && !item.options.stagingOnly && !item.options.localOnly)
+  if (both.length) throw new Error('条目 '+both.map(item => item.id).join('、')+' 是相同的输入，加入时没有选仅测试号，全部未加入。请先处理原条目')
   const added:string[] = [], skipped:string[] = [], at = new Date().toISOString()
   for (const input of ready) {
     if (pending.has(input)) { skipped.push(input); continue }
@@ -77,6 +91,8 @@ function report(library:string, store:Store) {
     attention:of('held','failed').map(i => ({item:i.id,gameId:i.gameId,state:i.state,problem:i.problem,input:i.gameId ? undefined : i.input,
       next:i.state==='failed' || i.cover ? command+'queue retry '+i.id : command+(i.publish ? 'status ' : 'play ')+i.gameId})),
     ...(untagged.length ? {untagged} : {}),
+    // 仅测试号已公开，转不转正式号由用户决定，不给 next。
+    ...(of('staged').length ? {staged:of('staged').map(i => ({item:i.id,gameId:i.gameId}))} : {}),
     changes:memory?.ramp.history.slice(-5),
     ...(pid || !items.some(unfinished) ? {} : {next:command+'queue run --detach'}),
   }
@@ -117,13 +133,26 @@ async function run(library:string, store:Store, args:string[], signal:AbortSigna
 }
 
 // 队列在运行时交给它处理，没在运行就当场改。
-async function ask(library:string, store:Store, op:'drop'|'retry', ids:string[]) {
+async function ask(library:string, store:Store, op:'drop'|'retry', args:string[]) {
+  const {values,positionals:ids} = parseArgs({args,allowPositionals:true,options:op==='retry' ? {'staging-only':{type:'boolean'}} : {}})
+  const stagingOnly = 'staging-only' in values
   const known = new Map(store.list().map(i => [i.id,i]))
   if (!ids.length) throw new Error('请给出队列条目号，用 queue status 查看')
   for (const id of ids) if (!known.has(id)) throw new Error('队列里没有条目 '+id)
   const allowed = op==='drop' ? ['waiting','starting','making','retry','signed','covering','held','failed'] : ['held','failed','dropped']
   for (const id of ids) if (!allowed.includes(known.get(id)!.state)) throw new Error('条目 '+id+' 当前是 '+known.get(id)!.state+'，不能'+(op==='drop' ? '移出' : '重试'))
-  for (const item of ids) store.request({op,item})
+  if (stagingOnly) {
+    ensureStagingOnly(store)
+    for (const id of ids) {
+      const {options,gameId} = known.get(id)!
+      if (options.localOnly) throw new Error('条目 '+id+' 只做本地成品，签收后用 publish 加 --staging-only')
+      const dir = gameId && join(library,gameId)
+      if (!dir || !existsSync(dir)) continue
+      if (latest(dir,'prod')) throw new Error('条目 '+id+' 的正式号已有发布记录，不能改为仅测试号')
+      if (readGame(dir).stagingOnly===false) throw new Error('条目 '+id+' 已用 publish --prod 转正式号，要改回请用 publish '+gameId+' --staging-only')
+    }
+  }
+  for (const item of ids) store.request({op,item,...(stagingOnly ? {stagingOnly:true as const} : {})})
   if (!writer(store.dir)) {
     recoverLock(store.dir)
     await withLock(store.dir,async () => createRunner(library,store,

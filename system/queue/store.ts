@@ -7,9 +7,9 @@ import { readJSON, writeJSON } from '../workshop/files.ts'
 import type { Ramp } from './ramp.ts'
 
 // waiting 待制作　starting 正在派发　making 制作中　retry 待续办　signed 已签收，待画封面或待发布
-// covering 封面绘制中　publishing 发布中　live 已双号公开　done 仅本地，已完成　held 要人工处理　failed 制作失败　dropped 已移出队列
-export type State = 'waiting'|'starting'|'making'|'retry'|'signed'|'covering'|'publishing'|'live'|'done'|'held'|'failed'|'dropped'
-export type Options = {localOnly?:true, blind?:true, iap?:true, noTag?:true}
+// covering 封面绘制中　publishing 发布中　live 已双号公开　staged 仅测试号，已公开　done 仅本地，已完成　held 要人工处理　failed 制作失败　dropped 已移出队列
+export type State = 'waiting'|'starting'|'making'|'retry'|'signed'|'covering'|'publishing'|'live'|'staged'|'done'|'held'|'failed'|'dropped'
+export type Options = {localOnly?:true, stagingOnly?:true, blind?:true, iap?:true, noTag?:true}
 export type Item = {
   id:string, input:string, options:Options, addedAt:string, state:State, gameId?:string, problem?:string,
   // retries 已自动续办的次数，nextAt 之前不再派发。
@@ -24,9 +24,11 @@ export type Item = {
 export type Config = {max:number, publish:number, daily:number|null, memory:number, load:number}
 // limit 由队列自己恢复：到 nextAt 放一款试跑，probe 是正在试跑的条目。另两种等人处理。
 export type Pause = {at:string, kind:'user'|'failures'|'limit', reason:string, nextAt?:string, probe?:{item:string, at:string}}
-export type Request = {op:'drop'|'retry', item:string}
+export type Request = {op:'drop'|'retry', item:string, stagingOnly?:true}
 // hold 是这一轮没有再开新作的原因。coverAt 之前不再画封面，封面的模型用量到顶时才有。
-export type Memory = {ramp:Ramp, fails:{make:number, publish:number}, hold?:string, coverAt?:number}
+export type Memory = {ramp:Ramp, fails:{make:number, publish:number}, hold?:string, coverAt?:number,
+  // 写下这份记录的队列进程认得仅测试号。更新仓库后，还没重启的旧进程不会写它。
+  stagingOnly?:true}
 
 export const unfinished = (item:Item) => ['waiting','starting','making','retry','signed','covering','publishing'].includes(item.state)
 

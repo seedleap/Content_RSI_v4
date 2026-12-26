@@ -129,7 +129,7 @@ export function commands(home:string, temp:string, signal?:AbortSignal, binary=p
   tags?:ReleaseTags, options?:{optionalServer?:boolean;report?:(message:string)=>void}) {
   if(binary!==undefined) check(isAbsolute(binary),'CONTENT_RSI_V4_LOOPIT_BIN 必须是可执行文件的绝对路径')
   const env={...tags,PATH:process.env.PATH, LANG:process.env.LANG, HOME:temp, CI:'true', TMPDIR:process.env.TMPDIR}
-  async function run(cwd:string, tool:'pnpm'|'loopit', args:string[]) {
+  async function run(cwd:string, tool:'pnpm'|'loopit', args:string[], extra?:Record<string,string>) {
     let releaseProject:string|undefined
     if(tool==='loopit'&&args[0]==='release'){
       try{releaseProject=project(cwd).projectId}catch{} // Optional, never confer authority.
@@ -143,7 +143,7 @@ export function commands(home:string, temp:string, signal?:AbortSignal, binary=p
       stop.throwIfAborted()
       result=await exec(tool==='loopit' && binary ? binary : tool,args,{
         cwd, signal:stop, env:tool==='loopit' ? {...env,...(dock ? {PATH:dock.path} : {}),LOOPIT_HOME:home,LOOPIT_NO_BROWSER:'1'}
-          : args[0]==='install' ? {...env,...installEnv()} : env,
+          : args[0]==='install' ? {...env,...installEnv()} : {...env,...extra},
         encoding:'utf8', maxBuffer:8*1024*1024, killSignal:'SIGKILL'
       })
     } catch (e) {
@@ -165,13 +165,14 @@ export function commands(home:string, temp:string, signal?:AbortSignal, binary=p
     return result.stdout
   }
   return {
-    async build(cwd:string) {
+    // tested 表示同一成品已跑通构建前的检查和测试，pnpm 只跳过 prebuild，构建和入口检查照跑。
+    async build(cwd:string, tested=false) {
       const folders=options?.optionalServer && !existsSync(join(cwd,'server/package.json'))
         ? [cwd] : [cwd,join(cwd,'server')]
       for(const folder of folders) {
         await run(folder,'pnpm',['install','--prefer-offline','--frozen-lockfile','--prod=false'])
       }
-      await run(cwd,'pnpm',['run','build'])
+      await run(cwd,'pnpm',['run','build'],tested ? {npm_config_enable_pre_post_scripts:'false'} : undefined)
       regular(join(cwd,'dist/index.html'),'构建输出 dist/index.html')
     },
     call:(cwd:string, name:string,...args:string[]) => run(cwd,'loopit',[name,'--workspace',cwd,...args])

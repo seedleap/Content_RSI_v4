@@ -40,7 +40,7 @@ function setup(t:TestContext, config:Partial<Config> = {}) {
   const act = {
     make(args:string[]):{code:number,problem?:string} {
       const at = (name:string) => args[args.indexOf(name)+1]
-      create(library,args[1],actor,{id:at('--id'),queue:at('--queue'),localOnly:args.includes('--local-only')})
+      create(library,args[1],actor,{id:at('--id'),queue:at('--queue'),localOnly:args.includes('--local-only'),stagingOnly:args.includes('--staging-only')})
       busy(at('--id'))
       return {code:0}
     },
@@ -90,6 +90,7 @@ const stopped = (problem:string) => ({status:'blocked',resume:'npm run -s v4 -- 
 const released = (staging:string|null, prod:string|null, problem='') => ({...signed,publication:'incomplete',problem,
   releases:{staging:staging && {status:staging},prod:prod && {status:prod}}})
 const live = {...released('live','live'),publication:'live'}
+const staged = {...released('live',null),publication:'staging-live',stagingOnly:true}
 
 test('three games start one per round, and each finished one makes room for the next',async t => {
   const f = setup(t)
@@ -508,6 +509,125 @@ test('drop forgets an entry without stopping its game, and retry picks a failed 
   await f.ticks(3)
   assert.equal(f.item(2).state,'live')
   assert.equal(f.did('make').length,3)
+})
+
+// 真实命令把 --staging-only 写进作品档案，替身照做。
+function limit(dir:string, args:string[]) {
+  if (!args.includes('--staging-only')) return
+  const g = readGame(dir)
+  g.stagingOnly = true
+  logState(dir,g,'staging-only')
+}
+const receipts = (dir:string, ...targets:string[]) => {
+  const digest = 'a'.repeat(64), g = readGame(dir)
+  writeJSON(join(dir,'game.json'),{...g,current:{runId:'r',methodId:'m',digest}})
+  mkdirSync(join(dir,'releases'),{recursive:true})
+  for (const target of targets) writeJSON(join(dir,'releases',target+'.json'),{target,releaseId:target,profile:target,digest,status:'live'})
+}
+
+test('仅测试号的条目只发到测试号就结束，用户转正式号后才算双号公开',async t => {
+  const f = setup(t)
+  f.add(1,{stagingOnly:true})
+  f.add(1)
+  await f.ticks(2)
+  assert.ok(f.did('make')[0].includes('--staging-only'))
+  assert.ok(!f.did('make')[1].includes('--staging-only'))
+  const [id,both] = [1,2].map(n => f.item(n).gameId!)
+  assert.deepEqual([readGame(f.dir(id)).stagingOnly,readGame(f.dir(both)).stagingOnly],[true,undefined])
+  f.act.publish = args => { f.status.set(args[1],args[1]===id ? staged : live); return {code:0} }
+  f.end(1,signed)
+  f.end(2,signed)
+  await f.ticks(4)
+  assert.deepEqual(f.states(),['staged','live'])
+  assert.deepEqual(f.did('publish').find(c => c[1]===id),['publish',id],'档案已写好，不必再带')
+  assert.match(f.log.join('\n'),/条目 0001 .* 测试号已公开，按档案不发正式号/)
+  const report = async () => await queue(f.library,['status'],new AbortController().signal,() => {}) as {staged?:object[],attention:object[],counts:Record<string,number>}
+  const seen = await report()
+  assert.deepEqual([seen.staged,seen.attention,seen.counts],[[{item:'0001',gameId:id}],[],{staged:1,live:1}],'不给会发正式号的 next')
+  // 之后每轮都不再发布，直到人工转了正式号。
+  receipts(f.dir(id),'staging')
+  await f.ticks(3,11*minute)
+  assert.equal(f.did('publish').length,2)
+  assert.equal(f.item(1).state,'staged')
+  receipts(f.dir(id),'staging','prod')
+  await f.tick()
+  assert.equal(f.item(1).state,'live')
+  assert.equal((await report()).staged,undefined)
+})
+
+test('原来要双号公开的条目可以重试并改为仅测试号，写进档案之前都随命令带上',async t => {
+  const f = setup(t), signal = new AbortController().signal
+  const retry = (...args:string[]) => queue(f.library,['retry',...args],signal,() => {})
+  f.add(3)
+  await f.ticks(3)
+  const [signedId,failedId,localId] = [1,2,3].map(n => f.item(n).gameId!)
+  for (const n of [1,2,3]) f.store.request({op:'drop',item:'000'+n})
+  await f.tick()
+  assert.deepEqual(new Set(f.states()),new Set(['dropped']))
+  // 一款移出后才签收，一款返修后仍未通过。
+  f.end(1,signed)
+  const g = readGame(f.dir(failedId)), runs = join(f.dir(failedId),'runs',g.run.runId)
+  Object.assign(g.run,{phase:'integrate',repairs:1})
+  g.status = 'failed'
+  logState(f.dir(failedId),g,'failed')
+  mkdirSync(runs,{recursive:true})
+  writeFileSync(join(runs,'repair.md'),'ok')
+  f.end(2,{...stopped('返修后仍未通过'),status:'failed',repairs:1})
+  const resume = f.act.resume
+  f.act.resume = args => { limit(f.dir(args[1]),args); return resume(args) }
+  // 第一次发布没能写进档案，第二次仍带着选项。
+  let tries = 0
+  f.act.publish = args => {
+    if (args[1]===signedId && !tries++) { f.status.set(signedId,released(null,null,'此游戏有操作在进行')); return {code:1,problem:'此游戏有操作在进行'} }
+    limit(f.dir(args[1]),args)
+    f.status.set(args[1],readGame(f.dir(args[1])).stagingOnly ? staged : live)
+    return {code:0}
+  }
+  // 队列在运行时，请求由它取走处理。
+  writeJSON(join(f.store.dir,'.writer'),{pid:process.pid,token:'fake'})
+  await retry('0001','0002','--staging-only')
+  await f.ticks(4)
+  assert.deepEqual(f.did('resume'),[['resume',failedId,'--staging-only','--detach']])
+  f.end(2,signed)
+  await f.ticks(4,11*minute)
+  assert.deepEqual(f.states(),['staged','staged','dropped'])
+  assert.deepEqual(f.did('publish').filter(c => c[1]===signedId),[['publish',signedId,'--staging-only'],['publish',signedId,'--staging-only']])
+  assert.deepEqual(f.did('publish').filter(c => c[1]===failedId),[['publish',failedId]])
+
+  // 已有正式号回执、已由用户转正式号的，不能从队列改回。
+  receipts(f.dir(localId),'staging','prod')
+  await assert.rejects(retry('0003','--staging-only'),/正式号已有发布记录/)
+  rmSync(join(f.dir(localId),'releases'),{recursive:true})
+  writeJSON(join(f.dir(localId),'game.json'),{...readGame(f.dir(localId)),stagingOnly:false})
+  await assert.rejects(retry('0003','--staging-only'),/已用 publish --prod 转正式号/)
+  await assert.rejects(queue(f.library,['drop','0003','--staging-only'],signal,() => {}),/--staging-only/)
+  assert.equal(f.item(3).state,'dropped')
+})
+
+test('还没重启的旧队列不认识仅测试号，加入和重试都先拦下',async t => {
+  const f = setup(t), signal = new AbortController().signal
+  const add = (...args:string[]) => queue(f.library,['add',...args],signal,() => {})
+  f.add(1)
+  await f.tick()
+  f.store.request({op:'drop',item:'0001'})
+  await f.tick()
+  // 旧进程持有队列写锁，留下的记录里没有这一项。
+  const lock = join(f.store.dir,'.writer'), {stagingOnly:_,...old} = f.store.memory()!
+  writeJSON(lock,{pid:process.pid,token:'old'})
+  f.store.remember(old)
+  await assert.rejects(add(link(9),'--staging-only'),/还是旧版本.*会照旧发到正式号.*kill -TERM/)
+  await assert.rejects(queue(f.library,['retry','0001','--staging-only'],signal,() => {}),/还是旧版本/)
+  assert.deepEqual([f.store.list().length,f.item(1).state,f.store.take()],[1,'dropped',[]])
+  f.store.remember({...old,stagingOnly:true})
+  await add(link(9),'--staging-only')
+  assert.deepEqual(f.item(2).options,{stagingOnly:true,iap:true})
+  rmSync(lock)
+  await assert.rejects(add(link(8),'--staging-only','--local-only'),/只能选一个/)
+  // 相同的输入已在排队，而且当初要双号公开。
+  await add(link(7))
+  await assert.rejects(add(link(6),link(7),'--staging-only'),/条目 0003 是相同的输入/)
+  assert.equal(f.store.list().length,3)
+  assert.deepEqual((await add(link(9),'--staging-only') as {skipped:string[]}).skipped,[link(9)])
 })
 
 test('a usage limit tries one game every half hour and recovers by itself, unlike a pause made by a person',async t => {

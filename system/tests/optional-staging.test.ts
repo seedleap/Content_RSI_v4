@@ -225,8 +225,8 @@ test('autoRelease 在仅有 prod 回执时跳过 staging 账号校验且保留�
     const g = readJSON<Game>(join(dir, 'game.json'))
     const r = await autoRelease(dir, g, new AbortController().signal, () => {})
     assert.equal(r.staging, undefined)
-    assert.equal(r.prod.digest, base.digest)
-    assert.equal(r.prod.status, 'live')
+    assert.equal(r.prod?.digest, base.digest)
+    assert.equal(r.prod?.status, 'live')
   } finally {
     if (prev.g === undefined) delete process.env.CONTENT_RSI_V4_GAMES_DIR; else process.env.CONTENT_RSI_V4_GAMES_DIR = prev.g
     if (prev.p === undefined) delete process.env.CONTENT_RSI_V4_PROD_HOME; else process.env.CONTENT_RSI_V4_PROD_HOME = prev.p
