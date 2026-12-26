@@ -166,6 +166,14 @@ async function single(){
   assert.equal(game.gameId,gameId)
   assert.equal(game.status,'ready')
   assert.equal(game.repairs,1)
+  // 首次验收没过的现场：两台手机的截图和当时的状态，工坊和制作会话各一份。
+  const scene=join(home,'runs',readdirSync(join(home,'runs'))[0],'failed-1')
+  for(const file of ['summary.md','play.log','play-fail-1.jpg','play-fail-2.jpg']){
+    assert.ok(existsSync(join(scene,file)),file)
+    assert.ok(existsSync(join(home,'work/loopit/.screenshots/failed-1',file)),file)
+  }
+  assert.match(readFileSync(join(scene,'summary.md'),'utf8'),/首个核心操作回放未通过/)
+  assert.match(readFileSync(join(scene,'play.log'),'utf8'),/手机 2 \{"live":true/)
   // The copy the repair started from is still there, before the action was fixed.
   assert.deepEqual(game.snapshots,['repair-1'])
   assert.notEqual(digestSource(join(home,'snapshots','repair-1','loopit')),game.current.digest)

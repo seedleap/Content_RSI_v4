@@ -113,6 +113,12 @@ export const sceneDir = runs
 
 /** 这次没过的现场在工作副本里的位置，相对 loopit/。没放进去时没有。 */
 export const sceneOf = (e:unknown) => (e as {scene?:string})?.scene
+/** 换回快照会把 .screenshots 一起换掉。接着做中断的返修时，把说明里提到的那份现场放回去。 */
+export function putBack(dir:string, g:Game, name:string) {
+  const from = join(runs(dir,g),name), work = join(dir,'work/loopit')
+  if (!plain(from) || plain(join(work,'.screenshots',name))) return
+  put(readdirSync(from).filter(file => file!=='scene.json').map(file => join(from,file)),realDir(work,'.screenshots',name))
+}
 /** 上次因同一报错太多而停下，还没有人决定。 */
 export const heldBack = (dir:string, g:Game) => g.status==='failed' && latest(runs(dir,g))?.held===true
 

@@ -14,6 +14,7 @@ import { progress } from '../workshop/progress.ts'
 import { needsDecision, resumeTurns } from '../workshop/resume.ts'
 import { late, SetupError } from '../workshop/runtime.ts'
 import { failures, keyOf } from '../workshop/scene.ts'
+import { restoreSnapshot } from '../workshop/snapshot.ts'
 import { noteViewing } from '../review/record.ts'
 
 const thread = 'ab000000-1234-1234-1234-123456789abc'
@@ -75,6 +76,21 @@ test('every failed check keeps its own scene, and the repair is pointed at files
   const summary = readFileSync(join(copy,'failed-1/summary.md'),'utf8')
   for (const part of ['# 第 1 次验收没过','作品内容摘要','检查工具版本','本机负载','缺币购买的结果没有返回','- shop-fail-1.jpg']) assert.ok(summary.includes(part),part)
   assert.match(readGame(dir).problem!,/failed-2\/shop\.log/)
+})
+
+test('an interrupted repair resumed on a restored copy still finds the scene it is told about', async t => {
+  const {g,dir,copy,engine,prompts} = library(t)('one')
+  const drop = async (req:Request) => {
+    if (req.prompt.includes('在原接入范围内修复')) throw new Error('network down')
+    return engine(req)
+  }
+  await assert.rejects(runTurns(dir,g,signal,noop,drop,failing()),/network down/)
+  restoreSnapshot(dir,readGame(dir))
+  assert.ok(!existsSync(copy))
+  assert.equal((await resumeTurns(dir,readGame(dir),signal,noop,engine,passed)).status,'ready')
+  assert.match(prompts[0],/loopit\/\.screenshots\/failed-1\//)
+  assert.equal(readFileSync(join(copy,'failed-1/shop.log'),'utf8'),'这一次的日志')
+  assert.deepEqual(readdirSync(join(copy,'failed-1')),['shop-fail-1.jpg','shop.log','summary.md'])
 })
 
 test('a timed out attempt is kept before the retry, and a pass afterwards still signs', async t => {

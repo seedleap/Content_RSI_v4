@@ -10,7 +10,7 @@ import { reclaim, type Carried } from './processes.ts'
 import { openDraft } from './workspace.ts'
 import { keepSnapshot } from './snapshot.ts'
 import { RoomCheckError } from './roomCheck.ts'
-import { sceneOf, suspect } from './scene.ts'
+import { putBack, sceneOf, suspect } from './scene.ts'
 import { viewed } from '../review/record.ts'
 import { blindPlay, blindReport, readBlind, replyPrompt, saveBlind, type Launch } from '../blind/session.ts'
 import { invoke, supported } from './opus.ts'
@@ -55,6 +55,8 @@ function repairReason(dir:string,g:Game){
   // 当次现场的位置，以及哪一项像是检查工具的问题。没有这份文件时不提，免得指到别的旧文件上。
   const scene=reportFile(dir,g,'repair-scene')
   const lead=existsSync(scene) ? readFileSync(scene,'utf8').trim()+'\n\n' : ''
+  const named=/loopit\/\.screenshots\/(failed-\d+)\//.exec(lead)?.[1]
+  if(named)putBack(dir,g,named)
   return lead+(detail ? reason+'\n\n官方房间检查的报错摘录（已脱敏，路径相对 loopit/）：\n'+detail : reason)
 }
 
