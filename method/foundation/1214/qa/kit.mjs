@@ -3,11 +3,11 @@
 import assert from 'node:assert/strict'
 import { fork } from 'node:child_process'
 import { randomInt } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { bar, guestFrame, inside, project, sharePage, shareOrigin, shareUrl, wholePage } from './share-host.mjs'
+import { bar, guestFrame, inside, openGateway, project, sharePage, shareOrigin, shareUrl, wholePage } from './share-host.mjs'
 
 // 工坊签收和公开前用自己的这份工具核对作品副本，LP_QA_ROOT 指向那份副本。作品自己运行时不用设。
 export const root = process.env.LP_QA_ROOT ? resolve(process.env.LP_QA_ROOT) : dirname(dirname(fileURLToPath(import.meta.url)))
@@ -164,6 +164,8 @@ export async function open(name, hooks = {}, env = {}) {
       // 分享页在本机应答。平台域名里只放行静态资源，接口一律不访问。
       await context.route(url => /(^|\.)loopit\.(me|com\.cn)$/.test(url.hostname) && !url.hostname.startsWith('cdn'), route =>
         route.request().url().startsWith(shareOrigin + '/game/') ? route.fulfill({ contentType: 'text/html', body: sharePage({ game: server.url, uid }) }) : route.abort())
+      // 早期底座没有游客进房的处理，线上进不去，本机也没必要模拟网关，照旧直连本机房间。
+      if (existsSync(join(root, 'src/guestRoom.ts'))) await openGateway(context, server.endpoint)
       page.on('request', request => { const seen = /\/matchmake\/(\w+)\/([^/?]+)/.exec(request.url()); if (seen) rooms.push({ method: seen[1], target: seen[2] }) })
       pages.delete(page)
       pages.add(game)

@@ -12,7 +12,7 @@
 - **提示**　连接、读档和恢复的五语提示由底座统一处理。正式局用 `game.playState.notify(文案, 毫秒, 去重键)` 排队显示反馈，用 `explain(文案)` 短暂解释操作要求。`--lp-notice-y` 和 `--lp-notice-width` 可让出操作区。
 - **顶部胶囊与安全区**　背景铺满，两个 `data-lp-hud` 安全区同级，右上避开官方胶囊，不再整体减一行。胶囊固定占右上角 200×68 px，有刘海时从刘海下方算起，不随屏宽缩放。首页可能让游戏顶到屏幕最上沿，这时不发全屏事件，所以刘海和底栏一律用底座的 `--safe-top` 等四个变量避让，不要只在全屏时处理，也不要自己写 `env()` 或把它们改成 0。左上区高 60 px，宽为屏宽减 216 px，360 宽时只有 144 px，超出部分会被裁掉。弹窗不在安全区内时要自己让开胶囊，标题、内容和关闭按钮都放在它下方。只给短指引标 `data-lp-guide`，联网提示会临时隐藏它。
 - **昵称**　底座以空名字进房，RoomKit 读取 Loopit 昵称并同步到两端。作品不查资料、不调用 `setName`。
-- **浏览器分享页**　外部玩家不用登录，点开作品链接就随机匹配进房。那里没有官方胶囊，底座在它留出的位置放“邀请好友”按钮，给出带当前房间的链接，好友打开直接同房，并提示关闭页面后进度不保留。App 里不显示。胶囊的位置在哪里都不要占用。
+- **浏览器分享页**　外部玩家不用登录，点开作品链接就随机匹配进房，`src/guestRoom.ts` 负责让他们以游客身份入座。一直连不上时底座会如实提示，玩家可以继续试玩，后台照常重试。那里没有官方胶囊，底座在它留出的位置放“邀请好友”按钮，给出带当前房间的链接，好友打开直接同房，并提示关闭页面后进度不保留。App 里不显示。胶囊的位置在哪里都不要占用。
 - **清晰度**　`src/renderQuality.ts` 统一渲染倍率和抗锯齿，所有设备固定按 2 倍渲染，保留它和 main.tsx 里最先的导入。three.js 不必再设像素比，2D 画布和其他引擎按 `window.devicePixelRatio` 原值设后备尺寸，不要再封顶。Runtime 画布辅助传 `maxPixelRatio: 2`。帧率不足时精简模型、阴影和后处理，不降分辨率。
 
 ## 创作者接入
@@ -152,7 +152,7 @@ game.track('action_result', 'drop', { height })
 
 - `pnpm -s qa` 跑完底座的通用自测，`pnpm -s qa room layout` 只跑指定套件，`pnpm -s qa --list` 列出套件。每个套件用独立的本机房间和浏览器，终端只回一行结论。明细、截图和拼图在 `.screenshots/qa/`，这个目录不进封存。未通过时先看那一行，需要时再看 `<套件>.log` 和失败截图。
 - 通用套件只依赖底座的标记和事件，不含玩法假设，接入后不写任何代码就能跑。`core` 按 `data-lp-enter` 和 `data-lp-core` 真实触控，核对就绪、底座事件和首个核心操作只记一次，规则与工坊签收前的回放相同。`room` 让两台独立手机同房，核对互见昵称、刚进房断线回原座和离开后消失。`full` 按本作自定的人数核对满房、超员分房和满房断线回座。`share` 见下一条。`offline` 核对连不上和掉线时可练习、练习不记首操、恢复后回原房。`layout` 走五种语言、四档尺寸，每档核对卡片、沉浸首页和全屏，后两种模拟带刘海手机的安全区，每档尺寸出一张拼图，有问题的格子标红。DOM 按钮压到官方胶囊或伸进刘海算未通过。胶囊的位置画成虚线框，框内不应有文字和按钮，文字和画布自绘的内容要自己看图。DOM 控件的有效点击区不足 44×44 时在结论里提醒，不算未通过，画布自绘的按钮要自己核对。
-- `share` 是**公开前必须通过**的一套，签收时工坊会用自己的那份再跑一遍，没过就不能发布，也不能用 `skip` 跳过。两位没登录的玩家各用一个独立的浏览器，在本机的分享页替身里打开游戏：第一位走普通作品链接随机匹配，第二位走邀请按钮给出的房间链接。核对画面不是一片黑、两人同房、互相看见、跑通 `together`，再由一位新玩家完成首个核心操作。替身和线上分享页一样只提供匿名身份，房间接上本机云端替身，所以会一直等读档或等登录的作品在这里过不了。
+- `share` 是**公开前必须通过**的一套，签收时工坊会用自己的那份再跑一遍，没过就不能发布，也不能用 `skip` 跳过。两位没登录的玩家各用一个独立的浏览器，在本机的分享页替身里打开游戏：第一位走普通作品链接随机匹配，第二位走邀请按钮给出的房间链接。核对画面不是一片黑、两人同房、互相看见、跑通 `together`，再由一位新玩家完成首个核心操作。替身和线上分享页一样只提供匿名身份，房间网关也和线上一样拒绝分享页的旧游客票据，房间接上本机云端替身，所以会一直等读档或等登录的作品在这里过不了。
 - 开启内购的作品多一个 `shop` 套件，用法见 [guides/commerce.md](guides/commerce.md)。没开启时不会列出。
 - 本作专属的部分写在 `qa/game.mjs`，都是可选钩子。`loop` 在正式局完成一次核心循环，`practice` 在练习中做同样的操作，`ledger` 返回本人正式进度的可比较快照，`together` 核对两台同房手机之间的一次互动，`room` 和 `share` 都用它，**必须提供**，两台手机都刚进房，a 是英语，b 是中文，`screens` 列出首屏之外要核对五种语言的界面，`dom` 在界面由 DOM 绘制时开启按钮在屏内、可点、不溢出的检查，`shop` 打开商店，只在入口不是一次点按时需要，`short` 逐个打开余额不够时有花费按钮的界面，`skip` 写明原因后跳过确实不适用的套件。没有提供的钩子会在结论里写明哪一步没有核对。
 - 通用套件覆盖不到的玩法写成 `qa/own/<名字>.mjs`，默认导出 `async kit => {}`，用 `pnpm -s qa <名字>` 运行，和通用套件共用房间、日志和结论格式。拖牌、长按、双指组合、帧率、镜头和声音这类检查都放这里，写法和数量由本作决定。没有摇杆或角色的玩法不需要为套件补这些控件。
@@ -167,4 +167,4 @@ game.track('action_result', 'drop', { height })
 - 运行 pnpm install --frozen-lockfile、pnpm build、pnpm dev。pnpm dev 每次启动都换端口，以终端打印的地址为准。服务端规则不会热更新，改完要重启并重新打开页面。页面一直停在“重连中”，通常是开发服已停止或页面还是旧地址。
 - 由制作会话自测并写入 README：按住操作时转正式不跳位、不闪、不用重按，试玩动作中途读档成功，正式首操只记一次，本作的断线表现。只有房间人数、榜单或固定替身不算同房通过，要看到双方模型和昵称跟随、离开后一起消失。
 - 工坊会另开本地开发服回放首个核心操作，并在验收副本上运行部署使用的官方 check-room.mjs，检查数据库读写和双人房间，还会跑一遍 `share`，未通过不签收。遇到 saver_missing_flush，按提示核对退出路径写完该存档，复测离开、回座和换房后的进度。
-- 以下底座文件须与原版逐字节一致，验收逐个比对：src 下的 events.ts、useSession.ts、startupTiming.ts、trial-schema.ts、room-digest.ts、continuity.ts、prejoinPractice.ts、RoomNotice.tsx、presence.ts 和 room/ 全部文件，server 下的 game.ts、presence.ts、cloudSave.ts、cloudSave.test.ts、dev.mjs、room/ 全部文件和 shared/pose.ts，以及 backend/src/handler.ts、backend/dock.indexes.json、scripts/check-workshop.mjs。内购部分同样保持原版：src/commerce.ts、src/dock/ 的 index.ts 和 bootstrap.ts、server/commerce.ts、server/shared/purchases.ts、server/localDock.mjs、backend/src/commerce.ts、scripts/commerce.mjs、qa/suites/shop.mjs。本作自己的后端接口写在 backend/src/extend.ts，不能删除。首次验收发现改动时，工坊放回原版，由原会话把本作改动移到玩法文件。
+- 以下底座文件须与原版逐字节一致，验收逐个比对：src 下的 events.ts、useSession.ts、startupTiming.ts、trial-schema.ts、room-digest.ts、continuity.ts、prejoinPractice.ts、RoomNotice.tsx、presence.ts、guestRoom.ts 和 room/ 全部文件，server 下的 game.ts、presence.ts、cloudSave.ts、cloudSave.test.ts、dev.mjs、room/ 全部文件和 shared/pose.ts，以及 backend/src/handler.ts、backend/dock.indexes.json、scripts/check-workshop.mjs。内购部分同样保持原版：src/commerce.ts、src/dock/ 的 index.ts 和 bootstrap.ts、server/commerce.ts、server/shared/purchases.ts、server/localDock.mjs、backend/src/commerce.ts、scripts/commerce.mjs、qa/suites/shop.mjs。本作自己的后端接口写在 backend/src/extend.ts，不能删除。首次验收发现改动时，工坊放回原版，由原会话把本作改动移到玩法文件。

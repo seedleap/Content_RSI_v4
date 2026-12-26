@@ -104,7 +104,7 @@ function receipt(r?:Receipt) {
 
 // 区分工坊实测、制作会话自报和尚未验证的范围。旧作品没有证据记录时不列出。
 // 精简前签收的证据带 touch 字段，按当时的验收范围列出。
-function acceptance(g:Game) {
+function acceptance(dir:string, g:Game) {
   const e = evidenceOf(g)
   if (!e) return undefined
   const {digest:_, ...evidence} = e
@@ -117,8 +117,10 @@ function acceptance(g:Game) {
   else if (legacy) self.push('单指玩法声明')
   if (e.core==='verified') tool.push('首个核心操作')
   else unverified.unshift('首个核心操作')
-  if (e.share==='verified') tool.push('未登录分享页的启动、同房、互见和操作')
-  else unverified.push('未登录分享页')
+  // 旧底座的作品本机能过，线上的房间网关仍会拒绝分享页的游客票据。
+  const enters = existsSync(join(dir,'current/src/guestRoom.ts'))
+  if (e.share==='verified' && enters) tool.push('未登录分享页的启动、同房、互见和操作')
+  else unverified.push(e.share==='verified' ? '未登录玩家在线上进房（旧底座会停在连接中）' : '未登录分享页')
   if (g.iap) unverified.push('真实扣币和到账')
   return {evidence,tool,self,unverified}
 }
@@ -141,7 +143,7 @@ function summary(dir:string, g:Game) {
   const play = current ? 'npm run -s v4 -- play '+gameId : undefined
   const kept = snapshots(dir)
   const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,iap:g.iap,merged:g.merged,
-    problem,play,resume:hint(dir,g),snapshots:kept.length ? kept : undefined,acceptance:acceptance(g),blind:blindOf(dir,g),tag:tagOf(dir,g),...launchPaths(dir,g)}
+    problem,play,resume:hint(dir,g),snapshots:kept.length ? kept : undefined,acceptance:acceptance(dir,g),blind:blindOf(dir,g),tag:tagOf(dir,g),...launchPaths(dir,g)}
   try {
     const staging = latest(dir,'staging'), prod = latest(dir,'prod')
     const both = [staging,prod]

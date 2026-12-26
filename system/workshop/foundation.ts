@@ -18,7 +18,7 @@ export function checkFoundation(dir:string) {
 // 作品只改玩法文件，这些文件必须与底座逐字节一致。
 export const pinnedFiles = [
   'src/events.ts','src/useSession.ts','src/startupTiming.ts','src/trial-schema.ts','src/room-digest.ts',
-  'src/continuity.ts','src/prejoinPractice.ts','src/RoomNotice.tsx','src/presence.ts',
+  'src/continuity.ts','src/prejoinPractice.ts','src/RoomNotice.tsx','src/presence.ts','src/guestRoom.ts',
   'src/room/dockSandbox.ts','src/room/gameRoom.ts','src/room/gameSession.ts','src/room/managedSession.ts',
   'src/room/roomConnection.ts','src/room/useGameRoom.ts',
   'server/game.ts','server/presence.ts','server/cloudSave.ts','server/cloudSave.test.ts',

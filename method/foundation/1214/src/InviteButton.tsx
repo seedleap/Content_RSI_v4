@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { shareGame, shareLink } from './bridge'
-import { isNativeRoomHost, readPlayerToken } from './room/managedSession'
+import { inWebPage } from './guestRoom'
+import { readPlayerToken } from './room/managedSession'
 import type { Session } from './useSession'
 
 const strings = {
@@ -10,12 +11,8 @@ const strings = {
   close: ['关闭','Close','Fechar','Cerrar','Tutup'],
 }
 
-// 没登录的玩家在浏览器里打开了分享页。App 有官方胶囊，官网有账号和自己的分享，发布预览和直接打开的本机页面不是给玩家看的。
-async function onSharePage() {
-  if (window.parent === window || isNativeRoomHost()) return false
-  if ([...new URLSearchParams(location.search).keys()].some(key => key.includes('loopit_preview'))) return false
-  return !await readPlayerToken()
-}
+// 没登录的玩家在浏览器里打开了分享页。App 有官方胶囊，官网有账号和自己的分享。
+const onSharePage = async () => inWebPage() && !await readPlayerToken()
 // 外层页面没给 iframe 剪贴板权限时，Chromium 里复制必定失败。其他浏览器没有这个查询，照常尝试。
 function copyBlocked() {
   type Policy = { allowsFeature?(name: string): boolean }

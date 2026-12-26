@@ -63,9 +63,8 @@ test('a room link is the share page plus this room, and never the address of the
 test('the invite button is only for guests on a share page, in the space the app capsule leaves', () => {
   const read = (file:string) => readFileSync(join(base, file), 'utf8')
   const button = read('src/InviteButton.tsx')
-  assert.match(button, /window\.parent === window \|\| isNativeRoomHost\(\)/)
-  assert.match(button, /loopit_preview/)
-  assert.match(button, /!await readPlayerToken\(\)/)
+  // 哪些页面算给玩家看的网页，由 guest-room.test.ts 核对。
+  assert.match(button, /inWebPage\(\) && !await readPlayerToken\(\)/)
   assert.match(read('src/App.tsx'), /<InviteButton game=\{game\} \/>/)
   for (const row of button.matchAll(/^  \w+: \[(.*)\],$/gm)) assert.equal(row[1].split("','").length, 5, row[0])
 })
