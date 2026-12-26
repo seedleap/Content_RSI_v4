@@ -1,8 +1,8 @@
 // The production flow: which turn comes next, what it leaves on record, and when to stop.
-// Every turn, writing or blind, is an Opus session. Only the cover is drawn by Codex.
+// The method fixes the actors at creation. A merged game has only its first author.
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { addFoundation, bind, check, fail, instructions, integrate, savePrototype, type Verifier } from './game.ts'
+import { addFoundation, bind, check, fail, instructions, integrate, integrationThread, savePrototype, type Verifier } from './game.ts'
 import { digestSource } from './files.ts'
 import { type Game, logState, readMethod } from './ledger.ts'
 import { type Report, environmentFailure, safeLine } from './runtime.ts'
@@ -16,7 +16,10 @@ import { blindPlay, blindReport, readBlind, replyPrompt, saveBlind, type Launch 
 import { invoke, supported } from './opus.ts'
 
 // Recorded with each new game. Later turns always use the recorded one.
-export const productionActor = { model: 'claude-opus-5-6', effort: 'xhigh' }
+export const productionActor = {
+  model: 'claude-opus-5-6', effort: 'xhigh',
+  integrationActor: { model:'gpt-6.3-astra', effort:'xhigh' },
+}
 
 // reply is the original session's turn on the blind report, before the first check.
 export type Turn='create'|'integrate'|'reply'|'repair'
@@ -60,7 +63,7 @@ function repairReason(dir:string,g:Game){
   return lead+(detail ? reason+'\n\n官方房间检查的报错摘录（已脱敏，路径相对 loopit/）：\n'+detail : reason)
 }
 
-// One author, one isolated prototype, one integration. Only a failed check gets a repair,
+// One isolated prototype, one integration. Only a failed check gets a repair,
 // and a single command never sends more than one. A merged production does both in round one:
 // its draft already holds the foundation, the seal keeps that first delivery and the
 // integration turn is skipped.
@@ -94,10 +97,15 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
     appendFileSync(join(reports,'events.jsonl'),JSON.stringify({at:new Date().toISOString(),message})+'\n')
     log(message)
   }
-  function count(usage?:{input_tokens:number,output_tokens:number}){
-    if(usage && Number.isSafeInteger(usage.input_tokens)&&Number.isSafeInteger(usage.output_tokens)){
-      g.run.inputTokens=(g.run.inputTokens??0)+usage.input_tokens
-      g.run.outputTokens=(g.run.outputTokens??0)+usage.output_tokens
+  function count(usage?:{input_tokens:number,output_tokens:number},integration?:Game['run']['integration']){
+    if(!usage || !Number.isSafeInteger(usage.input_tokens) || !Number.isSafeInteger(usage.output_tokens))return
+    // 本机 Codex 的 turn.completed 返回整条会话的累计值，续接后只把增量计入全程。
+    const {input_tokens,output_tokens}=usage
+    g.run.inputTokens=(g.run.inputTokens??0)+input_tokens-(integration?.inputTokens??0)
+    g.run.outputTokens=(g.run.outputTokens??0)+output_tokens-(integration?.outputTokens??0)
+    if(integration){
+      integration.inputTokens=input_tokens
+      integration.outputTokens=output_tokens
     }
   }
   const carried:Carried=new Map()
@@ -106,18 +114,20 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
     .finally(()=>reclaim(join(dir,'work'),record,{patience:0,carried}))
   async function turn(label:Turn,override?:string){
     signal.throwIfAborted()
-    const {work,prompt,phase,actor}=instructions(dir,g)
-    if(label===resumed&&!g.threadId)throw new Error('缺少原会话，无法续作')
+    const {work,prompt,phase,actor,codex}=instructions(dir,g)
+    const thread=codex ? g.run.integration?.threadId : g.threadId
+    if(!thread && (label===resumed || label==='reply' || label==='repair'))throw new Error('缺少原会话，无法续作')
+    if(codex && thread)integrationThread(g)
     const request=override??prompt
-    const response=await engine({cwd:work,actor,phase,thread:g.threadId,resumed:label===resumed,merged:g.merged,
+    const response=await engine({cwd:work,actor,phase,thread,codex,resumed:label===resumed,merged:g.merged,
       review:g.video ? undefined : {url:g.url,record:viewing},
       prompt:label===resumed?continuation(request):request,
       signal,log:record,onThread:id=>{
-        bind(g,id)
+        bind(g,id,codex)
         logState(dir,g,'session')
       }}).finally(()=>reclaim(work,record,{carried}))
-    bind(g,response.id)
-    count(response.tokens)
+    bind(g,response.id,codex)
+    count(response.tokens,codex?g.run.integration:undefined)
     g.status=phase==='create'?'creating':'integrating'
     delete g.problem
     if(label==='repair')delete g.run.restored
@@ -225,7 +235,9 @@ export async function resumeCheck(dir:string,g:Game,signal:AbortSignal,log:Repor
   if(g.current || g.status==='ready' || g.run.phase!=='integrate' || !g.prototype || !g.threadId ||
     !integrated(dir,g) || !lstatSync(join(dir,'work','loopit'),{throwIfNoEntry:false})?.isDirectory())
     throw new Error('只有接入回合已完成、尚未签收的作品可以复验')
-  supported(readMethod(dir,g.run.methodId).actor)
+  const method=readMethod(dir,g.run.methodId)
+  supported(method.actor)
+  if(method.integrationActor)integrationThread(g)
   if(g.run.repairs && !finished(dir,g,'repair'))throw new Error('返修尚未完成，请用 resume 续作')
   if(!g.run.repairs && blindStep(dir,g))throw new Error('盲玩及原会话的处理尚未完成，请用 resume 续作')
   return produce(dir,g,signal,log,engine,verifier)

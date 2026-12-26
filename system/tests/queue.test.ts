@@ -16,7 +16,7 @@ import { nextGameId, readJSON, repo, writeJSON } from '../workshop/files.ts'
 import { create } from '../workshop/game.ts'
 import { logState, readGame } from '../workshop/ledger.ts'
 import { writer } from '../workshop/progress.ts'
-import { fakeHub } from './fake-hub.ts'
+import { fakeWriters } from './fake-hub.ts'
 import { fakeReview } from './fake-review.ts'
 
 const minute = 60*1000
@@ -796,7 +796,7 @@ test('the real commands: a queue stopped midway leaves its games running and pic
   writeFileSync(room,"console.log('TWO-PLAYER CHECK PASSED')")
   const review = fakeReview(profile,join(home,'probe.json'))
   // 首轮停在闸门前。接入交回空白底座，缺少交付文件，返修一次后以失败结束。
-  fakeHub(home,`
+  fakeWriters(home,`
 fs.appendFileSync(home+'/calls',args[0]+' '+cwd+'\\n')
 const id=session??crypto.randomUUID()
 started(id)

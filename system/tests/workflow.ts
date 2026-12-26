@@ -44,11 +44,11 @@ exec "$(dirname "$0")/real-pnpm" "$@"
   const scripts=join(env.HOME,'.codex/skills/claude-control-hub/scripts')
   mkdirSync(scripts,{recursive:true})
   writeFileSync(join(scripts,'hub.mjs'),`
-import {mockOpus} from ${JSON.stringify(new URL('./probe.ts',import.meta.url).href)}
-await mockOpus(${JSON.stringify(review)},${JSON.stringify(root)})
+import {mockWriter} from ${JSON.stringify(new URL('./probe.ts',import.meta.url).href)}
+await mockWriter(${JSON.stringify(review)},${JSON.stringify(root)})
 `)
   writeFileSync(join(root,'codex'),`#!${process.execPath} --experimental-strip-types
-import(${JSON.stringify(new URL('./probe.ts',import.meta.url).href)}).then(({mockCodex})=>mockCodex())
+import(${JSON.stringify(new URL('./probe.ts',import.meta.url).href)}).then(({mockCodex})=>mockCodex(${JSON.stringify(review)}))
 `,{mode:0o700})
   // Stands in for the Creator toolkit script. It only runs on the installed acceptance copy.
   writeFileSync(env.CONTENT_RSI_V4_ROOM_CHECK,`const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict')
@@ -156,6 +156,9 @@ async function single(){
   const dropped=cli(1,'resume',gameId)
   assert.equal(dropped.status,'blocked')
   assert.equal(dropped.repairs,0)
+  const integration=ledger(gameId).run.integration.threadId
+  assert.ok(integration && integration!==session)
+  assert.equal(ledger(gameId).threadId,session)
   assert.equal(dropped.resume,'npm run -s v4 -- resume '+gameId)
   assert.ok(!existsSync(join(home,'.writer')))
   const original=digestSource(join(home,'prototype'))
@@ -180,6 +183,8 @@ async function single(){
   assert.deepEqual(game.snapshots,['repair-1'])
   assert.notEqual(digestSource(join(home,'snapshots','repair-1','loopit')),game.current.digest)
   assert.equal(game.threadId,session)
+  assert.equal(ledger(gameId).run.integration.threadId,integration)
+  assert.notEqual(game.blind.thread,integration)
   assert.equal(game.publication,'local-only')
   assert.equal(game.localOnly,true)
   assert.equal(game.current.digest,digestSource(join(home,'current')))
@@ -216,7 +221,7 @@ async function single(){
   assert.match(events,/首个核心操作回放通过/)
   assert.match(events,/share 通过/)
   assert.equal(readFileSync(join(home,'current','src/events.ts'),'utf8'),readFileSync(join(repo,'method/foundation/1214/src/events.ts'),'utf8'))
-  console.log('首轮崩溃、接入断线和返修中断后，按编号续作仍在同一会话完成原型、接入和一次返修。接入后新会话试玩临时副本上运行的真实游戏，报告交原会话处理后再验收。首次验收恢复底座文件、双端同房，首个核心操作未证实后返修，复验回放通过。再次续作不重做也不发布')
+  console.log('首轮崩溃、接入断线和返修中断后，按编号续作分别接回 Claude 原型会话和 Codex 接入会话。接入后新会话试玩临时副本上运行的真实游戏，报告交接入会话处理后再验收。首次验收恢复底座文件、双端同房，首个核心操作未证实后返修，复验回放通过。再次续作不重做也不发布')
 
   const project=join(home,'work','loopit')
   for(const cwd of [project,join(project,'server')]){
@@ -328,6 +333,7 @@ function merged(){
   assert.equal(game.current.digest,digestSource(join(home,'current')))
   assert.equal(ledger(game.gameId).prototype.digest,digestSource(join(home,'prototype')))
   assert.ok(existsSync(join(home,'prototype/loopit/INTEGRATION.md')))
+  assert.equal(ledger(game.gameId).run.integration,undefined)
   assert.equal(readFileSync(calls,'utf8'),'')
   console.log('一步到位：首轮断线后在原会话续作，没有接入回合，真实底座验收后返修一次并通过回放')
 }

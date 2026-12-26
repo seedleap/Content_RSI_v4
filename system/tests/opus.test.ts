@@ -7,7 +7,7 @@ import { test, type TestContext } from 'node:test'
 import { repo } from '../workshop/files.ts'
 import { readGame, readMethod } from '../workshop/ledger.ts'
 import { brief, invoke, type Request } from '../workshop/opus.ts'
-import { boundary, fakeHub, split } from './fake-hub.ts'
+import { boundary, fakeHub, fakeIntegration, split } from './fake-hub.ts'
 import { fakeReview } from './fake-review.ts'
 
 const id='game_1224_0001'
@@ -42,11 +42,6 @@ console.error(JSON.stringify({event:'started',sessionId,termId:'test:'+sessionId
 if(first){
   fs.writeFileSync('index.html','<p>draft</p>')
   if(args[0]==='run')process.exit(2)
-}else if(fs.existsSync('loopit')){
-  const check=prompt.match(/node (\\.tmp\\/[^ ]+room.mjs)/)[1]
-  execFileSync(process.execPath,[check])
-  console.error(JSON.stringify({error:'fixture finished'}))
-  process.exit(1)
 }else if(prompt.includes('https://example.org/clip.mov')){
   const watch=prompt.match(/node (\\.tmp\\/[^ ]+review.mjs)/)[1]
   const result=execFileSync(process.execPath,[watch,'frame','2','1'],{encoding:'utf8'})
@@ -54,6 +49,14 @@ if(first){
   fs.writeFileSync('index.html','<p>web</p>')
 }
 console.log(JSON.stringify({ok:true,status:'completed',sessionId,result:'done'},null,2))
+`)
+  fakeIntegration(home,`
+import {execFileSync} from 'node:child_process'
+fs.appendFileSync(home+'/calls',JSON.stringify({args,prompt,cwd,source:fs.existsSync('reference.mov')?'present':null})+'\\n')
+started('22222222-2222-2222-2222-222222222222')
+const check=prompt.match(/node (\\.tmp\\/[^ ]+room.mjs)/)[1]
+execFileSync(process.execPath,[check])
+console.log(JSON.stringify({type:'turn.failed',error:{message:'fixture finished'}}))
 `)
   const calls=()=>readFileSync(join(home,'calls'),'utf8').trim().split('\n').map(s=>JSON.parse(s))
   return {home,game,env,start,calls}
@@ -73,14 +76,16 @@ test('a private movie survives resume without its original, viewer or reference 
   const resumed=JSON.parse(start('resume',id).stdout)
   assert.match(resumed.problem,/fixture finished/)
   const [a,b,c]=calls()
-  assert.deepEqual([a.args[0],b.args[0],c.args[0]],['run','reply','reply'])
+  assert.deepEqual([a.args[0],b.args[0]],['run','reply'])
+  assert.ok(c.args.includes('exec') && !c.args.includes('resume') && !c.args.includes(thread))
+  assert.equal(readGame(game).run.integration?.threadId,'22222222-2222-2222-2222-222222222222')
   for(const turn of [a,b,c]){
-    assert.equal(turn.args[turn.args.indexOf('--cwd')+1],turn.cwd)
-    assert.equal(turn.args[turn.args.indexOf('--model')+1],'claude-opus-5-6')
+    if(turn!==c)assert.equal(turn.args[turn.args.indexOf('--cwd')+1],turn.cwd)
+    assert.equal(turn.args[turn.args.indexOf('--model')+1],turn===c?'gpt-6.3-astra':'claude-opus-5-6')
     assert.equal(turn.args[turn.args.indexOf('--effort')+1],'xhigh')
     assert.ok(!turn.prompt.includes(source) && !turn.prompt.includes('review.mjs'))
     assert.doesNotMatch(turn.prompt,/音频仅可使用 Sound 插件|无法使用时保持静音/)
-    if(turn!==a)assert.equal(turn.args[turn.args.indexOf('--session')+1],thread)
+    if(turn===b)assert.equal(turn.args[turn.args.indexOf('--session')+1],thread)
   }
   assert.equal(a.cwd,b.cwd)
   assert.equal(c.cwd,join(game,'work'))
