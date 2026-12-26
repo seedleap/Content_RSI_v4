@@ -11,7 +11,10 @@ import type { Ramp } from './ramp.ts'
 export type State = 'waiting'|'starting'|'making'|'retry'|'signed'|'covering'|'publishing'|'live'|'staged'|'done'|'held'|'failed'|'dropped'
 export type Options = {localOnly?:true, stagingOnly?:true, blind?:true, iap?:true, noTag?:true}
 export type Item = {
-  id:string, input:string, options:Options, addedAt:string, state:State, gameId?:string, problem?:string,
+  id:string, input:string, options:Options, addedAt:string,
+  // 加入时选定的工坊版本，写作“版本:提交”。同一次加入的整批相同，开工再晚也不变。
+  version?:string,
+  state:State, gameId?:string, problem?:string,
   // retries 已自动续办的次数，nextAt 之前不再派发。
   retries:number, nextAt?:number, startedAt?:number, signedAt?:number,
   // 封面没画成的次数，画成后清掉。
@@ -24,11 +27,13 @@ export type Item = {
 export type Config = {max:number, publish:number, daily:number|null, memory:number, load:number}
 // limit 由队列自己恢复：到 nextAt 放一款试跑，probe 是正在试跑的条目。另两种等人处理。
 export type Pause = {at:string, kind:'user'|'failures'|'limit', reason:string, nextAt?:string, probe?:{item:string, at:string}}
-export type Request = {op:'drop'|'retry', item:string, stagingOnly?:true}
+export type Request = {op:'drop'|'retry', item:string, version?:string, stagingOnly?:true}
 // hold 是这一轮没有再开新作的原因。coverAt 之前不再画封面，封面的模型用量到顶时才有。
 export type Memory = {ramp:Ramp, fails:{make:number, publish:number}, hold?:string, coverAt?:number,
   // 写下这份记录的队列进程认得仅测试号。更新仓库后，还没重启的旧进程不会写它。
-  stagingOnly?:true}
+  stagingOnly?:true,
+  // 正在运行的调度器启动时的工坊版本。和主目录现行的不同，说明要重启才能用上新的调度。
+  version?:string}
 
 export const unfinished = (item:Item) => ['waiting','starting','making','retry','signed','covering','publishing'].includes(item.state)
 
@@ -43,10 +48,10 @@ export function openStore(library:string, defaults:Config) {
     list:() => names(items).map(name => readJSON<Item>(join(items,name))),
     save:(item:Item) => writeJSON(join(items,item.id+'.json'),item),
     // 编号由文件独占创建保证唯一，两条 add 同时执行也不会重号。
-    add(input:string, options:Options, at:string):Item {
+    add(input:string, options:Options, at:string, version?:string):Item {
       ready()
       for (let n = names(items).length+1;; n++) {
-        const item:Item = {id:String(n).padStart(4,'0'),input,options,addedAt:at,state:'waiting',retries:0}
+        const item:Item = {id:String(n).padStart(4,'0'),input,options,addedAt:at,...(version ? {version} : {}),state:'waiting',retries:0}
         try { writeFileSync(join(items,item.id+'.json'),JSON.stringify(item,null,2)+'\n',{flag:'wx',mode:0o600}); return item }
         catch (e) { if ((e as NodeJS.ErrnoException).code!=='EEXIST') throw e }
       }

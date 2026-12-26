@@ -5,7 +5,6 @@ import {
 import { uptime } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
-export const repo = resolve(import.meta.dirname, '../..')
 // A yearless date may include February 29. Fixture IDs can use short names.
 const monthDay = /(?:(?:0[13578]|1[02])31|(?:0[13-9]|1[0-2])30|(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]))/
 const numbered = 'game_' + monthDay.source + '_(?!0000)[0-9]{4}'
@@ -25,6 +24,14 @@ export function nextGameId(root:string, date:Date, reserved:Iterable<string>=[])
 }
 export const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
 export const readJSON = <T>(file: string) => JSON.parse(readFileSync(file, 'utf8')) as T
+
+// repo 是正在运行的这份代码。固定了工坊版本的作品在 .Content_RSI_v4/versions/<版本>/ 的副本里运行，见 system/version.ts。
+// home 始终是主目录，作品、登录和本机工具都在那里。
+export type Version = {id:string, commit:string, home:string, at:string}
+export const repo = resolve(import.meta.dirname, '../..')
+export const version = existsSync(join(repo,'version.json')) ? readJSON<Version>(join(repo,'version.json')) : undefined
+export const home = version?.home ?? repo
+
 export function writeJSON(file: string, data: unknown) {
   const tmp = file + '.tmp-' + randomUUID()
   writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { flag:'wx', mode:0o600, flush:true })

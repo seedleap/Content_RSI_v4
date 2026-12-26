@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { check, checkBundle } from './release/loopit.ts'
-import { copySource, readJSON, repo, sha, writeJSON } from './workshop/files.ts'
+import { copySource, home, readJSON, repo, sha, writeJSON } from './workshop/files.ts'
 import { upgradeEvents } from './workshop/foundation.ts'
 import { hasRuntime, withTrialMarker } from './trial-marker.ts'
 import type { Game } from './workshop/ledger.ts'
@@ -13,7 +13,7 @@ type ClientPins={cardHash?:string,clientHashes?:Record<string,string>}
 export type Card = {id:string,arms?:string[],weights?:number[],parallel?:Card[],retire?:string[],unit:'user'|'room',epoch:string,revision:string,startsAt:string,endsAt:string,maxDays?:number,maxUnits?:number,maxPeople?:number,budgetException?:{reason:string,evidence:string,source:string},change:string,primary:string,manipulation?:string,metric?:unknown,project?:string,publication?:string}
 // 已核分流客户端是私有组件，不进公开仓库。固定放在本机仓库根的 .Content_RSI_v4/trial-kit/（已被 Git 忽略），
 // 不读取 V3 目录或环境变量。按下列摘要校验，生成的接入副本逐字节不变，历史批次的 clientHashes 继续有效。
-export const kitDir=join(repo,'.Content_RSI_v4','trial-kit')
+export const kitDir=join(home,'.Content_RSI_v4','trial-kit')
 export const kit={
   'trial-client.ts':'07f0a4155480dcd59402c5b67f696943e0628b297319f6d2f45e849fe11662e6',
   'trial-state.ts':'53127dfe81432d085a7833d7c15db34ae50e3a5c26462ce75ddfb0d0556c377a'
@@ -62,7 +62,7 @@ export function preflight(dir:string,file?:string,first=false){
 }
 
 // 仅在运营方登记了外部目录时，在前台导出正式项目清单。后台无需访问桌面作品库。
-export function refreshCatalog(root:string,log:(s:string)=>void,config=join(repo,'.scratch/collector.json')){
+export function refreshCatalog(root:string,log:(s:string)=>void,config=join(home,'.scratch/collector.json')){
   if(!existsSync(config))return
   try{
     const {catalog}=readJSON<{catalog:string}>(config)

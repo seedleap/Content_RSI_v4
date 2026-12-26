@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
-import { digestSource, readJSON, repo, writeJSON } from '../workshop/files.ts'
+import { digestSource, home, readJSON, writeJSON } from '../workshop/files.ts'
 import type { Actor } from '../workshop/ledger.ts'
 import type { Request } from '../workshop/opus.ts'
 import { SetupError, environmentFailure, safeLine, type Report } from '../workshop/runtime.ts'
@@ -34,7 +34,7 @@ async function opens(url:string, signal:AbortSignal) {
 // An empty folder outside the repository and the game library to start from.
 function room(library:string) {
   const base = realpathSync(tmpdir())
-  for (const root of [realpathSync(repo), realpathSync(library)])
+  for (const root of [realpathSync(home), realpathSync(library)])
     if (inside(base, root)) throw new Error('盲玩目录必须位于仓库与游戏库之外，请检查临时目录')
   const folder = mkdtempSync(join(base, 'Content_RSI_v4-blind-'))
   mkdirSync(join(folder, 'play'), {mode: 0o700})

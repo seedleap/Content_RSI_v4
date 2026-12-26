@@ -3,7 +3,7 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, statSync } 
 import { basename, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
-import { gamePath, newGameId, recoverLock, repo, withLock } from './workshop/files.ts'
+import { gamePath, home, newGameId, recoverLock, withLock } from './workshop/files.ts'
 import { create, localVideo, reviewLink } from './workshop/game.ts'
 import { endLocalMake, evidenceOf, heldReason, logState, readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
 import { finished, productionActor, resumeCheck, runTurns } from './workshop/produce.ts'
@@ -27,7 +27,7 @@ import { playReview, probeReview } from './review/client.ts'
 import { login, loginPage } from './review/login.ts'
 
 process.umask(0o077)
-const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(repo, 'games'))
+const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(home, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   make <公开测评链接或本地视频路径> [--local-only | --staging-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap | --no-iap] [--merged] [--no-tag] [--detach]
        有首发实验时传 --card，接入轮（--merged 时为首轮）才注入对应实验配置。
@@ -46,10 +46,11 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   revise <编号> --card 文件 | --plain | --restore | --restore-from 改版编号    准备实验、普通改版或恢复指定改版前的版本
   revise <编号> --reschedule 起点   移动未送审实验窗口并重新验收
   revise <编号> --status | --check | --cancel | --publish   --publish 实际提交原双号
-  resume <编号> [--staging-only] [--detach]
+  resume <编号> [--staging-only] [--latest] [--detach]
        制作中断后按原会话、原工作区和已完成阶段续作，沿用原发布模式。--detach 转入后台续作
        返修后仍未通过的作品先按当前验收复验，不通过再由原会话返修一次。每条命令最多返修一次。
        --staging-only 把还没发过正式号的作品改为仅测试号，再续作
+       --latest 本作改用主目录现行的一版工坊，check 和 publish 也可用。不带时沿用建档时那一版
   wait <编号> [--after 序号] [--timeout 分钟]
        只读等待：有新的关键节点或本作的操作结束时返回，期间不输出。--after 传上次返回的序号，
        省略时从头列出。--timeout 到点仍无新节点就返回，可照原样再等
@@ -78,9 +79,9 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        默认不限，设过后用 none 取消。可用内存低于 --memory（默认 32）或负载超过 --load（默认核数）时
        不派新作，内存不够时封面和发布还各退回 2 款，负载高时发布减半。模型用量到顶时每半小时试跑一款，
        自动恢复。设置会保存，运行中也能改
-  queue pause | status | drop <条目>... | retry <条目>... [--staging-only]
+  queue pause | status | drop <条目>... | retry <条目>... [--staging-only] [--latest]
        暂停派发和发布，查看进度与待处理条目，移出条目，重试失败的条目。在途制作都不受影响。
-       retry --staging-only 重试并改为仅测试号
+       retry --staging-only 重试并改为仅测试号，--latest 重试并改用现行的一版工坊
   tidy [编号] [--apply]
        列出已签收作品和已结束改版里可重新安装的依赖，以及改版证据里要抽稀的连拍帧，--apply 才删除
   recommend (<编号> | --pid <PID>) [--status | --apply [--vv 500]]
@@ -91,6 +92,9 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        不带参数时显示当前设置。首次打开需要用 --api 设置后台的来源名单接口路径
   tag <编号> [--status]
        单独补交一款已公开的作品，会写线上名单，不受总开关影响。--status 只查询
+  version [--check]
+       查看各版工坊的固定样例结果，以及还没公开的作品各用哪一版。新作和整批入队时固定用当前这一版，直到公开。
+       --check 现在就用固定样例验收当前这一版，约一分钟，没通过时退出码为 1
   login [网址]    打开工坊浏览器的窗口，人工登录 B 站等测评网站。之后制作在后台沿用这份登录`
 const log = (s:string) => console.error(safeLine(s))
 const message = (e:unknown) => e instanceof SyntaxError ? '本机记录解析失败，请核对档案' :
@@ -150,7 +154,7 @@ function summary(dir:string, g:Game) {
   const play = current ? 'npm run -s v4 -- play '+gameId : undefined
   const kept = snapshots(dir)
   const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,stagingOnly:g.stagingOnly || undefined,iap:g.iap,merged:g.merged,
-    problem,play,resume:hint(dir,g),snapshots:kept.length ? kept : undefined,acceptance:acceptance(dir,g),blind:blindOf(dir,g),tag:tagOf(dir,g),...launchPaths(dir,g)}
+    version:g.version?.commit.slice(0,7),problem,play,resume:hint(dir,g),snapshots:kept.length ? kept : undefined,acceptance:acceptance(dir,g),blind:blindOf(dir,g),tag:tagOf(dir,g),...launchPaths(dir,g)}
   try {
     const staging = latest(dir,'staging'), prod = latest(dir,'prod')
     const both = [staging,prod]
@@ -213,8 +217,13 @@ async function publish(dir:string, g:Game,expiredControl=false,explicit=false) {
       log('档案标为仅测试号，正式号没有发布。转正式号由用户决定，用 publish '+g.gameId+' --prod')
       return result
     }
-    if(root===join(repo,'games'))refreshCatalog(root,log)
+    if(root===join(home,'games'))refreshCatalog(root,log)
     await autoTag(dir,g,signal,log)
+    // 双号都已公开，之后的换封面、改版等操作改用现行代码。
+    if (g.version) {
+      delete g.version
+      logState(dir,g,'version-released')
+    }
     return {...result,tag:tagOf(dir,g)}
   } catch (e) {
     if (!signal.aborted) process.exitCode = 1
@@ -552,7 +561,7 @@ async function main([command,value,...args]:string[]) {
       recoverSwitch(dir)
       return revise(dir,args,signal,log)
     })
-    if(args[0]==='--publish' && result.phase==='done' && root===join(repo,'games'))refreshCatalog(root,log)
+    if(args[0]==='--publish' && result.phase==='done' && root===join(home,'games'))refreshCatalog(root,log)
     return console.log(JSON.stringify(result))
   }
   if (command==='cover') return cover(gamePath(root,value),args)
