@@ -10,6 +10,7 @@
     "typecheck": "node ./scripts/tsc_diagnostics.mjs --project tsconfig.app.json && pnpm --dir server typecheck",
     "test": "pnpm --dir server test",
     "qa": "node qa/run.mjs",
+    "translate": "node scripts/translate.mjs",
     "prebuild": "pnpm --dir server install --prod=false --frozen-lockfile && pnpm typecheck && pnpm test && pnpm lint",
     "build": "LP_RUNTIME_MODE=external vite build --logLevel error && node scripts/check-workshop.mjs && pnpm --dir server build"
   },

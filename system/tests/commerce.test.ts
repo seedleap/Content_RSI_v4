@@ -296,12 +296,13 @@ test('an unknown result is not retried until the player refreshes, a refused one
   await slow
 })
 
-test('every outcome has text in five languages and only certain ones promise no charge', () => {
+test('every outcome has text in every language and only certain ones promise no charge', () => {
   for (const outcome of ['delivered', 'owned', 'cancelled', 'failed', 'refunded', 'pending', 'support', 'unavailable', 'unknown', 'busy']) {
-    const texts = ['zh-CN', 'en-US', 'pt-BR', 'es-ES', 'id-ID'].map(language => outcomeText(outcome, language))
-    assert.equal(new Set(texts).size, 5, outcome)
+    const texts = ['zh-CN', 'en-US', 'pt-BR', 'es-ES', 'id-ID', 'ru-RU', 'de-DE', 'ja-JP', 'th-TH'].map(language => outcomeText(outcome, language))
+    assert.equal(new Set(texts).size, 9, outcome)
     assert.equal(/没有扣费/.test(texts[0]), outcome === 'cancelled', outcome)
-    assert.equal(outcomeText(outcome, 'fr-FR'), texts[1])
+    assert.equal(outcomeText(outcome, 'ar-EG'), texts[1])
+    assert.equal(outcomeText(outcome), texts[1])
   }
 })
 

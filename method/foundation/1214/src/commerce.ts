@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { createDockClient, DockClientError, objectValue, type Command, type Query } from './dock'
 import { createDockSession, dockRecovery, startDockGame } from './dock/bootstrap'
+import { baseText } from './baseCopy'
+import { matchLanguage } from './locale'
 import { readPurchases, type Purchases } from '../server/shared/purchases'
 import type { Session } from './useSession'
 
@@ -24,23 +26,8 @@ export function selectTopUp(gap: number, packs: readonly { id: string; amount: n
   return sorted.find(p => p.amount >= gap) ?? sorted[sorted.length - 1]
 }
 
-const messages: Record<Outcome, string[]> = {
-  delivered: ['购买成功', 'Purchase complete', 'Compra concluída', 'Compra completada', 'Pembelian berhasil'],
-  owned: ['已拥有', 'Already owned', 'Você já tem', 'Ya lo tienes', 'Sudah dimiliki'],
-  cancelled: ['已取消，没有扣费', 'Cancelled. Nothing was charged', 'Cancelado. Nada foi cobrado', 'Cancelado. No se cobró nada', 'Dibatalkan. Tidak ada biaya'],
-  failed: ['购买未成功，请稍后再试', 'Purchase failed. Try again later', 'A compra falhou. Tente mais tarde', 'La compra falló. Inténtalo más tarde', 'Pembelian gagal. Coba lagi nanti'],
-  refunded: ['这笔购买已退款', 'This purchase was refunded', 'Esta compra foi reembolsada', 'Esta compra fue reembolsada', 'Pembelian ini telah direfund'],
-  pending: ['处理中，到账后自动生效', 'Processing. It will arrive on its own', 'Processando. Chegará sozinho', 'Procesando. Llegará solo', 'Diproses. Akan masuk otomatis'],
-  support: ['这笔购买需要客服处理，请勿重复购买', 'Contact support. Please do not buy again', 'Fale com o suporte. Não compre de novo', 'Contacta con soporte. No compres otra vez', 'Hubungi dukungan. Jangan beli lagi'],
-  unavailable: ['当前无法购买，请在最新版 Loopit App 中打开', 'Open in the latest Loopit app to buy', 'Abra no app Loopit atualizado para comprar', 'Abre la última app de Loopit para comprar', 'Buka di aplikasi Loopit terbaru untuk membeli'],
-  unknown: ['结果待确认，请刷新后再看', 'Not confirmed yet. Refresh to check', 'Ainda não confirmado. Atualize', 'Sin confirmar. Actualiza para ver', 'Belum terkonfirmasi. Muat ulang'],
-  busy: ['请稍候', 'One moment', 'Um momento', 'Un momento', 'Tunggu sebentar'],
-}
-/** 购买结果的五语提示。没有扣费的说法只用在确定没有提交的结果上。 */
-export function outcomeText(outcome: Outcome, language = document.documentElement.lang || navigator.language) {
-  const index = ['zh', 'en', 'pt', 'es', 'id'].indexOf(language.slice(0, 2).toLowerCase())
-  return messages[outcome][index < 0 ? 1 : index]
-}
+/** 购买结果的提示。没有扣费的说法只用在确定没有提交的结果上。 */
+export const outcomeText = (outcome: Outcome, to?: string) => baseText(`buy.${outcome}`, to === undefined ? undefined : matchLanguage(to) ?? 'en-US')
 
 function parseStored(value: unknown): Stored {
   const { consume, stale, more } = objectValue(value)

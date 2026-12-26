@@ -3,18 +3,26 @@
 import assert from 'node:assert/strict'
 import { fork } from 'node:child_process'
 import { randomInt } from 'node:crypto'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, relative, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
+import { languages } from '../scripts/translate.mjs'
 import { bar, guestFrame, inside, openGateway, project, sharePage, shareOrigin, shareUrl, wholePage } from './share-host.mjs'
 
 // 工坊签收和公开前用自己的这份工具核对作品副本，LP_QA_ROOT 指向那份副本。作品自己运行时不用设。
 export const root = process.env.LP_QA_ROOT ? resolve(process.env.LP_QA_ROOT) : dirname(dirname(fileURLToPath(import.meta.url)))
 // 封存和签收都不收 .screenshots，截图、拼图和日志只留在工作副本。
 export const out = join(root, '.screenshots', 'qa')
-export const languages = ['en-US', 'zh-CN', 'pt-BR', 'es-ES', 'id-ID']
+export { languages }
+// layout 在这五种语言里走完全部尺寸和形态，其余十种只看最容易出问题的两格。
+export const mainLanguages = ['en-US', 'zh-CN', 'pt-BR', 'es-ES', 'id-ID']
+// index.html 写死了语言的旧底座。作品照着它显示，线上玩家不论用什么语言都只看到这一种。
+export const fixedLanguage = (() => {
+  const page = join(root, 'index.html')
+  return existsSync(page) ? /__Game_Context__\s*=\s*\{[^}]*?\blanguage\s*:\s*['"]([\w-]+)['"]/.exec(readFileSync(page, 'utf8'))?.[1] : undefined
+})()
 // 默认手机与工坊验收用同一个视口。五档尺寸只用于 layout 的布局核对，smallest 是要适配的最小屏幕。
 export const acceptance = [400, 580]
 export const smallest = [320, 568]
@@ -24,21 +32,23 @@ export function chosenLanguages(value = process.env.LP_QA_LANGUAGES) {
   const picked = (value ?? '').split(',').map(s => s.trim()).filter(Boolean)
   const unknown = picked.filter(language => !languages.includes(language))
   if (unknown.length) throw new Error('LP_QA_LANGUAGES 只能是 ' + languages.join('、') + '，收到 ' + unknown.join('、'))
-  return picked.length ? languages.filter(language => picked.includes(language)) : languages
+  return picked.length ? languages.filter(language => picked.includes(language)) : [...languages]
 }
 export const sheetColumns = (cells, columns) => Math.max(1, Math.min(columns ?? cells, cells))
 
-// 页面脚本。事件走底座上报的同一个出口，宿主语言与浏览器语言一致，房间连接可单独断开。
-function setup(language) {
+// 页面脚本。事件走底座上报的同一个出口，房间连接可单独断开。语言由浏览器给出，和线上一样。
+// fixed 只给写死语言的旧底座：不替换就只能测到一种语言。结论里会写明线上并不是这样。
+function setup(fixed) {
   const events = [], sockets = []
   Object.defineProperty(window, '__lp_qa__', { value: { events, sockets } })
   Object.defineProperty(window, 'postToNative', { value: (channel, e) => {
     if (channel !== 'a_loopit_project_event' || !e || typeof e !== 'object') return
     try { events.push({ at: Math.round(performance.now()), ...JSON.parse(JSON.stringify(e)) }) } catch { /* 不可序列化的事件不记 */ }
   } })
-  // index.html 会写入固定的 en-US。保留它写的其他字段，只把语言换成本次要测的宿主语言。
-  let context = { language }
-  Object.defineProperty(window, '__Game_Context__', { configurable: true, get: () => context, set: v => { context = { ...v, language } } })
+  if (fixed) {
+    let context = { language: fixed }
+    Object.defineProperty(window, '__Game_Context__', { configurable: true, get: () => context, set: v => { context = { ...v, language: fixed } } })
+  }
   // 自测常紧跟在改代码之后。不接开发服的热更新，页面不会在测试中途被重新挂载。
   const Native = window.WebSocket
   window.WebSocket = class extends Native {
@@ -136,6 +146,7 @@ export async function open(name, hooks = {}, env = {}) {
   const channel = process.env.LP_QA_BROWSER || 'chrome'
   const browser = await chromium.launch({ ...(channel === 'bundled' ? {} : { channel }), ...options }).catch(async error => { await server.close(); throw error })
   const pages = new Set(), problems = new WeakMap(), matches = new WeakMap(), rooms = new Set(), notes = []
+  if (fixedLanguage) notes.push('index.html 把语言写死为 ' + fixedLanguage + '，线上玩家只会看到这一种，请删掉 __Game_Context__ 里的 language')
   const box = async (page, target) => {
     if (typeof target === 'object' && typeof target.x === 'number') return { x: target.x, y: target.y, width: 0, height: 0 }
     const locator = typeof target === 'string' ? page.locator(target).filter({ visible: true }).first() : target
@@ -151,10 +162,10 @@ export async function open(name, hooks = {}, env = {}) {
     pages: () => [...pages].filter(page => !page.isClosed()),
     errors: page => problems.get(page) ?? [],
 
-    // 一台独立的竖屏手机，默认是工坊的验收视口。language 是宿主语言，默认与浏览器语言相同。
-    async phone({ width = acceptance[0], height = acceptance[1], locale = 'en-US', language = locale } = {}) {
+    // 一台独立的竖屏手机，默认是工坊的验收视口。locale 是手机的系统语言。
+    async phone({ width = acceptance[0], height = acceptance[1], locale = 'en-US' } = {}) {
       const context = await browser.newContext({ viewport: { width, height }, isMobile: true, hasTouch: true, locale })
-      await context.addInitScript(setup, language)
+      await context.addInitScript(setup, fixedLanguage && locale)
       const page = await context.newPage()
       const seen = []
       problems.set(page, seen)

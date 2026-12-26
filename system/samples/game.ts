@@ -28,10 +28,6 @@ export function Game({ game }: { game: Session }) {
   useGameReady({ ready: true })
   const score = game.room.me?.score ?? 0
   useEffect(() => {
-    const lang = navigator.language
-    document.documentElement.lang = ['en-US', 'zh-CN', 'pt-BR', 'es-ES', 'id-ID'].includes(lang) ? lang : 'en-US'
-  }, [])
-  useEffect(() => {
     if (score === 1) game.firstAction('tap')
     if (score === 2) game.milestone('pair')
   }, [score, game])

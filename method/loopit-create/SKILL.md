@@ -45,6 +45,10 @@ The result should play like the original. Play or read the source first, then br
 
 Add in-app purchases only when asked. Follow `guides/commerce.md`. When players lack a currency you sell, keep the spend button actionable and open the matching top-up through `commerce.buy`. Test both direct purchases and shortfalls with `pnpm -s qa shop`. Releasing puts the items on sale, so tell the user what is sold and at what price first.
 
+## Text
+
+Players see the game in 15 languages, and you write only English. Put every on-screen string in `src/copy/en.json`, read it with `t('btn.feed')` from `src/copy`, and run `pnpm -s translate` to fill in the other 14. It uses the local Codex CLI and takes a minute or two. Anything it could not translate shows in English. When the user wants specific wording in a language, put it in `src/copy/fixed.json`. The server sends short reject codes, never sentences. Do not detect the language yourself. See 文案与语言 in `INTEGRATION.md`.
+
 ## Performance
 
 - Loopit preloads games in the background, when `game.preview` and `game.paused` are both true. Draw one complete opening frame then, with its real models, textures and shadows, and stop. This moves shader and texture work out of the moment the player arrives. Call `useGameReady` once the game is in the foreground and playable.
@@ -57,7 +61,7 @@ Add in-app purchases only when asked. Follow `guides/commerce.md`. When players 
 
 In `$GAME`, run `pnpm install`, `pnpm --dir server install`, then `pnpm dev`, and open the address it prints. Restart it after server changes and use the new address. On a shared computer use a muted headless browser.
 
-Play the game with touch input and look at the screenshots. Text needs zh-CN, en-US, pt-BR, es-ES and id-ID, and controls must stay clear of the safe areas.
+Play the game with touch input and look at the screenshots. Controls must stay clear of the safe areas.
 
 - Mark the next thing a new player should touch with `data-lp-core`, and any start button with `data-lp-enter`. The checks use these to play.
 - Describe one real interaction between two players in the `together` hook of `qa/game.mjs`.

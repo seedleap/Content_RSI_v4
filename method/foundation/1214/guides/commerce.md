@@ -12,7 +12,7 @@
 ## 接入步骤
 
 1. 运行 `node scripts/commerce.mjs init`，得到商品表 `public/commerce.json`、后端入口 `backend/src/extend.ts` 和商店起步样式 `src/Shop.tsx`。这三个文件归本作所有。
-2. 改商品表。价格是 Loopit 币，80 币约 0.5 美元。商品图放在 `public/assets/` 下，写成 `public/assets/image/crown@r1.png` 这样的路径，备好后把 `enabled` 改为 true。商品名和说明用英文，五种语言的文字写在 Shop.tsx。
+2. 改商品表。价格是 Loopit 币，80 币约 0.5 美元。商品图放在 `public/assets/` 下，写成 `public/assets/image/crown@r1.png` 这样的路径，备好后把 `enabled` 改为 true。商品名和说明用英文，同时写进 `src/copy/en.json` 的 `item.<商品编号>.title` 和 `item.<商品编号>.about`，再运行 `pnpm -s translate` 补齐其他语言。
 3. 分清两类资产。**永久**的什么都不用声明，买一次一直拥有。**用掉就没有**的，如金币包，在 `extend.ts` 的 `consume` 里列出资产编号。每件商品只发 1 份，1 份值多少写在 `apply` 里。
 4. 在 `server/rules.ts` 用 `withCommerce` 包住玩法，写 `apply`。
 5. 在 `src/view.ts` 从 `../server/shared/purchases` 引用 `purchasesOf`，返回 `purchases: purchasesOf(state, sessionId)`。view.ts 会被官方房间检查单独加载，不能引用 `src/` 里的其他模块，刚入座时 `state` 可能还是空的。再在 `src/Game.tsx` 调用一次 `useCommerce(game, game.view?.purchases)`，把结果交给商店。

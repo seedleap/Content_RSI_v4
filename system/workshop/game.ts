@@ -6,6 +6,7 @@ import { checkHash, beginRun, logState, now, readMethod, accept, type Actor, typ
 import { installBase, restorePinned } from './foundation.ts'
 import { foundationFor, keepFoundation } from './ownFoundation.ts'
 import { verify, verifyShare, verifyShop } from './check.ts'
+import { fillCopy } from './copy.ts'
 import { failures, keepScene, sceneDir } from './scene.ts'
 import { verifyPlay } from './touch.ts'
 import { heavy } from './heavy.ts'
@@ -227,6 +228,7 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
     const restored=restorePinned(input,own)
     const note=restored.length?'工坊已把 '+restored.join('、')+' 恢复为 1214 原版，本作改动请写在 Game.tsx、view.ts、rules.ts 等玩法文件中。':''
     if(note)log(note)
+    await fillCopy(input,signal,log)
     copySource(input,temp)
     const digest=digestSource(temp)
     let evidence:Evidence

@@ -114,8 +114,8 @@ async function main(args) {
   const unknown = args.filter(name => !all.some(suite => suite.name === name))
   if (unknown.length) throw new Error('没有这个套件：' + unknown.join('、') + '。可用：' + all.map(suite => suite.name).join('、'))
   const chosen = args.length ? all.filter(suite => args.includes(suite.name)) : all
-  // layout 要走完五种语言和五档尺寸，界面多的作品在忙的机器上会超过 300 秒。
-  const limit = name => Number(process.env.LP_QA_TIMEOUT) > 0 ? Number(process.env.LP_QA_TIMEOUT) : name === 'layout' ? 600 : 300
+  // layout 要走完 15 种语言，其中五种走五档尺寸，界面多的作品在忙的机器上会超过 300 秒。
+  const limit = name => Number(process.env.LP_QA_TIMEOUT) > 0 ? Number(process.env.LP_QA_TIMEOUT) : name === 'layout' ? 900 : 300
   mkdirSync(out, { recursive: true })
   const count = { passed: 0, failed: 0, skipped: 0 }
   for (const suite of chosen) {
