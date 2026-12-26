@@ -3,6 +3,7 @@ import type { Session } from './useSession'
 
 const strings = {
   joining: ['连接中 · 自由试玩','Connecting · Try it out','Conectando · Teste livre','Conectando · Prueba libre','Menghubungkan · Coba dulu'],
+  unreachable: ['暂时连不上房间 · 可继续试玩','Can’t reach a room · Keep trying it out','Sala indisponível · Continue testando','Sala no disponible · Sigue probando','Ruang belum tersambung · Lanjut coba'],
   loading: ['读取进度中 · 可试玩','Loading progress · Practice only','Carregando progresso · Só treino','Cargando progreso · Solo práctica','Memuat progres · Latihan'],
   failed: ['读档失败 · 仅试玩，重进可重试','Practice only · Reopen to retry load','Só treino · Reabra para tentar de novo','Solo práctica · Vuelve a abrir para cargar','Latihan · Buka lagi untuk memuat'],
   reconnecting: ['重连中 · 练习不计分','Reconnecting · Practice only','Reconectando · Só treino','Reconectando · Solo práctica','Menyambung ulang · Latihan'],

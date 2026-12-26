@@ -35,6 +35,34 @@ export const sharePage = options => `<!doctype html><meta name="viewport" conten
 <header></header><iframe name="game" allow="autoplay; fullscreen; camera; microphone; geolocation; gamepad; accelerometer; gyroscope"></iframe>
 <script>(${host})(${JSON.stringify(options)})</script>`
 
+// 线上房间网关的本机替身。平台 Runtime 只给它认识的网关附票据，所以要用线上的域名才测得出来。
+// 规则照线上实测：不带票据按游客入座，带分享页的旧游客票据或空票据都拒绝，页面会一直停在“连接中”。
+export const gateway = 'colyseus-us.loopit.me'
+export async function openGateway(context, endpoint) {
+  const local = new URL(endpoint), at = (url, protocol) => { const to = new URL(url); to.protocol = protocol; to.host = local.host; return to.href }
+  // 开发服把本机房间地址写进这个模块，换成网关的地址。
+  await context.route(/\/src\/room\/useGameRoom\.ts/, async route => {
+    const response = await route.fetch(), source = await response.text()
+    await route.fulfill({ response, body: source.replaceAll(endpoint, 'wss://' + gateway + local.pathname) })
+  })
+  await context.route('https://' + gateway + '/**', async route => {
+    const request = route.request(), headers = await request.allHeaders()
+    const cors = { 'access-control-allow-origin': headers.origin ?? '*', 'access-control-allow-credentials': 'true', 'content-type': 'application/json' }
+    if ('identitytoken' in headers) return route.fulfill({ status: 525, headers: cors, body: '{"code":525,"error":"Invalid or expired player token"}' })
+    const response = await route.fetch({ url: at(request.url(), 'http:') })
+    await route.fulfill({ status: response.status(), headers: cors, body: await response.text() })
+  })
+  await context.routeWebSocket(url => url.host === gateway, page => {
+    const room = new WebSocket(at(page.url(), 'ws:')), waiting = []
+    room.binaryType = 'arraybuffer'
+    room.onopen = () => { for (const data of waiting.splice(0)) room.send(data) }
+    room.onmessage = ({ data }) => page.send(typeof data === 'string' ? data : Buffer.from(data))
+    room.onclose = ({ code, reason }) => { void page.close({ code: code === 1006 ? 4999 : code, reason }).catch(() => {}) }
+    page.onMessage(data => { if (room.readyState === 1) room.send(data); else if (room.readyState === 0) waiting.push(data) })
+    page.onClose(() => room.close())
+  })
+}
+
 // 游戏页脚本，早于作品运行。平台在构建时写入作品编号，这里补上。本机内购替身会注入已登录身份，分享页没有，挡住它。
 // copied 记下玩家用系统的复制（长按菜单或快捷键）取走的文字。分享页没有给 iframe 剪贴板权限，网页自己复制不了。
 export function guestFrame(project) {

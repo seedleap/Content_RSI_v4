@@ -11,6 +11,7 @@ const others = stage => stage.heads.filter(h => h.shown && h.id !== stage.me).ma
 const invite = '[data-lp-invite]'
 
 export default async function share(kit) {
+  if (!existsSync(join(root, 'src/guestRoom.ts'))) kit.note('旧底座没有处理游客进房，线上分享页仍会停在连接中')
   const arrive = async (who, guest) => {
     await kit.arrive(guest).catch(error => { throw new Error(who + '没登录，从分享页打不开正式局：' + error.message +
       '。没有 player.uid 就是游客，直接给新进度并返回 ready，不要等读档或登录') })

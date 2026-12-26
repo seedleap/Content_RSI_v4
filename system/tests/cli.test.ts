@@ -294,6 +294,10 @@ test('status is read-only and distinguishes local acceptance, partial and confir
   assert.deepEqual(lean.unverified,['云存档读写与重进','本作断网恢复','真机与线上弱网','未登录分享页'])
   writeJSON(file,{...g,status:'ready',current,run:{...g.run,phase:'done'},
     evidence:{core:'verified',action:'tap',steps:1,share:'verified',digest:current.digest}})
+  // An older foundation passes locally, but the live gateway still refuses its guests.
+  assert.ok(query().acceptance.unverified.includes('未登录玩家在线上进房（旧底座会停在连接中）'))
+  mkdirSync(join(game,'current/src'),{recursive:true})
+  writeFileSync(join(game,'current/src/guestRoom.ts'),'')
   const shared=query().acceptance
   assert.equal(shared.tool.at(-1),'未登录分享页的启动、同房、互见和操作')
   assert.ok(!shared.unverified.includes('未登录分享页'))

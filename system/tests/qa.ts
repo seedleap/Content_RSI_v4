@@ -27,6 +27,7 @@ export default {
 `
 // 通用套件之外的玩法检查由作品自己写。这里用多指接口、里程碑事件和宿主语言代表这类检查。
 const own = `export default async function pair(kit) {
+  setInterval(() => {}, 1000) // 得出结论后不肯退出，仍要按结论算通过。
   const page = await kit.enter(await kit.phone({ locale: 'id-ID' }))
   const box = await page.locator('[data-probe-tap]').boundingBox()
   const touch = await kit.fingers(page)
@@ -43,7 +44,7 @@ const own = `export default async function pair(kit) {
 }
 `
 
-// 分享页套件要拦下的坏作品：等一个没有账号的玩家读档、画面全黑、邀请按钮被拿掉、邀请链接没带房间。
+// 分享页套件要拦下的坏作品：等一个没有账号的玩家读档、带着网关不认的票据进房、画面全黑、邀请按钮被拿掉、邀请链接没带房间。
 type Result = {status:number|null, stdout:string}
 function checkShare(project:string, run:(...suites:string[]) => Result) {
   const broken = (edits:Record<string, [string, string]>, expected:RegExp, also?:() => void) => {
@@ -65,6 +66,11 @@ function checkShare(project:string, run:(...suites:string[]) => Result) {
     'server/rules.ts': ['addPlayer() {},', "addPlayer() {},\n  playerJoined(state, player, dock) { state.personal(player.sessionId).save = dock.available && !player.uid ? 'loading' : 'ready' },"],
     'src/view.ts': ["progress: 'ready'", "progress: (_state as any)?.details?.get(_sessionId)?.save === 'ready' ? 'ready' : 'loading'"],
   }, /^share 未通过：第一位玩家没登录，从分享页打不开正式局/, () => assert.equal(run('room').status, 0, '同一作品的双端自测应照常通过'))
+  // 带着分享页的旧游客票据进房会被网关拒绝。连续失败后要如实说连不上，不能一直显示连接中。
+  broken({'src/guestRoom.ts': ['window.fetch = guestFetch(', 'void guestFetch(']}, /^share 未通过：第一位玩家没登录，从分享页打不开正式局/, () => {
+    assert.match(readFileSync(join(project, '.screenshots/qa/share.log'), 'utf8'), /手机 1 \{"mode":"practice","link":"unreachable"/)
+    assert.equal(run('room').status, 0, '同一作品的双端自测应照常通过')
+  })
   broken({'src/Game.tsx': ['return <><SharedScene', "return <><style>{'[data-game-stage]>*:not([data-lp-web-guest]){filter:brightness(0)}'}</style><SharedScene"]},
     /^share 未通过：第一位玩家已进正式局，但画面只有一种颜色/)
   broken({'src/App.tsx': ['      <InviteButton game={game} />\n', '']}, /^share 未通过：分享页里没有出现邀请按钮/)
