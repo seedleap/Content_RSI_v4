@@ -45,7 +45,7 @@ function sandbox(t:TestContext) {
 test('the CLI exposes its operations and rejects unsupported options before creation',t=>{
   const {cli,game}=sandbox(t)
   const usage=cli(0,'--help').stdout
-  for (const verb of ['make','probe','resume','wait','check','status','play','publish','cover','recommend','login','revise','restore','queue','tidy','tag']) assert.match(usage,new RegExp('  '+verb+' '))
+  for (const verb of ['make','probe','download','resume','wait','check','status','play','publish','cover','recommend','login','revise','restore','queue','tidy','tag']) assert.match(usage,new RegExp('  '+verb+' '))
   assert.match(cli(1,'make',url,'--card',' ').stderr,/缺少实验草稿路径/)
   cli(1,'make',url,'--id',id,'--notify')
   cli(1,'make',url,'--id','../escape')
@@ -111,7 +111,7 @@ test('the make-game skill routes dispatch through real commands and keeps AGENTS
   // Every dispatched command and option must still exist, so the skill cannot drift from the CLI.
   const spans=[...skill.matchAll(/`([^`\n]+)`/g)].map(m=>m[1])
   const commands=spans.filter(s=>s.startsWith('npm run -s v4 -- '))
-  for (const verb of ['make','probe','resume','wait','check','status','play','publish','login','restore','tag'])
+  for (const verb of ['make','probe','download','resume','wait','check','status','play','publish','login','restore','tag'])
     assert.ok(commands.some(s=>s.split(' ')[5]===verb),verb)
   for (const s of commands) assert.match(usage,new RegExp('  '+s.split(' ')[5]+' '),s)
   const options=spans.filter(s=>!s.startsWith('python3 ')).flatMap(s=>s.match(/--[a-z][a-z-]*/g)??[])
@@ -135,22 +135,26 @@ test('make rejects invalid inputs and ambiguous links before starting a game',t=
   writeFileSync(file,url)
   cli(1,'make',file)
   cli(1,'make',url,url)
-  cli(1,'make',url+'\n'+url)
-  cli(1,'make',url+','+url)
+  cli(1,'make',url+'\n'+url+'/2')
+  cli(1,'make',url+','+url+'/2')
   const invalid=cli(1,'make',url+'?token=do-not-print')
   assert.doesNotMatch(invalid.stdout+invalid.stderr,/do-not-print/)
   assert.deepEqual(readdirSync(games),[])
 })
 
-test('probe takes exactly one public HTTPS link', {skip:process.platform==='win32'},t=>{
+test('probe and download take exactly one public HTTPS link', {skip:process.platform==='win32'},t=>{
   const {home,games,cli,review}=sandbox(t)
   const clip=join(home,'review.mp4')
   writeFileSync(clip,'clip')
-  for(const link of ['http://example.org/review',clip,'https://localhost/review',url+'?token=do-not-print',url+' '+url]){
-    const {stderr}=cli(1,'probe',link)
-    assert.match(stderr,/需要一条无凭据的公开 HTTPS 测评链接|不能包含凭据/)
-    assert.doesNotMatch(stderr,/do-not-print/)
+  for(const link of ['http://example.org/review',clip,'https://localhost/review',url+'?token=do-not-print',url+' '+url+'/2']){
+    for(const verb of ['probe','download']){
+      const {stderr}=cli(1,verb,link)
+      assert.match(stderr,/需要一条无凭据的公开 HTTPS 测评链接|不能包含凭据|有 2 条不同的链接/)
+      assert.doesNotMatch(stderr,/do-not-print/)
+    }
   }
+  assert.match(cli(1,'download',url,url).stderr,/只接受一条/)
+  cli(1,'download')
   assert.match(cli(1,'probe',url,url).stderr,/只接受一条/)
   assert.match(cli(1,'probe',url,'--detach').stderr,/只接受一条/)
   cli(1,'probe')
@@ -169,14 +173,35 @@ test('make stops before any model call or new game when the official room check 
   assert.ok(!existsSync(join(home,'called')))
 })
 
+test('make falls back to a downloaded copy of a review it cannot watch, from pasted share text', {skip:process.platform==='win32'},t=>{
+  const {home,games,cli,review}=sandbox(t)
+  fakeHub(home,"fs.writeFileSync(home+'/called','yes');process.exit(3)")
+  const saved=join(home,'Site-1.mp4'), answer=(a:object)=>writeFileSync(join(home,'probe.json'),JSON.stringify(a))
+  writeFileSync(saved,'clip')
+  // A browser that did not start is the machine's problem, and a download would need it too.
+  answer({error:'工坊浏览器的资料目录正被另一个 Chrome 使用（可能是登录窗口），请关闭后重试',download:{file:saved}})
+  assert.match(cli(1,'make',url,'--local-only').stderr,/资料目录正被另一个 Chrome 使用/)
+  assert.equal(review.downloads(),0)
+  assert.deepEqual(readdirSync(games),[])
+  answer({error:'视频去哪了呢？',download:{file:saved,title:'下载的测评',duration:12}})
+  const {stderr}=cli(1,'make','看看这个小游戏 '+url+' 复制打开','--id',id,'--local-only')
+  assert.match(stderr,/测评无法观看：视频去哪了呢？。改为下载/)
+  assert.match(stderr,/已改用下载的视频：《下载的测评》，全长 0:12/)
+  const g=JSON.parse(readFileSync(join(games,id,'game.json'),'utf8'))
+  assert.deepEqual([g.video,g.url],['reference.mp4',''])
+  assert.equal(readFileSync(join(games,id,'reference.mp4'),'utf8'),'clip')
+  assert.ok(existsSync(join(home,'called')))
+})
+
 // The review is watched in the workshop's own browser. When a short look cannot play it,
 // nothing is created and no model is called, and an unfinished round one is not resumed.
 test('make and a first-round resume stop before any model call when the review cannot be watched', {skip:process.platform==='win32'},t=>{
   const {home,games,game,cli,review}=sandbox(t)
   fakeHub(home,"fs.writeFileSync(home+'/called','yes')")
   writeFileSync(join(home,'probe.json'),JSON.stringify({error:'测评页面没有出现可播放的视频：视频去哪了呢？'}))
-  assert.match(cli(1,'make',url,'--local-only').stderr,/测评无法观看：测评页面没有出现可播放的视频：视频去哪了呢？/)
+  assert.match(cli(1,'make',url,'--local-only').stderr,/测评无法观看：测评页面没有出现可播放的视频：视频去哪了呢？；下载也没成功：没有找到 yt-dlp/)
   assert.deepEqual(readdirSync(games),[])
+  assert.equal(review.downloads(),1)
   // An unfinished round one needs the review again. Its record is left as it was.
   const g=create(games,url,actor,{id,localOnly:true})
   // The draft lives under the CLI's own home, as make would have left it.

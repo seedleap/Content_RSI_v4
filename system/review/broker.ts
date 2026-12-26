@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Chrome } from './cdp.ts'
 import { frameCount, frameInterval, prepareDir } from './client.ts'
+import { download } from './download.ts'
 import { checkReviewUrl, ReviewWindow } from './viewer.ts'
 
 const ms = (name:string, fallback:number) => {
@@ -41,6 +42,7 @@ class Broker {
   private clients = new Map<Socket, Promise<ReviewWindow>|undefined>()
   private exitTimer?:NodeJS.Timeout
   private closing = false
+  private downloads = new Map<AbortController, Promise<unknown>>()
   private dir:string
   private profile:string
   private onExit:()=>void
@@ -90,9 +92,20 @@ class Broker {
       setImmediate(() => void this.shutdown())
       return {quit: true}
     }
+    if (req.op === 'download') return this.save(socket, checkReviewUrl(String(req.url)))
     const look = this.look(req)
     const view = await this.window(socket, checkReviewUrl(String(req.url)))
     return steady(view, () => look(view))
+  }
+
+  // Videos land beside the profile. A caller that goes away ends its download.
+  private async save(socket:Socket, url:string) {
+    const stop = new AbortController()
+    socket.once('close', () => stop.abort())
+    const cookies = await (await this.window(socket, url)).cookies()
+    const saving = download(url, cookies, join(dirname(this.profile), 'downloads'), stop.signal)
+    this.downloads.set(stop, saving)
+    try { return await saving } finally { this.downloads.delete(stop) }
   }
 
   // Requests are checked before a window opens for them.
@@ -156,6 +169,9 @@ class Broker {
   async shutdown() {
     if (this.closing) return
     this.closing = true
+    // Each download removes its cookie file as it ends.
+    for (const stop of this.downloads.keys()) stop.abort()
+    await Promise.allSettled(this.downloads.values())
     await this.launching?.catch(() => {})
     await this.chrome?.close()
     this.log('exit')

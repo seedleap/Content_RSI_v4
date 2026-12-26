@@ -63,6 +63,8 @@ function install(key:string) {
     let best:any = null, score = -1
     for (const el of list) {
       const r = el.getBoundingClientRect()
+      // An icon-sized clip is a loading animation, such as TikTok's 50x50 logo, not the review.
+      if (r.width > 0 && r.width < 100 && r.height < 100) continue
       const value = r.width * r.height + (Number.isFinite(el.duration) && el.duration > 0 ? 1e7 : 0)
       if (value > score) { best = el; score = value }
     }

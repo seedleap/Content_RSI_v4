@@ -23,13 +23,14 @@ import { recommend } from './recommend/index.ts'
 import { autoTag, configureTag, queryTag, submitTag, tagOf, tagSettings } from './recommend/tag.ts'
 import { queue } from './queue/index.ts'
 import { settled, tidy } from './workshop/tidy.ts'
-import { playReview, probeReview } from './review/client.ts'
+import { browserDown, downloadReview, playReview, probeReview } from './review/client.ts'
 import { login, loginPage } from './review/login.ts'
 
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(home, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   make <公开测评链接或本地视频路径> [--local-only | --staging-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap | --no-iap] [--merged] [--no-tag] [--detach]
+       链接可以直接粘贴手机分享文案。工坊浏览器看不了时自动下载成本地视频再做，需要本机装有 yt-dlp。
        有首发实验时传 --card，接入轮（--merged 时为首轮）才注入对应实验配置。
        默认开启内购，同一轮要求做商店，商品随正式发布真实上架。--no-iap 不接内购，--iap 与默认相同。
        默认分两轮：先做原型，封存后接入底座。--merged 一步到位，首轮直接在底座上做完，不再单独接入。
@@ -71,10 +72,13 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   probe <公开 HTTPS 视频链接>
        只测这一条能否观看：从头连续播放到结尾，抽查画面有效才通过，耗时约等于视频全长。
        不建档，不制作。make 自带的快速试看不变
+  download <公开 HTTPS 视频链接>
+       沿用工坊浏览器的登录状态，只把这一条存成本地视频，返回文件路径。需要本机装有 yt-dlp。不建档，不制作
   queue add <链接或视频>... [--file 清单] [--local-only | --staging-only] [--blind] [--iap | --no-iap] [--no-tag]
-       放入批量队列。清单每行一条，# 开头的行忽略。还没做完的相同输入不重复加入。选项对整批生效
+       放入批量队列。分享文案和几条连在一起的链接都行，清单按行读取，# 开头的行忽略。用不了的列在 rejected，
+       其余照常加入。还没做完的相同视频不重复加入。选项对整批生效
   queue run [--detach] [--max 款数] [--publish 款数] [--daily 款数|none] [--memory GB] [--load 负载]
-       运行队列，也用来解除暂停和在重启后接着跑。从 3 款起步，跑满十分钟仍有余量就加 2 款，吃紧就减，最多 30 款。
+       运行队列，也用来解除暂停和在重启后接着跑。每批先开 15 款，跑满三分钟仍有余量就加 3 款，吃紧就减，最多 30 款。
        --publish 同时发布的款数，默认 6，最多 20，画封面另按同样的款数进行。--daily 每天最多发布的款数，
        默认不限，设过后用 none 取消。可用内存低于 --memory（默认 32）或负载超过 --load（默认核数）时
        不派新作，内存不够时封面和发布还各退回 2 款，负载高时发布减半。模型用量到顶时每半小时试跑一款，
@@ -261,6 +265,27 @@ async function watchable(url:string) {
   if (seen.login===false) log('B 站未登录：只能以游客身份观看，画质受限且可能没有字幕。登录请运行 npm run -s v4 -- login')
 }
 
+async function save(url:string) {
+  const saved = await downloadReview(url,{signal})
+  if (!localVideo(saved.file)) throw new Error('下载到的文件不是可用的视频')
+  return saved
+}
+// 新作的来源：看得了就用链接，看不了就下载成本地视频。两样都不行才停下，两个原因一起给出。
+// 工坊浏览器自己没起来时，下载同样要用它，直接报告。
+async function source(url:string) {
+  try { await watchable(url); return url } catch (e) {
+    const problem = message(e)
+    if (signal.aborted || browserDown(problem)) throw e
+    log(problem+'。改为下载')
+    const saved = await save(url).catch(e => {
+      if (signal.aborted) throw new Error('已取消下载')
+      throw new Error(problem+'；下载也没成功：'+message(e))
+    })
+    log('已改用下载的视频：'+[saved.title && '《'+saved.title+'》',saved.duration && '全长 '+clock(saved.duration),saved.file].filter(Boolean).join('，'))
+    return saved.file
+  }
+}
+
 // 只测一条链接，不建档，不调用制作。通过和失败都输出一行结果，失败时退出码为 1。
 async function probe(value:string, args:string[]) {
   if (args.length) throw new Error('probe 只接受一条公开 HTTPS 视频链接')
@@ -280,6 +305,24 @@ async function probe(value:string, args:string[]) {
     : '无法观看  '+row.problem)
 }
 
+// 只把这条测评存成本地视频，不建档，不调用制作。
+async function download(value:string, args:string[]) {
+  if (args.length) throw new Error('download 只接受一条公开 HTTPS 视频链接')
+  const url = reviewLink(value)
+  log('下载测评视频')
+  let row:{downloaded:boolean, file?:string, title?:string, duration?:number, problem?:string}
+  try {
+    row = {downloaded:true,...await save(url)}
+  } catch (e) {
+    if (signal.aborted) throw new Error('已取消')
+    process.exitCode = 1
+    row = {downloaded:false,problem:message(e)}
+  }
+  if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
+  console.log(row.downloaded ? ['已下载',row.title && '《'+row.title+'》',row.duration && '全长 '+clock(row.duration),row.file].filter(Boolean).join('  ')
+    : '下载失败  '+row.problem)
+}
+
 async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
     'local-only':{type:'boolean'},'staging-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},iap:{type:'boolean'},'no-iap':{type:'boolean'},detach:{type:'boolean'},
@@ -296,12 +339,11 @@ async function make(value:string, args:string[]) {
   if (id!==undefined && !newGameId.test(id))
     throw new Error('--id 格式为 game_MMDD_0001 至 game_MMDD_9999')
   if (values.queue!==undefined && !/^\d{4,}$/.test(values.queue)) throw new Error(help)
-  // 验收工具缺失或测评看不了时，在调用模型之前停止，不新建作品。
+  // 验收工具缺失，或测评看不了也下载不了时，在调用模型之前停止，不新建作品。
   const url = localVideo(value) ? undefined : reviewLink(value)
   installedRoomCheck()
   if(values.card!==undefined && !values.card.trim())throw new Error('缺少实验草稿路径')
-  if(url)await watchable(url)
-  const g = create(root,value,productionActor,{id,localOnly:values['local-only']===true,stagingOnly:values['staging-only'],card:values.card,iap:!values['no-iap'],blind:values.blind===true,merged:values.merged,noTag:values['no-tag'],queue:values.queue})
+  const g = create(root,url ? await source(url) : value,productionActor,{id,localOnly:values['local-only']===true,stagingOnly:values['staging-only'],card:values.card,iap:!values['no-iap'],blind:values.blind===true,merged:values.merged,noTag:values['no-tag'],queue:values.queue})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
   if (values.detach) return detach(dir,'make')
@@ -553,6 +595,7 @@ async function main([command,value,...args]:string[]) {
   if (!value || value.startsWith('-')) throw new Error(help)
   if (command==='make') return make(value,args)
   if (command==='probe') return probe(value,args)
+  if (command==='download') return download(value,args)
   if (command==='revise'){
     const dir=gamePath(root,value)
     if(args.length===1 && args[0]==='--status')return console.log(JSON.stringify(await revise(dir,args,signal,log)))

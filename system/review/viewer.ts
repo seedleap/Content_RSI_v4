@@ -1,12 +1,12 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Chrome } from './cdp.ts'
+import type { Cookie } from './download.ts'
+import { videoLink } from './link.ts'
 import { guardSource, hasPicture, pageKey, type Cue, type PageStatus } from './page.ts'
 
 export function reviewIdentity(raw:string) {
   const url = new URL(raw)
-  const bv = /(^|\.)bilibili\.com$/i.test(url.hostname) && url.pathname.match(/\/video\/(BV[0-9a-z]{10})(?:\/|$)/i)?.[1]
-  if (bv) return 'bilibili:' + bv + ':' + (url.searchParams.get('p') || '1')
-  return url.origin + url.pathname.replace(/\/+$/, '')
+  return videoLink(url) ?? url.origin + url.pathname.replace(/\/+$/, '')
 }
 export function checkReviewUrl(raw:string) {
   const url = URL.parse(raw)
@@ -326,6 +326,20 @@ export class ReviewWindow {
         .then(j => j?.data?.isLogin === true, () => null) : null`, returnByValue: true, awaitPromise: true}, this.session, 15000).catch(() => null)
     const value = r?.result?.value
     return typeof value === 'boolean' ? value : undefined
+  }
+
+  // The site's cookies in this profile, guest or logged in. The page gets a moment to load,
+  // so a short link has reached its site and a first visit has its guest cookies.
+  async cookies() {
+    let href = this.url
+    for (const end = Date.now() + 15000; Date.now() < end && !this.gone; await sleep(500)) {
+      const page = await this.chrome.send('Runtime.evaluate', {expression: '[location.href, document.readyState]', returnByValue: true},
+        this.session, 5000).then(r => r.result?.value, () => undefined)
+      if (!Array.isArray(page) || !/^https:/.test(page[0])) continue
+      href = page[0]
+      if (page[1] === 'complete') break
+    }
+    return (await this.chrome.send<{cookies:Cookie[]}>('Network.getCookies', {urls: [this.url, href]}, this.session)).cookies
   }
 
   async close() {
