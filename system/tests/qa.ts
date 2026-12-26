@@ -66,7 +66,7 @@ function checkShare(project:string, run:(...suites:string[]) => Result) {
     'src/view.ts': ["progress: 'ready'", "progress: (_state as any)?.details?.get(_sessionId)?.save === 'ready' ? 'ready' : 'loading'"],
   }, /^share 未通过：第一位玩家没登录，从分享页打不开正式局/, () => assert.equal(run('room').status, 0, '同一作品的双端自测应照常通过'))
   // 带着分享页的旧游客票据进房会被网关拒绝。连续失败后要如实说连不上，不能一直显示连接中。
-  broken({'src/useSession.ts': ["import './guestRoom'\n", '']}, /^share 未通过：第一位玩家没登录，从分享页打不开正式局/, () => {
+  broken({'src/guestRoom.ts': ['window.fetch = guestFetch(', 'void guestFetch(']}, /^share 未通过：第一位玩家没登录，从分享页打不开正式局/, () => {
     assert.match(readFileSync(join(project, '.screenshots/qa/share.log'), 'utf8'), /手机 1 \{"mode":"practice","link":"unreachable"/)
     assert.equal(run('room').status, 0, '同一作品的双端自测应照常通过')
   })
