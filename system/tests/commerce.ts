@@ -202,5 +202,8 @@ export function enableCommerce(cwd:string) {
     <div data-lp-hud><Shop commerce={commerce} />
       <button data-probe-spend data-lp-short={pack?.id} disabled={!commerce.canBuy}
         className="absolute bottom-0 left-0 rounded-full bg-black/70 px-4 py-3 text-sm text-white"
-        onClick={() => { if (pack) void commerce.buy(pack.id) }}>300</button></div></>`)
+        onClick={() => {
+          for (let i = 0; i < 8; i++) game.track('feedback_state', 'spend') // 占满这一秒的埋点，购买埋点必然丢，检查仍应通过
+          if (pack) void commerce.buy(pack.id)
+        }}>300</button></div></>`)
 }

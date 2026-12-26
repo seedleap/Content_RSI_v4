@@ -64,7 +64,7 @@ const pack = selectTopUp(gap, coinPacks) // 例如 [{ id: 'coin_pouch', amount: 
 
 有 `public/commerce.json` 时，`pnpm dev` 自动启用本机模拟平台：每台浏览器一个模拟账号，付款时弹出测试收银台，可以确认、取消或拒绝，不产生真实订单。云存档也接到同一个模拟平台，数据在内存里，重启清空。地址后加 `?local_uid=1001` 可指定账号。
 
-`pnpm -s qa shop` 核对余额不够时能直接买、取消不扣、付款后生效、同房他人不受影响、重进后还在。它按标记操作：商店入口标 `data-lp-shop`，购买按钮标 `data-lp-buy="商品编号"`、`data-lp-state={product.state}`，消耗品再标 `data-lp-consumable`。入口要先走别的步骤时写 `qa/game.mjs` 的 `shop`。卖消耗品时要写 `ledger`，它会核对到账且重进不重复。花费按钮不在商店首页时写 `short`，逐个列出有花费按钮的界面，没列出或没标记的不会被核对。消耗品都是买来立即生效、没有花费按钮时，在 `skip` 里给 `short` 写明原因。工坊签收会再跑一遍这个套件，未通过不签收。
+`pnpm -s qa shop` 核对余额不够时能直接买、取消不扣、付款后生效、同房他人不受影响、重进后还在。它按标记操作：商店入口标 `data-lp-shop`，购买按钮标 `data-lp-buy="商品编号"`、`data-lp-state={product.state}`，消耗品再标 `data-lp-consumable`。入口要先走别的步骤时写 `qa/game.mjs` 的 `shop`。卖消耗品时要写 `ledger`，它会核对到账且重进不重复。花费按钮不在商店首页时写 `short`，逐个列出有花费按钮的界面，没列出或没标记的不会被核对。收银台关掉后按钮要恢复可点。消耗品都是买来立即生效、没有花费按钮时，在 `skip` 里给 `short` 写明原因。工坊签收会再跑一遍这个套件，未通过不签收。
 
 `node scripts/commerce.mjs check` 核对商品表和接线，`pnpm build` 会自动运行。真实扣币、App 收银台和线上到账不在本机范围内，写进 README 的未验证项。
 
@@ -77,3 +77,5 @@ const pack = selectTopUp(gap, coinPacks) // 例如 [{ id: 'coin_pouch', amount: 
 {"eventType":"gameplay_purchase_start","elementId":"shop","when":"conditional","fields":["product","price"],"meaning":"点击购买，价格为 Loopit 币"}
 {"eventType":"gameplay_purchase_result","elementId":"shop","when":"conditional","fields":["product","price","outcome"],"meaning":"收银台返回的结果。成交和收入以平台订单为准"}
 ```
+
+购买埋点用来看大概趋势。连着点得很快或付款时正好断线会少记几条，不用为此给购买加间隔或补发。`qa shop` 只核对收到过购买结果，不逐笔对数。
