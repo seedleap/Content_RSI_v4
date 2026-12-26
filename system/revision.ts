@@ -14,7 +14,8 @@ import { checkTrialMarker, hasTrialMarker } from './trial-marker.ts'
 import { verify, verifyShare } from './workshop/check.ts'
 import { assertDigest, copySource, digestSource, readJSON, sha, writeJSON } from './workshop/files.ts'
 import { logState, readGame, type Evidence, type Game, type Snapshot } from './workshop/ledger.ts'
-import { cleanEnv, run, safeLine, type Report } from './workshop/runtime.ts'
+import { cleanEnv, environmentFailure, run, safeLine, type Report } from './workshop/runtime.ts'
+import { keepScene } from './workshop/scene.ts'
 import { verifyPlay } from './workshop/touch.ts'
 import { heavy } from './workshop/heavy.ts'
 import { revisionRoots, tidyQuietly } from './workshop/tidy.ts'
@@ -277,6 +278,9 @@ export async function revise(dir:string,args:string[],signal:AbortSignal,log:Rep
         r.cardHash=sha(readFileSync(file))
       }
       save('checked')
+    }catch(e){
+      if(!signal.aborted && !environmentFailure(e))keepScene(e,{temp,source:work,into:path,work,gameId:g.gameId},log)
+      throw e
     }finally{rmSync(temp,{recursive:true,force:true})}
     return info()
   }

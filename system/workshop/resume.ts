@@ -6,6 +6,7 @@ import { untouchedFoundation } from './game.ts'
 import { foundationFor } from './ownFoundation.ts'
 import { blindStep, finished, integrated, produce, type Turn } from './produce.ts'
 import type { Report } from './runtime.ts'
+import { heldBack } from './scene.ts'
 import { workPath } from './workspace.ts'
 import type { Launch } from '../blind/session.ts'
 
@@ -49,9 +50,9 @@ export function resumePoint(dir:string, g:Game) {
   return {step,resumed}
 }
 
-// 返修后验收仍未通过。可以按原编号再返修一次，但要由人决定，自动续办的一方不该接着派。
+// 返修后验收仍未通过，或因同一报错太多而没有派返修。可以按原编号续办，但要由人决定，自动续办的一方不该接着派。
 export const needsDecision = (dir:string, g:Game) =>
-  g.status==='failed' && g.run.phase==='integrate' && g.run.repairs>0 && finished(dir,g,'repair')
+  g.status==='failed' && g.run.phase==='integrate' && ((g.run.repairs>0 && finished(dir,g,'repair')) || heldBack(dir,g))
 
 export function canResume(dir:string, g:Game) {
   try { resumePoint(dir,g); return true } catch { return false }

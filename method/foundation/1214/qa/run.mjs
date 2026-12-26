@@ -26,7 +26,18 @@ function suites() {
 }
 const brief = error => String(error?.message ?? error).split('\n').map(s => s.trim()).filter(Boolean)[0]?.slice(0, 300) ?? '未知错误'
 
-// 子进程：跑一个套件。失败时给每台还开着的手机留一张截图和当时的通用状态。
+// 失败当时的事实：最近的事件和每帧用时。一秒内挤满 8 条普通事件是被限流，有连接变化是断过线，每帧用时很长是画面跟不上。
+async function facts(kit, page) {
+  const recent = (await kit.events(page)).slice(-24)
+    .map(e => (e.at / 1000).toFixed(2) + ' 秒 ' + [e.event_type, e.element_id, e.data.outcome ?? e.data.state ?? e.data.mode].filter(Boolean).join(' '))
+  const frame = await page.evaluate(() => new Promise(done => {
+    const at = [], tick = time => { if (at.push(time) < 13) requestAnimationFrame(tick); else done(Math.round((at.at(-1) - at[0]) / 12)) }
+    requestAnimationFrame(tick)
+    setTimeout(() => done(), 3000)
+  }))
+  return '每帧 ' + (frame ? frame + ' 毫秒' : '超过 250 毫秒') + '，最近的事件：' + (recent.join('；') || '无')
+}
+// 子进程：跑一个套件。失败时给每台还开着的手机留一张截图、当时的通用状态和最近的事件。
 async function one(name, file) {
   let kit
   try {
@@ -48,6 +59,7 @@ async function one(name, file) {
     const shots = []
     for (const [i, page] of (kit?.pages() ?? []).entries()) {
       console.log('手机 ' + (i + 1), JSON.stringify(await kit.stage(page).catch(() => null)))
+      console.log('手机 ' + (i + 1), await facts(kit, page).catch(cause => '没有取到事件：' + brief(cause)))
       const path = await kit.shot(page, name + '-fail-' + (i + 1)).catch(() => null)
       if (path) shots.push(path)
     }

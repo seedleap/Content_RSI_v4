@@ -59,6 +59,8 @@ try {
   for (const [broken, expected] of [['disabled', /花费按钮被禁用，买不到 coin_pouch/], ['silent', /没有弹出 coin_pouch 的收银台/]] as const)
     await assert.rejects(start(process.execPath, ['qa/run.mjs', 'shop'], {cwd, env:{...env, PROBE_SHORT:broken}, timeout:110000}),
       (e:{stdout:string}) => expected.test(e.stdout))
+  // 失败的日志写明当时的事件和每帧用时，返修只看现场就能分清是限流、断线还是画面太慢。
+  assert.match(readFileSync(join(cwd, '.screenshots/qa/shop.log'), 'utf8'), /手机 1 每帧 (\d+|超过 250) 毫秒，最近的事件：.*[\d.]+ 秒 room_joined room/)
   // 签收用工坊自己的套件，作品副本里的旧套件或改松的套件都不算数。消耗品排在最前时，也不能被当成永久商品。
   writeFileSync(join(cwd, 'qa/suites/shop.mjs'), "export default async () => { throw new Error('用了副本里的套件') }\n")
   const catalog = join(cwd, 'public/commerce.json'), listed = JSON.parse(readFileSync(catalog, 'utf8'))

@@ -10,6 +10,7 @@ import { reclaim, type Carried } from './processes.ts'
 import { openDraft } from './workspace.ts'
 import { keepSnapshot } from './snapshot.ts'
 import { RoomCheckError } from './roomCheck.ts'
+import { putBack, sceneOf, suspect } from './scene.ts'
 import { viewed } from '../review/record.ts'
 import { blindPlay, blindReport, readBlind, replyPrompt, saveBlind, type Launch } from '../blind/session.ts'
 import { invoke, supported } from './opus.ts'
@@ -21,7 +22,7 @@ export const productionActor = { model: 'claude-opus-5-6', effort: 'xhigh' }
 export type Turn='create'|'integrate'|'reply'|'repair'
 // Every repair keeps its own report and room check excerpt: repair.md, repair-2.md and so on.
 // run.repairs names the repair in question, which is the latest one started.
-const reportFile=(dir:string,g:Game,label:Turn|'repair-detail')=>
+const reportFile=(dir:string,g:Game,label:Turn|'repair-detail'|'repair-scene')=>
   join(dir,'runs',g.run.runId,label+(label.startsWith('repair') && g.run.repairs>1 ? '-'+g.run.repairs : '')+'.md')
 // A turn counts as finished only once its report is on disk. It is written after the ledger.
 export const finished=(dir:string,g:Game,label:Turn)=>
@@ -51,7 +52,12 @@ function repairReason(dir:string,g:Game){
   // 官方房间检查的报错摘录，已脱敏，路径相对 loopit/。只在转入返修时写入。
   const excerpt=reportFile(dir,g,'repair-detail')
   const detail=existsSync(excerpt) ? readFileSync(excerpt,'utf8').trim() : ''
-  return detail ? reason+'\n\n官方房间检查的报错摘录（已脱敏，路径相对 loopit/）：\n'+detail : reason
+  // 当次现场的位置，以及哪一项像是检查工具的问题。没有这份文件时不提，免得指到别的旧文件上。
+  const scene=reportFile(dir,g,'repair-scene')
+  const lead=existsSync(scene) ? readFileSync(scene,'utf8').trim()+'\n\n' : ''
+  const named=/loopit\/\.screenshots\/(failed-\d+)\//.exec(lead)?.[1]
+  if(named)putBack(dir,g,named)
+  return lead+(detail ? reason+'\n\n官方房间检查的报错摘录（已脱敏，路径相对 loopit/）：\n'+detail : reason)
 }
 
 // One author, one isolated prototype, one integration. Only a failed check gets a repair,
@@ -182,12 +188,24 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
       return await examine(g.run.repairs>0)
     }catch(e){
       if(signal.aborted || existsSync(join(dir,'.switch')) || environmentFailure(e))throw e
+      // 同一报错已经出现在第 3 款作品上时先停下，免得每款各修一遍检查工具的问题。
+      const {stop,note}=suspect(dir,g,e)
+      if(stop){
+        g.problem=safeLine(stop+'报错：'+(e as Error).message)
+        logState(dir,g,'repair-held')
+        record(stop)
+        throw new Error(g.problem,{cause:e})
+      }
       g.run.repairs++
       // 先落盘摘录再记入返修，中断后重跑验收会覆盖它。
       if(e instanceof RoomCheckError && e.detail){
         writeFileSync(reportFile(dir,g,'repair-detail'),e.detail+'\n',{mode:0o600})
         record('官方房间检查的报错摘录已随返修说明交给原会话')
       }else rmSync(reportFile(dir,g,'repair-detail'),{force:true})
+      const kept=sceneOf(e)
+      const lead=[kept && '当次验收的日志和截图在 loopit/'+kept+'/，先看 summary.md。loopit/.screenshots/qa/ 里是你之前自测留下的，不是这一次的。',note].filter(Boolean)
+      if(lead.length)writeFileSync(reportFile(dir,g,'repair-scene'),lead.join('\n')+'\n',{mode:0o600})
+      else rmSync(reportFile(dir,g,'repair-scene'),{force:true})
       logState(dir,g,'repair-started')
     }
   }

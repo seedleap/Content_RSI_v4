@@ -7,7 +7,7 @@ import { abandoned, bootedAt, readJSON, writeJSON } from './files.ts'
 // multiplayer 只见于已签收的旧三轮作品，留着供从头列出记录。
 const nodes:Record<string,string> = {
   prototype:'首轮完成，原型已封存', multiplayer:'本地多人完成', integrate:'接入完成', blind:'盲玩结束', 'blind-reply':'原会话已处理盲玩反馈',
-  'repair-started':'验收未通过，交原会话返修', repair:'返修完成，开始复验', accepted:'验收通过，已签收',
+  'repair-started':'验收未通过，交原会话返修', 'repair-held':'同一报错出现在多款作品上，没有派返修，等用户决定', repair:'返修完成，开始复验', accepted:'验收通过，已签收',
   failed:'验收未通过，制作停止', blocked:'制作受阻', interrupted:'制作已中断',
 }
 // 这些节点之后进程通常马上结束，或紧跟着进入返修。
@@ -27,10 +27,10 @@ export function progress(dir:string, after=0) {
     try { row = JSON.parse(rows[i]) } catch { continue }
     const text = row?.action && nodes[row.action]
     if (!text) continue
-    const failed = row.action==='repair-started' || stopping.includes(row.action!)
-    // 验收失败紧接着就是返修，只报返修这一条。
-    if (row.action==='repair-started' && milestones.at(-1)?.action==='failed' && milestones.at(-1)!.seq===i) milestones.pop()
-    const nth = row.action!.startsWith('repair') && row.repairs!>1 ? '（第 '+row.repairs+' 次返修）' : ''
+    const next = row.action==='repair-started' || row.action==='repair-held', failed = next || stopping.includes(row.action!)
+    // 验收失败紧接着就是返修或停下等决定，只报后面这一条。
+    if (next && milestones.at(-1)?.action==='failed' && milestones.at(-1)!.seq===i) milestones.pop()
+    const nth = row.action!.startsWith('repair') && row.action!=='repair-held' && row.repairs!>1 ? '（第 '+row.repairs+' 次返修）' : ''
     milestones.push({seq:i+1, action:row.action!, text:text+nth, at:String(row.at??''), minutes:Math.round((row.elapsedMs??0)/60000),
       ...(failed && row.problem ? {problem:row.problem} : {})})
   }
