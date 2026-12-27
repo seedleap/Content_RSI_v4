@@ -67,7 +67,7 @@ const upgrade=/must be upgraded|upgrade.required/i
 const refused=new RegExp('\\b(?:source_changed|artifact_changed|delivery_failed|build_failed|project_busy|delivery_busy|project_locked|'+
   'base_task_mismatch|ENOENT|EACCES|ENOSPC|ENOMEM|EMFILE|ERR_CHILD_PROCESS_STDIO_MAXBUFFER)\\b|The project build failed:|'+
   'closed without a commit|changed after the game was built|not a build of this delivery|project is busy|running for this project','i')
-const offline=/\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE|UND_ERR_(?:CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|SOCKET)|CERT_HAS_EXPIRED|UNABLE_TO_VERIFY_LEAF_SIGNATURE)\b/i
+export const offline=/\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE|UND_ERR_(?:CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|SOCKET)|CERT_HAS_EXPIRED|UNABLE_TO_VERIFY_LEAF_SIGNATURE)\b/i
 // Creator 在 deploy-* 里先跑本机检查，全部通过才发部署请求。
 const local:[RegExp,Unsent][] = [
   [/Dock backend type-check failed:/,'typecheck'],
