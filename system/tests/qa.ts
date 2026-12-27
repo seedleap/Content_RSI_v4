@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { checkMotion } from './motion.ts'
 
 // 只用于 writeProbe 的样例游戏：补上它的钩子和一个自写套件，实跑底座的通用自测。
 const hooks = `const score = page => page.locator('[data-probe-tap]').innerText()
@@ -110,7 +111,7 @@ export function checkQa(project:string, env:Record<string, string|undefined>) {
   const all = run()
   assert.equal(all.status, 0, all.stdout + all.stderr)
   const report = lines(all.stdout)
-  assert.equal(report.length, 8, all.stdout)
+  assert.equal(report.length, 9, all.stdout)
   assert.match(report[0], /^core 通过（\d+ 秒） 1 步触控后记录首个核心操作 tap$/)
   assert.match(report[1], /^room 通过（\d+ 秒）$/)
   assert.match(report[2], /^share 通过（\d+ 秒）$/)
@@ -118,8 +119,10 @@ export function checkQa(project:string, env:Record<string, string|undefined>) {
   assert.match(report[4], /^offline 通过（\d+ 秒）$/)
   assert.match(report[5], /^layout 通过（\d+ 秒） 拼图 \.screenshots\/qa\/layout-\*\.jpg/)
   assert.doesNotMatch(report[5], /提醒/, '44×44 的按钮不应提醒')
-  assert.match(report[6], /^pair 通过（\d+ 秒） 自写套件可用$/)
-  assert.equal(report[7], '自测合计：7 通过，0 未通过，0 跳过')
+  // 点一下走到位的样例没有持续移动，如实写没有核对，不算通过了均匀，也不算未通过。
+  assert.match(report[6], /^pace 通过（\d+ 秒） 没有核对移动是否均匀：角色没有持续移动/)
+  assert.match(report[7], /^pair 通过（\d+ 秒） 自写套件可用$/)
+  assert.equal(report[8], '自测合计：8 通过，0 未通过，0 跳过')
   for (const name of ['layout-more', 'layout-400', 'layout-360', 'layout-390', 'layout-430', 'layout-320', 'layout-counter', 'core-ready', 'room-a', 'share-a', 'share-b', 'share-invite', 'full-room', 'offline-back'])
     assert.ok(existsSync(join(project, '.screenshots/qa', name + '.jpg')), name)
   assert.match(readFileSync(join(project, '.screenshots/qa/core.log'), 'utf8'), /^本机房间 http:\/\/127\.0\.0\.1:\d+\/$/m)
@@ -148,6 +151,7 @@ export function checkQa(project:string, env:Record<string, string|undefined>) {
   } finally { writeFileSync(game, source) }
 
   checkShare(project, run)
+  checkMotion(project, () => run('pace'))
 
   // 按钮压在平台的胶囊或刘海下面点不到，算未通过。底座退回只在全屏时避让的写法，沉浸首页那一行会报出来。
   const css = join(project, 'src/index.css'), styles = readFileSync(css, 'utf8')
@@ -241,5 +245,5 @@ export function checkQa(project:string, env:Record<string, string|undefined>) {
   const skipped = run('full')
   assert.equal(skipped.status, 0, skipped.stdout + skipped.stderr)
   assert.deepEqual(lines(skipped.stdout), ['full 跳过：样例只测跳过', '自测合计：0 通过，0 未通过，1 跳过'])
-  console.log('底座通用自测在样例上通过：就绪与首操、双端同房、满房分房、断线练习、15 种语言和五档布局，自写套件、失败定位和跳过也按约定输出')
+  console.log('底座通用自测在样例上通过：就绪与首操、双端同房、满房分房、断线练习、15 种语言和五档布局、移动均匀与不匀的区分，自写套件、失败定位和跳过也按约定输出')
 }

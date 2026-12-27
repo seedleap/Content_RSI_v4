@@ -60,7 +60,8 @@ const sameFoundation:Record<string,readonly string[]>={
   // 只剩一款中断的作品装着 93ec 这一版。之后的改动不在固定文件里的，旧副本没有也能玩；在固定文件里的，验收会补齐。
   // 玩家语言改由 src/locale.ts 判断后，旧副本自己的文案照旧，index.html 写死的语言要由作品自己删掉。
   // 用这一版底座装出的样例，补齐固定文件后已实测构建、双端回放和未登录分享页。
-  '8425a853ed9dde0bea10c0503480a14cc67ca4094321ca75a932afe587fcfeb2':['93ec8560bafa57ac91e2ecb0266d00d919470487572591006c91b0dcd1221c09'],
+  // 8425 之后只加了 pace 自测和插值写法的说明，成品和验收标准不变。
+  'b562cdbaf14d4d531c3184c48fd7f26adc03a8278c5d05d5e882ed8565215c07':['93ec8560bafa57ac91e2ecb0266d00d919470487572591006c91b0dcd1221c09'],
 }
 export const priorFoundations=()=>sameFoundation[foundationDigest()]??[]
 export const knownFoundation=(hash:string)=>hash===foundationDigest() || priorFoundations().includes(hash)

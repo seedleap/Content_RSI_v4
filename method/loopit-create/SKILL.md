@@ -65,7 +65,7 @@ Play the game with touch input and look at the screenshots. Controls must stay c
 
 - Mark the next thing a new player should touch with `data-lp-core`, and any start button with `data-lp-enter`. The checks use these to play.
 - Describe one real interaction between two players in the `together` hook of `qa/game.mjs`.
-- `pnpm -s qa core room share offline layout perf` covers first action, two players, signed-out players on the share page, disconnection, languages and screen sizes, and speed.
+- `pnpm -s qa core room share offline layout pace perf` covers first action, two players, signed-out players on the share page, disconnection, languages and screen sizes, even movement at 30–120 Hz, and speed. Fix every `pace` reminder (提醒). A good frame rate does not rule out uneven movement.
 - `run room "$GAME"` runs Creator's own two-player check locally, without login or upload.
 - `pnpm build` runs type checks, tests and lint.
 
