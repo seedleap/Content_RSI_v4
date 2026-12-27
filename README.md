@@ -149,7 +149,7 @@ npm run -s v4 -- make '/path/to/demo.mov' --detach
 - 缺少工具、依赖下载失败、磁盘或权限不足等本机问题不占返修，保留工作副本。修复后运行 `npm run -s v4 -- check game_1217_0001` 按原编号复验。复验遇到作品问题时，由原会话返修一次。接入或返修回合中断时请用 `resume` 续作。`check` 不发布。
 - 要将本地成品公开上线，或核对并续办中断的发布，运行 `npm run -s v4 -- publish game_1217_0001`。先核对测试号已公开，再发正式号。两端都用成品 `release.en.json` 中的英文标题和描述，续发复用项目绑定和已固定的封面。
 - 同一成品的类型检查、测试和代码检查只跑一次，通过后记在 `releases/tested.json`，两端共用，续发和换封面后的重发也沿用，只重新安装依赖和构建。成品、制作轮次或 Node.js 版本变了就重跑，没通过的不留记录。作品自己改过构建前后步骤的，照旧每端完整跑一遍。Creator 部署前自己的检查和构建不受影响。
-- 自动发布和手动发布都调用 **Loopit Creator 0.2.19** 随附的 CLI（Node.js 22.19 或更高版本）。每个账号在同一项目、同一交付任务中部署联机房间、部署 Dock 并上传客户端。旧作品没有 `backend/src/handler.ts` 时跳过 Dock。无需单独部署。回执中的 `dock: "bound"` 表示已核对本次上传的云存档绑定，玩家读写进度仍需在游戏内验证。
+- 自动发布和手动发布都调用本机当前的 **Loopit Creator**（现为 0.2.22）随附的 CLI，需要 Node.js 22.19 或更高版本。换版本时按[升级 Creator](#升级-creator) 操作。每个账号在同一项目、同一交付任务中部署联机房间、部署 Dock 并上传客户端。旧作品没有 `backend/src/handler.ts` 时跳过 Dock。无需单独部署。回执中的 `dock: "bound"` 表示已核对本次上传的云存档绑定，玩家读写进度仍需在游戏内验证。
 - `status` 只读取本机记录。`acceptance` 分列这次签收中工坊实测（`tool`）、制作会话自报（`self`）和未验证（`unverified`）的范围。`acceptance.evidence.core` 为 `verified` 才表示回放证实了首个核心操作，`share` 为 `verified` 才表示未登录分享页通过。旧作品没有这些字段。`ready` 表示制作通过，`live` 表示已收到当前成品和当前封面的双号公开回执。`incomplete` 时保留成品，用 `publish` 核对原任务。若无法确认提交结果，保留回执并人工核实，勿删除记录重发。首发中断的例外见[首发中断后的续办](#首发中断后的续办)。
 - 发布命令失败时，回执的 `diagnostic` 留下命令、退出码、HTTP 状态、用时和一行简短原因 `detail`。原因取工具的报错行，隐去网址、路径、邮箱、账号、凭据、引号内的内容和各类编号，不保存原始输出。能否续办只看状态判断：明确拒绝、本机没能执行和校验未通过都不当作已提交，只有结果未明的上传才核对云端提交。`unsent` 表示停在 Creator 的本机检查（`typecheck` 类型检查，`build` 重新安装构建，`room` 房间检查），部署请求没有发出。没有这个字段的失败都按结果未知处理。
 - 重定向标准输出时，结果为一个 JSON 对象，进度写入标准错误。
@@ -268,7 +268,7 @@ npm run -s v4 -- queue status
 - **断网**　会话断线或因连不上模型没能启动的，不算作品失败。单独一次隔 5 分钟续办。十分钟内有两款断线，其中有连模型的，或不止一个网站连不上，就认定断网，只剩一款在做时它连断两次也算，暂停派发、封面和发布并弹本机通知。之后每 5 分钟放一款试跑，三分钟没再断就恢复，同时款数不变。在途会话不打断，网络恢复后多半能自己接着做。只有一款反复断线、其他都正常的，第 4 次起按平常的中断计次。
 - **封面**　签收后先单独画封面，画好固定了再排发布，发布名额只用来联系平台。同时画的款数用 `--draw` 设置，不占制作和发布名额。没画成的隔 5、15、45 分钟各再试一次，仍不成就列给人，用 `queue retry` 重来。封面没画成只影响这一款，不计入连续失败。封面的模型用量到顶时，半小时内不再画新的，制作和已有封面的发布照常。已用 `cover` 固定过封面的直接发布。
 - **发布**　验收通过且首个核心操作已证实的，由队列双号公开，每款先测试号后正式号，[仅测试号](#仅测试号)的发完测试号就结束，记为 `staged`。默认最多三款同时进行，不占制作名额。负载超过停派线时发布减半（默认两款），画封面不减。可用内存低于停派线时两样各退回两款。都不全停，已在进行的不打断。默认每天不限量，用 `--daily` 设了上限的，超出的留到第二天，封面照画。首个核心操作未证实的留在本地。平台还在审核的，之后只查询原任务。首发中断的按[首发中断后的续办](#首发中断后的续办)处理，原交付没释放时先放下，每十分钟核对一次，不占发布名额，超过 3 小时仍不能确认就列给人。其他提交结果不明的不重发，列给人核对。同一款另有发布进程在跑时跳过，等它结束。队列派发的作品签收后不会自行发布，手动 `resume` 也一样，需要提前发布时用 `publish`。
-- **发布不稳时**　测试号和正式号规则相同。断线、超时、平台出错、登录失效或 Creator 要升级才算，作品自己的问题只把那一款列给人。
+- **发布不稳时**　测试号和正式号规则相同。断线、超时、平台出错、登录失效或 Creator 要升级才算，作品自己的问题只把那一款列给人。[升级 Creator](#升级-creator) 后先跑预检再恢复发布。
   - **降速**　出现一次就改为一次发一款，在发的不打断，每公开一款加一款，直到回到 `--publish`。降速期间，要新建项目的作品先只读查一款已公开的作品，查不通就不建。
   - **停发**　连续 3 款发不出去，或只有一款可发而它连续 3 次发不出去，就只停发布，制作和封面照常。隔 15 分钟试发一款，试 4 次后改为隔 30 分钟，再试 2 次后一直隔 60 分钟，不设次数上限。先试已有项目的，一次只试一款。真的传上去并公开一款才算恢复，再按一款、两款、三款加回。原交付还占用着、还在审核或作品自己有问题的，不算一次试发，马上换下一款。
   - **单款**　其他作品都能发，只有它连续 3 次发不出去，就列给人。停发期间的失败不记在作品名下，也不计入 3 小时。
@@ -521,7 +521,7 @@ npm ci
 
 ### RoomKit 与昵称
 
-`method/foundation/1214/` 的 `src/room/` 和 `server/room/` 是平台原版 RoomKit，取自 [codex-agent loopit-toolkit-v0.2.19](https://github.com/seedleap/codex-agent/tree/loopit-toolkit-v0.2.19/resources/skills/loopit-game-colyseus/assets)，与工坊发布用的 Creator 同版，逐字节一致，不在本仓修改。升级 Creator 时整套替换，测试会核对摘要。
+`method/foundation/1214/` 的 `src/room/` 和 `server/room/` 是平台原版 RoomKit，取自 [codex-agent loopit-toolkit-v0.2.19](https://github.com/seedleap/codex-agent/tree/loopit-toolkit-v0.2.19/resources/skills/loopit-game-colyseus/assets)，逐字节一致，不在本仓修改。发布用的 Creator 已到 0.2.22，其中 `gameRoom.ts`、`useGameRoom.ts` 和 `foundation.ts` 有更新，底座还没有跟进。更新底座时整套替换，测试会核对摘要。
 
 昵称只走 RoomKit。底座以空名字进房，RoomKit 读到 Loopit 昵称后随进房带上，晚到则入座后补一次。游客、App 外或读取失败时保留 `Player N`。重名由房间加编号，断线后若以新座位重进，旧座位保留期内也会加编号。`src/useSession.ts` 只另取账号 ID，供实验和作品识别本人。
 
@@ -582,21 +582,30 @@ npm run test:commerce
 
 `npm test` 里的内购测试直接加载底座源码，用 `server/localDock.mjs` 代替平台，核对核销中途断线、并发核销、分批到账、退款、房间只读、未决购买不重复下单、商品表规则、旧副本补齐，以及没开内购时后端接口不变。`npm run test:commerce` 用一款带永久商品和消耗品的样例安装、构建，构建时用共用测试工具跑登录同房、读写失败和旧房间写入作废，再用 Chrome 跑 `shop`、`core`、`room` 和 `layout`。`shop` 那次按签收的方式跑，副本里的套件已换成必然失败的，消耗品排在商品表最前。两者都不访问平台，不产生订单。
 
-### Creator 0.2.19 的 Dock 本地检查
+### 升级 Creator
 
-有 Deno 时可单独运行 `node --experimental-strip-types system/tests/dock-precheck.ts`。它在临时项目里验证错误代码会被拦截、正确代码能加载 SDK。Deno 可能下载 npm 依赖，部署请求由测试替身拦截。
+新工具包不带本机补丁，部署 Dock 前的类型检查可能报 `TS2307`，找不到 `@supabase/supabase-js`。工坊会把它当成作品自己的问题，不会停发，而是逐款列给人。**所以升级后先跑预检，通过了再恢复发布。** 以下命令在主目录执行，需要 Deno。
 
-仅当 0.2.19 报 `TS2307` 找不到 `@supabase/supabase-js` 时，在开发目录执行以下命令。补丁只把 SDK 的 `imports` 带入临时检查目录。该版本的映射来自 SDK 自带的 `tests/runtime/deno.json`。重装或升级工具包后先复测。
+1. 运行 `npm run -s v4 -- queue pause`，等在发的作品跑完，再升级工具包。暂停期间也不派新作，在途制作不受影响。
+2. 升级后跑预检。它在临时项目里核对错误代码会被拦截、正确代码能加载 SDK，部署请求由测试替身拦截，不会上传。输出里的 Creator 版本应是新版。
 
-```sh
-kit="$HOME/.loopit-ops/toolkits/loopit-creator-0.2.19"
-fix="$PWD/system/release/loopit-creator-0.2.19-dock.patch"
-git -C "$kit" apply --check "$fix" && git -C "$kit" apply "$fix"
-node --experimental-strip-types system/tests/dock-precheck.ts "$kit"
-```
+   ```sh
+   kit="$HOME/.loopit-ops/toolkits/current"
+   node --experimental-strip-types system/tests/dock-precheck.ts "$kit"
+   ```
+
+3. 只有报上面这个 `TS2307` 时才打补丁，然后再跑一遍预检。补丁只把 SDK 自带的 `imports` 带入临时检查目录，0.2.19 到 0.2.22 通用。
+
+   ```sh
+   fix="$PWD/system/release/loopit-creator-dock.patch"
+   git -C "$kit" apply --check "$fix" && git -C "$kit" apply "$fix"
+   node --experimental-strip-types system/tests/dock-precheck.ts "$kit"
+   ```
+
+4. 预检通过后运行 `npm run -s v4 -- queue run --detach` 恢复。补丁打不上或报其他错误时保持暂停，先查原因。只报 `Command failed: deno check` 多半是首次下载 SDK 超过 60 秒，再跑一次。
 
 Creator 会在 `deploy-colyseus` 和 `publish` 里重新安装依赖并构建。工坊给它带上自己安装时用的 pnpm 缓存设置，否则它在新的 HOME 里会删掉 `node_modules`，把依赖全部重新下载。
 
-`publish` 部署 Dock 时，会把一个带固定缓存目录的 `deno` 放在 PATH 最前面，SDK 只在首次下载，检查的内容和参数不变。缓存在 `~/Library/Caches/Content_RSI_v4/deno`（其他系统为 `~/.cache/Content_RSI_v4/deno`），可以随时删除。日志提示“没有用上固定缓存”时，说明 Creator 的启动脚本改写了 PATH，检查仍照常进行。
+`publish` 部署 Dock 时，会把一个带固定缓存目录的 `deno` 放在 PATH 最前面，SDK 只在首次下载，检查的内容和参数不变。预检也用这份缓存。缓存在 `~/Library/Caches/Content_RSI_v4/deno`（其他系统为 `~/.cache/Content_RSI_v4/deno`），可以随时删除。日志提示“没有用上固定缓存”时，说明 Creator 的启动脚本改写了 PATH，检查仍照常进行。
 
 撤销本机补丁可用 `git -C "$kit" apply --reverse "$fix"`。这些操作不会续发已有交付任务。
