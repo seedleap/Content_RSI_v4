@@ -23,6 +23,9 @@ export default {
   // 界面由 DOM 绘制时开启，layout 会额外检查所有按钮在屏内、可点且文字不溢出。
   // dom: true,
 
+  // 让角色朝一个方向持续走，返回松手函数。turn 是单数时换相反方向，免得一直顶着墙。默认按住拖动能走起来时不用写。pace 会调用。
+  // async move(page, kit, turn) { return async () => {} },
+
   // 打开商店。商店入口标了 data-lp-shop 时不用写。shop 会调用。
   // async shop(page, kit) {},
 

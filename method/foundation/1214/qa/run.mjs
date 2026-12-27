@@ -9,7 +9,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 // 工坊用自己的套件核对作品副本时，LP_QA_ROOT 指向那份副本：钩子、房间和截图都用副本里的。
 const root = process.env.LP_QA_ROOT ? resolve(process.env.LP_QA_ROOT) : dirname(here)
 const out = join(root, '.screenshots', 'qa')
-const order = ['core', 'room', 'share', 'full', 'offline', 'layout', 'shop']
+const order = ['core', 'room', 'share', 'full', 'offline', 'layout', 'pace', 'shop']
 const load = async file => (await import(pathToFileURL(file).href)).default
 
 // suites/ 是底座的通用套件，own/ 是本作自写的套件，两边共用 kit.mjs。
