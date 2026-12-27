@@ -16,7 +16,7 @@ import { readTag } from '../recommend/tag.ts'
 import { gauge } from './gauge.ts'
 import { ceiling } from './ramp.ts'
 import { adopt, local, versionKey } from '../version.ts'
-import { createRunner, day, serve, strainOf } from './run.ts'
+import { createRunner, day, serve, siteOf, strainOf } from './run.ts'
 import { openStore, unfinished, type Config, type Item, type Options, type Store } from './store.ts'
 
 const defaults = ():Config => ({max:ceiling,publish:3,draw:6,daily:null,memory:32,load:availableParallelism()})
@@ -96,11 +96,15 @@ function report(library:string, store:Store) {
     const tag = i.gameId && readTag(join(library,i.gameId))
     return tag && tag.status!=='synced' ? [{item:i.id,gameId:i.gameId,status:tag.status,problem:tag.problem,next:command+'tag '+i.gameId}] : []
   })
+  // 连着看不了而暂缓的网站，waiting 是在等它的条目数，failed 是暂缓后又没看成的次数。
+  const sites = Object.entries(memory?.sites ?? {}).map(([site,{reason,failed,nextAt}]) =>
+    ({site,reason,failed,nextAt:new Date(nextAt).toISOString(),waiting:of('waiting','starting').filter(i => siteOf(i.input)===site).length}))
   const counts:Record<string,number> = {}
   for (const i of items) counts[i.state] = (counts[i.state] ?? 0)+1
   return {
     running:!!pid,pid:pid || undefined,...outdated(store),paused:store.paused(),strain:strainOf(g,config),
     publishing:sending(config,memory),
+    ...(sites.length ? {sites} : {}),
     ...(memory?.coverAt && memory.coverAt>now ? {coverAt:new Date(memory.coverAt).toISOString()} : {}),
     level:memory?.ramp.level,...(pid && !store.paused() && memory?.hold ? {hold:memory.hold} : {}),config,machine:{freeGB:Math.round(g.freeGB),load:Math.round(g.load*10)/10},
     counts,submittedToday:items.filter(i => i.publish?.day===day(now)).length,
@@ -149,7 +153,8 @@ async function run(library:string, store:Store, args:string[], signal:AbortSigna
   store.configure(change)
   store.unpause()
   // 只停发布的那种不会一下放开，马上试发一款，成了才逐步加回。
-  if (store.memory()?.outage) store.request({op:'probe'})
+  // 暂缓的网站也马上各试一条。
+  if (store.memory()?.outage || Object.keys(store.memory()?.sites ?? {}).length) store.request({op:'probe'})
   const active = writer(store.dir)
   if (active) return {running:true,pid:active,config:store.config()}
   if (values.detach) return {running:true,pid:await detach(store),config:store.config(),log:store.log}

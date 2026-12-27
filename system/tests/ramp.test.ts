@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { drained, fresh, observe, paced, perGame, rested, restore, roomFor, slipped, type Ramp, type Reading } from '../queue/ramp.ts'
+import { drained, fresh, observe, paced, perGame, refilled, rested, restore, roomFor, slipped, type Ramp, type Reading } from '../queue/ramp.ts'
 
 const minute = 60*1000
 // 默认是余量充足、名额用满、还有作品在等。
@@ -117,4 +117,22 @@ test('memory is kept for what running games will still use before a new one is l
   assert.equal(roomFor(40,32,3,[8]),2)
   // 90 GB 可用、底线 32 GB 时，从空队列派满 15 款仍有余。
   assert.equal(roomFor(90,32,3,[]),19)
+})
+
+test('a refilled usage limit goes back to where it was, at most fifteen, and starts low when it ran out again within the hour',() => {
+  const r:Ramp = {...fresh(30,0),level:28}
+  drained(r,30,10*minute)
+  drained(r,30,25*minute)
+  assert.equal(r.level,3)
+  refilled(r,30,40*minute)
+  assert.deepEqual([r.level,r.drained],[15,undefined],'试跑又到顶不改最初的款数')
+  drained(r,30,60*minute)
+  refilled(r,30,75*minute)
+  assert.equal(r.level,3)
+  r.level = 9
+  drained(r,30,200*minute)
+  refilled(r,30,215*minute)
+  assert.equal(r.level,9,'原来不到 15 款的只回到原来')
+  refilled(r,30,230*minute)
+  assert.equal(r.level,9)
 })

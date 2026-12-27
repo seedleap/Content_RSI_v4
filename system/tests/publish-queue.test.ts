@@ -423,7 +423,7 @@ test('a notice is passed to the system as plain text and can be switched off',t 
   t.after(() => { if (old===undefined) delete process.env.CONTENT_RSI_V4_QUEUE_NOTIFY; else process.env.CONTENT_RSI_V4_QUEUE_NOTIFY = old })
   delete process.env.CONTENT_RSI_V4_QUEUE_NOTIFY
   notify('发布已暂停" & (do shell script "x")','darwin',run)
-  assert.deepEqual([ran.length,ran[0][0],ran[0].at(-2),ran[0].at(-1)],[1,'/usr/bin/osascript','发布已暂停" & (do shell script "x")','V4 发布队列'])
+  assert.deepEqual([ran.length,ran[0][0],ran[0].at(-2),ran[0].at(-1)],[1,'/usr/bin/osascript','发布已暂停" & (do shell script "x")','V4 队列'])
   assert.ok(ran[0].slice(1,-2).every(part => !part.includes('发布已暂停')))
   notify('x','linux',run)
   process.env.CONTENT_RSI_V4_QUEUE_NOTIFY = '0'

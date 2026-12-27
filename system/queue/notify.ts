@@ -5,5 +5,5 @@ import { execFile } from 'node:child_process'
 export function notify(text:string, platform:string=process.platform, run=execFile) {
   if (platform!=='darwin' || process.env.CONTENT_RSI_V4_QUEUE_NOTIFY==='0') return
   run('/usr/bin/osascript',['-e','on run argv','-e','display notification (item 1 of argv) with title (item 2 of argv)','-e','end run',
-    text.slice(0,200),'V4 发布队列'],{timeout:5000},() => {})
+    text.slice(0,200),'V4 队列'],{timeout:5000},() => {})
 }

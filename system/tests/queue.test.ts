@@ -10,7 +10,7 @@ import { test, type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Gauge } from '../queue/gauge.ts'
 import { queue } from '../queue/index.ts'
-import { createRunner, day, lanes, limited, timings, type Deps } from '../queue/run.ts'
+import { createRunner, cutOff, day, lanes, limited, siteOf, timings, type Deps } from '../queue/run.ts'
 import { openStore, type Config } from '../queue/store.ts'
 import { nextGameId, readJSON, repo, writeJSON } from '../workshop/files.ts'
 import { create } from '../workshop/game.ts'
@@ -30,7 +30,7 @@ function setup(t:TestContext, config:Partial<Config> = {}) {
   store.ready()
   let now = Date.now()
   const machine:Gauge = {freeGB:100,load:1,lately:1}
-  const calls:string[][] = [], log:string[] = [], env:(Record<string,string>|undefined)[] = []
+  const calls:string[][] = [], log:string[] = [], told:string[] = [], env:(Record<string,string>|undefined)[] = []
   const dir = (id:string) => join(library,id)
   const busy = (id:string) => writeJSON(join(dir(id),'.writer'),{pid:process.pid,token:'fake'})
   // 每款作品下一次 status 的结果，由用例设定。
@@ -54,7 +54,7 @@ function setup(t:TestContext, config:Partial<Config> = {}) {
     publish(_args:string[]):Done|Promise<Done> { return {code:0} },
   }
   const deps:Deps = {
-    gauge:() => machine, usage:() => new Map(), now:() => now, log:s => log.push(s),
+    gauge:() => machine, usage:() => new Map(), now:() => now, log:s => log.push(s), notify:s => told.push(s),
     async call(args,_name,extra) {
       if (args[0]==='status') return {code:0,out:status.get(args[1])}
       calls.push(args)
@@ -64,7 +64,7 @@ function setup(t:TestContext, config:Partial<Config> = {}) {
   }
   let runner = createRunner(library,store,deps)
   const f = {
-    library,store,machine,calls,log,env,act,status,dir,busy,deps,
+    library,store,machine,calls,log,told,env,act,status,dir,busy,deps,
     get runner() { return runner },
     get now() { return now },
     add:(count:number, options={}) => { for (let n=0; n<count; n++) store.add(link(store.list().length+1),options,new Date().toISOString()) },
@@ -275,13 +275,172 @@ test('videos that can neither be watched nor downloaded are listed at once while
   const f = setup(t)
   f.add(5)
   const make = f.act.make
-  const problem = '测评无法观看：稿件已失效；下载也没成功：yt-dlp 退出 1 HTTP Error 429: Too Many Requests'
+  const problem = '测评无法观看：视频不见了；下载也没成功：yt-dlp 退出 1 ERROR: [youtube] x: Video unavailable'
   f.act.make = args => args[1]===link(5) ? make(args) : {code:1,problem}
   await f.ticks(8,3*minute)
   assert.deepEqual(f.states(),['failed','failed','failed','failed','making'])
   assert.equal(f.did('make').length,5,'不反复访问网站')
   assert.equal(f.item(1).problem,problem)
-  assert.equal(f.store.paused(),undefined,'不算连续失败，网站的 429 也不是模型用量到顶')
+  assert.equal(f.store.paused(),undefined,'不算连续失败')
+  assert.deepEqual(f.runner.memory.sites,undefined,'视频自己的问题，不怪网站')
+})
+
+const offline = 'Claude 回合未完成 Terminal did not reach ready state'
+const reset = 'Claude 回合未完成 API Error: Connection dropped (ECONNRESET). Check the proxy set in https_proxy, then try again.'
+const ssl = (site:string) => '测评无法观看：测评页面没有出现可播放的视频：'+site+'；下载也没成功：yt-dlp 退出 1 ERROR: [youtube] x: Unable to download API page: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol'
+const cookies = '测评无法观看：测评页面没有出现可播放的视频：直播回放 - 抖音；下载也没成功：yt-dlp 退出 1 ERROR: [Douyin] 77: Fresh cookies (not necessarily logged in) are needed'
+
+test('a broken connection is told apart from a game or video of its own fault, and links are grouped by site',() => {
+  for (const text of [offline,reset,ssl('www.youtube.com'),'curl: (35) BoringSSL SSL_connect (SSL_ERROR_SYSCALL; error queue empty)','net::ERR_PROXY_CONNECTION_FAILED']) assert.ok(cutOff(text),text)
+  for (const text of [cookies,'测评无法观看：Chrome 响应超时 Page.navigate','Claude 回合未完成 Timed out after 9000s','内购自测未通过']) assert.ok(!cutOff(text),text)
+  assert.deepEqual(['https://www.douyin.com/video/1','https://v.douyin.com/a/','https://b23.tv/x','https://youtu.be/x','https://m.youtube.com/watch?v=x','https://a.example.co.uk/x','/tmp/a.mp4','C:\\a.mp4'].map(siteOf),
+    ['douyin.com','douyin.com','bilibili.com','youtube.com','youtube.com','example.co.uk',undefined,undefined])
+})
+
+test('two games cut off together stop the queue without spending retries, and it goes on by itself once one gets through',async t => {
+  const f = setup(t)
+  f.add(6)
+  await f.ticks(5)
+  f.end(1,stopped(offline))
+  await f.tick()
+  assert.deepEqual([f.store.paused(),f.item(1).state,f.item(1).retries],[undefined,'retry',0],'单独一次不停队列')
+  f.end(2,stopped(reset))
+  await f.tick()
+  assert.deepEqual([f.store.paused()?.kind,f.item(1).state,f.item(2).state,f.item(2).retries],['network','retry','retry',0])
+  assert.equal(f.told.length,1)
+  assert.match(f.told[0],/^队列已暂停.*网络断开/)
+  const sent = () => f.did('make').length+f.did('resume').length, before = sent()
+  // 在途的陆续断线，不推迟试跑。
+  const nextAt = f.store.paused()!.nextAt
+  await f.tick(2*minute)
+  f.end(3,stopped(offline))
+  await f.tick()
+  assert.deepEqual([f.store.paused()?.nextAt,sent()],[nextAt,before])
+  // 断了一个小时，每 5 分钟只试一款，哪一款都不耗续办次数，也不记失败。
+  for (let n=0; n<11; n++) {
+    await f.tick(5*minute)
+    assert.equal(sent(),before+n+1)
+    const id = f.store.paused()!.probe!.item
+    f.end(Number(id),stopped(offline))
+    await f.tick()
+  }
+  f.restart()
+  assert.deepEqual([f.states().slice(0,3),f.store.list().map(i => i.retries),f.store.paused()?.kind],[['retry','retry','retry'],[0,0,0,0,0,0],'network'])
+  assert.equal(f.told.length,1,'试跑没成只写日志')
+  await f.tick(5*minute)
+  await f.tick(2*minute)
+  assert.equal(f.store.paused()?.kind,'network')
+  await f.tick(minute)
+  assert.equal(f.store.paused(),undefined)
+  assert.match(f.told.at(-1)!,/^队列恢复：.*试跑连上了/)
+  assert.equal(f.runner.memory.ramp.level,15,'断网不减款数')
+  await f.ticks(4)
+  assert.deepEqual(new Set(f.states()),new Set(['making']))
+})
+
+test('a game that alone keeps losing its connection is handled like any other interruption after three free tries',async t => {
+  const f = setup(t)
+  f.add(2)
+  await f.ticks(2)
+  for (let n=1; n<=6; n++) {
+    f.end(1,stopped(reset))
+    await f.tick()
+    assert.equal(f.store.paused(),undefined)
+    if (n===6) break
+    assert.deepEqual([f.item(1).state,f.item(1).retries],['retry',Math.max(0,n-3)])
+    await f.tick(11*minute)
+    assert.equal(f.item(1).state,'making')
+  }
+  assert.equal(f.item(1).state,'failed')
+  // 验收里连不上本机服务是作品的问题。
+  f.add(1)
+  await f.tick()
+  for (const n of [2,3]) f.end(n,stopped('内购自测未通过，connect ECONNREFUSED 127.0.0.1:5173'))
+  await f.tick()
+  assert.deepEqual([f.store.paused(),f.item(2).retries,f.item(3).retries],[undefined,1,1])
+})
+
+test('the last game of a batch waits out a dead network as well',async t => {
+  const f = setup(t)
+  f.add(1)
+  await f.tick()
+  f.end(1,stopped(reset))
+  await f.tick()
+  assert.equal(f.store.paused(),undefined)
+  await f.tick(5*minute)
+  for (let n=0; n<12; n++) {
+    f.end(1,stopped(offline))
+    await f.tick()
+    assert.deepEqual([f.store.paused()?.kind,f.item(1).state,f.item(1).retries],['network','retry',0])
+    await f.tick(5*minute)
+  }
+  await f.tick(3*minute)
+  assert.deepEqual([f.store.paused(),f.item(1).state,f.told.length],[undefined,'making',2])
+})
+
+test('videos from two sites that cannot be reached mean the network is down, and none of them is given up',async t => {
+  const f = setup(t), make = f.act.make
+  for (const input of ['https://www.youtube.com/watch?v=1','https://www.youtube.com/watch?v=2','https://www.tiktok.com/@a/video/3','https://www.youtube.com/watch?v=4']) f.store.add(input,{},new Date().toISOString())
+  f.act.make = () => ({code:1,problem:ssl('x')})
+  await f.ticks(3)
+  assert.equal(f.store.paused()?.kind,'network')
+  assert.deepEqual(new Set(f.states()),new Set(['waiting']))
+  await f.ticks(4,5*minute)
+  assert.equal(f.store.paused()?.kind,'network')
+  f.act.make = make
+  await f.ticks(3,5*minute)
+  await f.ticks(8)
+  assert.deepEqual([f.store.paused(),f.states()],[undefined,['making','making','making','making']])
+})
+
+test('three videos in a row from one site hold only that site, which is tried again until one can be watched',async t => {
+  const f = setup(t), make = f.act.make
+  for (let n=1; n<=6; n++) f.store.add('https://www.douyin.com/video/'+n,{},new Date().toISOString())
+  f.add(2)
+  let blocked = true
+  f.act.make = args => blocked && args[1].includes('douyin') ? {code:1,problem:cookies} : make(args)
+  await f.ticks(5)
+  assert.deepEqual(f.states(),['waiting','waiting','waiting','waiting','waiting','waiting','making','making'],'其他网站照常，先失败的也放回来')
+  assert.equal(f.did('make').length,5)
+  assert.equal(f.told.length,1)
+  assert.match(f.told[0],/^douyin\.com 连续 3 条视频看不了/)
+  assert.equal(f.store.paused(),undefined)
+  const status = async () => await queue(f.library,['status'],new AbortController().signal,() => {}) as any
+  assert.deepEqual((await status()).sites.map((s:any) => [s.site,s.waiting,s.failed]),[['douyin.com',6,0]])
+  assert.deepEqual((await status()).attention,[])
+  // 到时间只试一条，挑试得最少的。
+  await f.ticks(4,3*minute)
+  assert.equal(f.did('make').length,5)
+  await f.ticks(3,2*minute)
+  assert.equal(f.did('make').length,6)
+  assert.equal(f.did('make').at(-1)![1],'https://www.douyin.com/video/4')
+  assert.equal(f.runner.memory.sites!['douyin.com'].failed,1)
+  // 重启后接着等。登录后 queue run 会发来 probe，马上再试，看成一条就全部接着做。
+  f.restart()
+  await f.tick(minute)
+  assert.equal(f.did('make').length,6)
+  blocked = false
+  f.store.request({op:'probe'})
+  await f.tick()
+  assert.equal(f.did('make').length,7)
+  assert.deepEqual([f.runner.memory.sites,f.told.at(-1)],[{},'douyin.com 又能看了，接着做它的条目'])
+  await f.tick(16*minute)
+  await f.ticks(6)
+  assert.deepEqual(new Set(f.states()),new Set(['making']))
+  assert.equal((await status()).sites,undefined)
+})
+
+test('a video that cannot be watched three times is given up, and a held site leaves nothing behind',async t => {
+  const f = setup(t)
+  for (let n=1; n<=3; n++) f.store.add('https://www.douyin.com/video/'+n,{},new Date().toISOString())
+  f.act.make = () => ({code:1,problem:cookies})
+  await f.ticks(60,20*minute)
+  assert.deepEqual([f.states(),f.did('make').length],[['failed','failed','failed'],9])
+  assert.deepEqual([f.runner.memory.sites,f.store.paused()],[{},undefined])
+  // 下一批重新数，不因为上一批失败过就马上暂缓。
+  f.store.add('https://www.douyin.com/video/4',{},new Date().toISOString())
+  await f.ticks(2)
+  assert.deepEqual([f.item(4).state,f.runner.memory.sites],['failed',{}])
 })
 
 test('a browser that does not start is tried again later and then given up without leaving a game',async t => {
@@ -644,7 +803,7 @@ test('还没重启的旧队列不认识仅测试号，加入和重试都先拦�
   assert.deepEqual((await add(link(9),'--staging-only') as {skipped:string[]}).skipped,[link(9)])
 })
 
-test('a usage limit tries one game every half hour and recovers by itself, unlike a pause made by a person',async t => {
+test('a usage limit tries one game every fifteen minutes and goes back to where it was, unlike a pause made by a person',async t => {
   const f = setup(t), limit = stopped('Claude 回合未完成 usage limit reached')
   f.add(8)
   await f.ticks(3)
@@ -655,31 +814,31 @@ test('a usage limit tries one game every half hour and recovers by itself, unlik
   assert.equal(f.runner.memory.ramp.level,3)
   assert.equal(f.runner.memory.ramp.history.at(-1)?.why,'模型用量到顶')
   const calls = () => f.calls.length, before = calls()
-  await f.ticks(4,7*minute)
-  assert.equal(calls(),before,'半小时内不试')
+  await f.ticks(4,3*minute)
+  assert.equal(calls(),before,'15 分钟内不试')
   // 队列重启不影响试跑的时间。
   f.restart()
   await f.ticks(2,2*minute)
   assert.equal(calls(),before+1,'只放一款，续办优先')
   assert.deepEqual(f.calls.at(-1),['resume',f.item(1).gameId,'--detach'])
   assert.equal(f.store.paused()?.probe?.item,'0001')
-  // 又到顶，再等半小时。
+  // 又到顶，再等 15 分钟。
   f.end(1,limit)
   await f.tick()
   assert.deepEqual([f.store.paused()?.kind,f.store.paused()?.probe,f.item(1).retries],['limit',undefined,0])
-  await f.ticks(4,7*minute)
+  await f.ticks(4,3*minute)
   assert.equal(calls(),before+1)
   // 因别的原因没跑成，说明不了额度，马上换一款。
-  await f.tick(3*minute)
+  await f.tick(4*minute)
   assert.equal(calls(),before+2)
   f.end(1,stopped('网络断开'))
   await f.ticks(2)
   assert.deepEqual(f.calls.at(-1),['resume',f.item(2).gameId,'--detach'])
-  await f.tick(9*minute)
+  await f.tick(2*minute)
   assert.equal(f.store.paused()?.kind,'limit')
   await f.tick(minute)
-  assert.equal(f.store.paused(),undefined,'试跑十分钟没再到顶就恢复')
-  assert.equal(f.runner.memory.ramp.level,3)
+  assert.equal(f.store.paused(),undefined,'试跑三分钟没再到顶就恢复')
+  assert.deepEqual([f.runner.memory.ramp.level,f.runner.memory.ramp.history.at(-1)?.why],[6,'模型用量恢复'],'回到到顶之前的款数')
   // 人工暂停期间再到顶，仍等人处理。
   f.store.pause({at:new Date(f.now).toISOString(),kind:'user',reason:'人工暂停'})
   f.end(2,limit)

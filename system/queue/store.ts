@@ -17,6 +17,8 @@ export type Item = {
   state:State, gameId?:string, problem?:string,
   // retries 已自动续办的次数，nextAt 之前不再派发。
   retries:number, nextAt?:number, startedAt?:number, signedAt?:number,
+  // cuts 是还没认定断网时连着断线的次数，断线不占续办次数。unseen 是这条视频没看成的次数，满 3 次就不再试。
+  cuts?:number, unseen?:number,
   // 封面没画成的次数，画成后清掉。
   cover?:{tries:number},
   // stuck 首发中断、等待核对后续办的起始时间。
@@ -26,17 +28,21 @@ export type Item = {
 }
 // publish 是同时发布的款数，draw 是同时画封面的款数。daily 为 null 时每天不限量。
 export type Config = {max:number, publish:number, draw:number, daily:number|null, memory:number, load:number}
-// limit 由队列自己恢复：到 nextAt 放一款试跑，probe 是正在试跑的条目。另两种等人处理。
-export type Pause = {at:string, kind:'user'|'failures'|'limit', reason:string, nextAt?:string, probe?:{item:string, at:string}}
+// limit 是模型用量到顶，network 是断网或连不上模型，都由队列自己恢复：到 nextAt 放一款试跑，probe 是正在试跑的条目。另两种等人处理。
+export type Pause = {at:string, kind:'user'|'failures'|'limit'|'network', reason:string, nextAt?:string, probe?:{item:string, at:string}}
 // 只停发布，和整队的暂停分开记：人工暂停盖在它上面，解除后它还在。由队列自己试发恢复。
 // failed 是已经没成的试发次数，probe 是正在试发的条目，sent 是停发后已经传上去、等平台审核的条目。
 export type Outage = {at:number, reason:string, failed:number, nextAt:number, probe?:string, sent?:string[]}
-// probe 请运行中的队列马上试发一款。
+// 某个网站连着几条视频都看不了，只暂缓这个网站的条目。failed 是暂缓后又没看成的次数，probe 是正在试的条目。
+export type Closed = {at:number, reason:string, failed:number, nextAt:number, probe?:string}
+// probe 请运行中的队列马上试发一款，暂缓的网站也各试一条。
 export type Request = {op:'drop'|'retry', item:string, version?:string, stagingOnly?:true}|{op:'probe'}
 // hold 是这一轮没有再开新作的原因。coverAt 之前不再画封面，封面的模型用量到顶时才有。
 export type Memory = {ramp:Ramp, fails:{make:number}, hold?:string, coverAt?:number,
   // send 是降速后同时发布的款数，没有表示正常。cuts 是上次发成之后没发出去的条目，sentAt 是上次发成的时间。
   outage?:Outage, send?:number, cuts?:string[], sentAt?:number,
+  // sites 是暂缓的网站，misses 是各网站连着没看成的条目。breaks 是最近的断线，from 是断在哪里：模型或某个网站。
+  sites?:Record<string,Closed>, misses?:Record<string,string[]>, breaks?:{item:string, from:string, at:number}[],
   // 写下这份记录的队列进程认得仅测试号。更新仓库后，还没重启的旧进程不会写它。
   stagingOnly?:true,
   // 正在运行的调度器启动时的工坊版本。和主目录现行的不同，说明要重启才能用上新的调度。
