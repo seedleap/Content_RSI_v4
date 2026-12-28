@@ -57,7 +57,7 @@ function pick(store:Materials, ids:string[]) {
 function status(store:Materials, ids:string[]=[]) {
   const list = store.list().filter(pick(store,ids)), of = (s:Material['state']) => list.filter(m => m.state===s)
   return {dir:store.dir,page:store.page,ready:of('ready').length,waiting:of('waiting').length,failed:of('failed').length,
-    items:list.map(({id,input,state,title,duration,check,tries,problem,nextAt}) => ({id,state,title,duration,frames:check?.frames,video:store.video(id),tries:tries.length,
+    items:list.map(({id,input,state,title,duration,check,size,login,tries,problem,nextAt}) => ({id,state,title,duration,frames:check?.frames,size,video:store.video(id),...(login ? {login} : {}),tries:tries.length,
       ...(problem ? {problem} : {}),...(nextAt ? {nextAt:new Date(nextAt).toISOString()} : {}),input}))}
 }
 
@@ -94,14 +94,14 @@ async function prepare(store:Materials, before:Material, signal:AbortSignal, pro
     const seconds = () => Math.round((Date.now()-started)/1000)
     const keep = (next:Material) => { store.save(next); return next }
     try {
-      const {folder,...shot} = await (m.input.startsWith('https:') ? fromLink(m.input,temp,signal,profile) : fromFile(m.input,temp,signal))
+      const {folder,lowered,...shot} = await (m.input.startsWith('https:') ? fromLink(m.input,temp,signal,profile) : fromFile(m.input,temp,signal))
       const seen = await check({folder,duration:shot.duration},signal), problem = flaw(shot.duration,seen)
-      if (problem) throw new Error(problem)
+      if (problem) throw Object.assign(new Error(problem),{lowered})
       for (const name of ['frames','failure.jpg']) rmSync(join(dir,name),{recursive:true,force:true})
       renameSync(folder,join(dir,'frames'))
       for (const name of readdirSync(temp).filter(n => n.startsWith(original+'.'))) renameSync(join(temp,name),join(dir,name))
       const {nextAt:_,problem:__,...kept} = m
-      return keep({...kept,...shot,state:'ready',check:seen,readyAt:new Date().toISOString(),tries:[...m.tries,{at,seconds:seconds()}]})
+      return keep({...kept,...shot,state:'ready',check:seen,readyAt:new Date().toISOString(),tries:[...m.tries,{at,seconds:seconds(),...(lowered ? {lowered} : {})}]})
     } catch (e) {
       signal.throwIfAborted()
       const problem = safeLine((e as Error).message ?? String(e))
@@ -110,7 +110,7 @@ async function prepare(store:Materials, before:Material, signal:AbortSignal, pro
       if (existsSync(join(temp,'failure.jpg'))) renameSync(join(temp,'failure.jpg'),join(dir,'failure.jpg'))
       // 网页说视频不存在，再等也不会有。
       const again = m.left>0 && m.input.startsWith('https:') && !gone.test(problem)
-      return keep({...m,problem,tries:[...m.tries,{at,seconds:seconds(),problem}],
+      return keep({...m,problem,tries:[...m.tries,{at,seconds:seconds(),problem,...((e as {lowered?:string[]}).lowered ? {lowered:(e as {lowered?:string[]}).lowered} : {})}],
         ...(again ? {state:'waiting',left:m.left-1,nextAt:Date.now()+waits[waits.length-m.left]*60000} : {state:'failed',nextAt:undefined})})
     } finally { rmSync(temp,{recursive:true,force:true}) }
   })
@@ -137,7 +137,7 @@ export async function work(store:Materials, max:number, signal:AbortSignal, log:
     for (const m of due) {
       log('开始 '+m.id)
       active.set(m.id,prepare(store,m,signal,opts.profile).then(now => {
-        log(m.id+' '+(now.state==='ready' ? '可用，全长 '+Math.round(now.duration!)+' 秒，'+now.check!.frames+' 张画面'
+        log(m.id+' '+(now.state==='ready' ? '可用，全长 '+Math.round(now.duration!)+' 秒，'+now.check!.frames+' 张画面'+(now.size ? '，'+now.size : '')+(now.login ? '，登录后可取'+now.login : '')
           : (now.state==='failed' ? '拿不到：' : '稍后再试：')+now.problem))
         store.publish()
       }).catch(e => { broken ??= e }).finally(() => active.delete(m.id)))

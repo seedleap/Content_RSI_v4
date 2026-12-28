@@ -85,6 +85,67 @@ const splash = `<!doctype html><title>开屏动画</title><video src="/black.mp4
 // A short-video site whose player never reports a finished seek, though the video plays on well.
 const seekless = `<!doctype html><title>跳不动的短视频</title><video src="/clip.mp4" playsinline style="width:320px"></video>
 <script>addEventListener('seeked', e => e.stopImmediatePropagation(), true)</script>`
+// Douyin's player: it opens on its smart setting and lists its levels a moment later. A level opens
+// the file named after it. Those marked with a login do nothing for a guest but show a login window.
+const leveled = (auto:string, levels:Record<string, string>) => `<!doctype html><title>有清晰度的短视频</title>
+<video id=v src="/size/${auto}.mp4" playsinline style="width:320px"></video><div class=xgplayer-playclarity-setting></div>
+<script>setTimeout(() => {
+  const menu = document.querySelector('.xgplayer-playclarity-setting')
+  for (const [name, file] of ${JSON.stringify([...Object.entries(levels), ['智能', auto]])}) {
+    const item = menu.appendChild(document.createElement('div'))
+    item.className = 'item'
+    item.innerHTML = '<span>' + name + '</span>' + (file ? '' : '<span class=loginV2>登录即享</span>')
+    // After a change the player takes a pause for a stall and nudges the video on.
+    item.onclick = () => { fetch('/picked/' + encodeURIComponent(name)); if (!file) return document.body.append('请登录')
+      v.src = '/size/' + file + '.mp4'
+      v.addEventListener('playing', () => setTimeout(() => { v.currentTime += 1.5 }, 1500), {once: true}) }
+  }
+}, 700)</script>`
+const leveledPages:Record<string, string> = {
+  '7000000000000000005': leveled('360', {'高清 1080P': '', '高清 720P': '720', '标清 540P': '360'}),
+  // 1080P never opens for one, and opens without a picture for the other.
+  '7000000000000000006': leveled('360', {'高清 1080P': 'missing', '高清 720P': '720'}),
+  '7000000000000000007': leveled('360', {'高清 1080P': 'dark', '高清 720P': '720'}),
+  // Nothing above the site's own choice works, or is needed.
+  '7000000000000000008': leveled('360', {'高清 1080P': 'missing', '高清 720P': 'missing'}),
+  '7000000000000000009': leveled('1080', {'超清 4K': '', '高清 720P': '720'}),
+  // Its player loads the file again halfway through and goes back to where it was.
+  '7000000000000000013': leveled('360', {'高清 720P': '720'}) + `<script>v.addEventListener('timeupdate', function again() {
+    if (v.currentTime < 3.5) return
+    const at = v.currentTime
+    v.removeEventListener('timeupdate', again)
+    v.src = v.src + '?again'
+    v.addEventListener('loadedmetadata', () => setTimeout(() => { v.currentTime = at }, 300), {once: true})
+  })</script>`,
+  // Labelled 1080P, yet smaller than what already plays. The best that really comes is kept.
+  '7000000000000000014': leveled('720', {'高清 1080P': 'same', '高清 720P': '720'}),
+  // Labelled 720P, yet no larger than what already plays.
+  '7000000000000000011': leveled('360', {'高清 720P': 'same'}),
+  // The site's opening animation covers the page, larger than the review, and goes away by itself.
+  '7000000000000000010': leveled('360', {'高清 720P': '720'}).replace('<video id=v', '<video id=opening src="https://lf-douyin-pc-web.douyinstatic.com/size/1080.mp4" autoplay muted style="position:fixed;inset:0;width:100vw;height:100vh"></video><script>setTimeout(() => opening.remove(), 4000)</script><video id=v'),
+}
+// A long video streams in pieces under one address. Two seconds are loaded when the level is picked,
+// and only what follows comes in the new size.
+const streamed = `<!doctype html><title>分段的长视频</title><video id=v playsinline style="width:320px"></video>
+<div class=xgplayer-playclarity-setting><div class=item>高清 720P</div><div class="item selected">智能</div></div>
+<script>
+const [high, smart] = document.querySelectorAll('.item'), media = new MediaSource()
+high.onclick = () => { fetch('/picked/' + encodeURIComponent('分段 720P')); smart.classList.remove('selected'); high.classList.add('selected') }
+v.src = URL.createObjectURL(media)
+media.onsourceopen = async () => {
+  const buffer = media.addSourceBuffer('video/mp4; codecs="avc1.42c01f"')
+  const add = async (name, at) => { const data = await (await fetch('/size/' + name + '.mp4')).arrayBuffer(); buffer.timestampOffset = at
+    buffer.appendBuffer(data); await new Promise(ok => buffer.onupdateend = ok) }
+  media.duration = 5
+  await add('start', 0)
+  await new Promise(ok => v.addEventListener('timeupdate', () => v.currentTime > 0.3 && ok()))
+  await add(high.classList.contains('selected') ? 'rest-720' : 'rest-360', 2)
+  media.endOfStream()
+}
+</script>`
+// The clips the pages above name, by file name. The test that uses them makes them.
+const sized = new Map<string, Buffer>()
+const picked:string[] = []
 // Stands in for yt-dlp: notes how it was called, then saves a clip, refuses or hangs.
 const ytdlp = `#!${process.execPath}
 const fs = require('node:fs'), args = process.argv.slice(2), jar = args[args.indexOf('--cookies') + 1], url = args.at(-1)
@@ -116,6 +177,14 @@ before(async () => {
     }
     if (req.url === '/clip.vtt') return res.writeHead(200, {'content-type': 'text/vtt'}).end(vtt)
     if (req.url === '/black.mp4') return res.writeHead(200, {'content-type': 'video/mp4'}).end(readFileSync(join(import.meta.dirname, 'fixtures/black.mp4')))
+    if (req.url?.startsWith('/picked/')) { picked.push(decodeURIComponent(req.url.slice(8))); return res.writeHead(204).end() }
+    if (req.url?.startsWith('/size/')) {
+      const data = sized.get(req.url.slice(6).split('?')[0])
+      if (!data) return res.writeHead(404).end()
+      const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? ''), from = m ? +m[1] : 0, to = m?.[2] ? +m[2] : data.length - 1
+      return res.writeHead(m ? 206 : 200, {'content-type': 'video/mp4', 'accept-ranges': 'bytes', 'content-length': to - from + 1,
+        'access-control-allow-origin': '*', ...(m ? {'content-range': `bytes ${from}-${to}/${data.length}`} : {})}).end(data.subarray(from, to + 1))
+    }
     const remote = req.url === '/cross-black/' ? 'black' : req.url === '/cross-video/' ? 'clip' : undefined
     if (remote) return res.writeHead(200, {'content-type': 'text/html'}).end(
       `<video src="https://media.example.test:${port}/${remote}.mp4" playsinline></video>`)
@@ -125,6 +194,8 @@ before(async () => {
     res.writeHead(200, {'content-type': 'text/html; charset=utf-8'}).end(req.url?.startsWith('/review/') ? page
       : req.url?.startsWith('/splash/') ? splash
       : req.url === '/video/7000000000000000004' ? '<title>短视频</title><video></video><p>你要观看的视频不存在</p><dialog open>登录</dialog>'
+      : req.url === '/video/7000000000000000012' ? streamed
+      : leveledPages[req.url?.split('/')[2] ?? ''] ? leveledPages[req.url!.split('/')[2]]
       : req.url?.startsWith('/video/') ? seekless
       : req.url?.startsWith('/mine/') ? mine
       : req.url?.startsWith('/reload/') ? reloading
@@ -142,7 +213,7 @@ for arg do
   case "$arg" in --use-mock-keychain|--password-store=basic) exit 2 ;; esac
 done
 exec ${JSON.stringify(binary)} --headless=new --ignore-certificate-errors --use-mock-keychain --password-store=basic ` +
-    `"--host-resolver-rules=MAP ${host}:443 127.0.0.1:${port}, MAP www.douyin.com:443 127.0.0.1:${port}, MAP ${host} 127.0.0.1, MAP media.example.test 127.0.0.1, MAP api.bilibili.com 127.0.0.1" ` +
+    `"--host-resolver-rules=MAP ${host}:443 127.0.0.1:${port}, MAP www.douyin.com:443 127.0.0.1:${port}, MAP lf-douyin-pc-web.douyinstatic.com:443 127.0.0.1:${port}, MAP ${host} 127.0.0.1, MAP media.example.test 127.0.0.1, MAP api.bilibili.com 127.0.0.1" ` +
     `--remote-debugging-port=0 "$@"\n`, {mode: 0o700})
   writeFileSync(join(root, 'yt-dlp'), ytdlp, {mode: 0o700})
   // Brokers started from this process by probe and login use the same Chrome.
@@ -557,7 +628,8 @@ test('the material library keeps a whole video as dated pictures and only what p
     assert.equal(m.state, 'waiting')
     assert.match(m.problem!, problem)
     assert.equal(m.left, 1)
-    assert.ok(Math.abs(m.nextAt! - Date.now() - 5 * 60000) < 30000)
+    // Counted from its own failure, which can come long before the last video is done.
+    assert.ok(Math.abs(m.nextAt! - Date.parse(m.tries[0].at) - m.tries[0].seconds * 1000 - 5 * 60000) < 2000)
     assert.equal(existsSync(join(store.of(id), 'frames')), false, '没通过的不留画面')
   }
   assert.equal(read(absent).state, 'failed', '网页说不存在的不再重试')
@@ -571,6 +643,44 @@ test('the material library keeps a whole video as dated pictures and only what p
   assert.equal(read(skipping).state, 'failed')
   assert.equal(read(skipping).tries.length, 2)
   assert.match(readFileSync(store.page, 'utf8'), /可用 5，准备中 0，拿不到 4/)
+})
+
+// Quality is taken where it is offered and never costs a video that would otherwise come in.
+test('Douyin materials take the best level offered and step down when it will not do', {skip}, async () => {
+  const clip = join(import.meta.dirname, 'fixtures/review.mp4')
+  for (const [name, size, more] of [['360', '640:360', ''], ['same', '640:360', ''], ['720', '1280:720', ''], ['1080', '1920:1080', ''], ['dark', '1920:1080', ',geq=lum=0:cb=128:cr=128']])
+    execFileSync('ffmpeg', ['-v', 'error', '-t', '5', '-i', clip, '-vf', 'scale=' + size + more, '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+      '-movflags', '+faststart', join(root, 'size-' + name + '.mp4')])
+  for (const [name, size, length] of [['start', '640:360', '2'], ['rest-360', '640:360', '3'], ['rest-720', '1280:720', '3']])
+    execFileSync('ffmpeg', ['-v', 'error', '-t', length, '-i', clip, '-vf', 'scale=' + size, '-an', '-c:v', 'libx264', '-profile:v', 'baseline', '-preset', 'ultrafast',
+      '-pix_fmt', 'yuv420p', '-movflags', '+frag_keyframe+empty_moov+default_base_moof', join(root, 'size-' + name + '.mp4')])
+  for (const name of readdirSync(root).filter(n => n.startsWith('size-'))) sized.set(name.slice(5), readFileSync(join(root, name)))
+  const store = openMaterials(join(root, 'levels')), url = (n:number) => 'https://www.douyin.com/video/70000000000000000' + String(n).padStart(2, '0')
+  const log:string[] = [], ids = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map(n => {
+    const id = idOf(url(n))
+    store.save({id, input: url(n), addedAt: '2026-12-28T00:00:00Z', state: 'waiting', tries: [], left: 2})
+    return id
+  })
+  await work(store, 10, new AbortController().signal, line => log.push(line), {profile})
+  const got = ids.map(id => { const m = store.get(id)!; return [m.state, m.size, m.login, m.tries.length, m.tries[0].lowered?.map(l => l.replace(/：.*/, ''))] })
+  assert.deepEqual(got, [
+    ['ready', '1280×720', '高清 1080P', 1, undefined],
+    ['ready', '1280×720', undefined, 1, ['高清 1080P']],
+    ['ready', '1280×720', undefined, 1, ['高清 1080P']],
+    ['ready', '640×360', undefined, 1, ['高清 1080P', '高清 720P']],
+    ['ready', '1920×1080', undefined, 1, undefined],
+    ['ready', '1280×720', undefined, 1, undefined],
+    ['ready', '640×360', undefined, 1, undefined],
+    ['ready', '1280×720', undefined, 1, undefined],
+    ['ready', '1280×720', undefined, 1, undefined],
+    ['ready', '1280×720', undefined, 1, undefined],
+  ])
+  assert.deepEqual(ids.map(id => store.get(id)!.level), ['高清 720P', '高清 720P', '高清 720P', undefined, undefined, '高清 720P', '高清 720P', '高清 720P', '高清 720P', '高清 720P'])
+  for (const id of ids) assert.ok(store.get(id)!.check!.gap < 1, '播放器自己往前跳的不算：' + JSON.stringify(store.get(id)!.check))
+  assert.match(store.get(ids[2])!.tries[0].lowered![0], /大半是黑屏/)
+  assert.deepEqual(picked.sort(), ['高清 1080P', '高清 1080P', '高清 1080P', '高清 1080P', '高清 720P', '高清 720P', '高清 720P', '高清 720P', '高清 720P', '高清 720P', '高清 720P', '高清 720P', '分段 720P'].sort(), '不点要登录的，也不往低了选')
+  assert.ok(log.some(l => /1280×720，登录后可取高清 1080P/.test(l)), log.join())
+  assert.equal(await settle(0), 0, '降级时用过的窗口都关掉')
 })
 
 // The dispatcher's way round a review that will not play. Only the broker ever holds the cookies.

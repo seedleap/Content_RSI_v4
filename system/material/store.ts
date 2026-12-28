@@ -11,13 +11,14 @@ import { page } from './page.ts'
 
 // waiting 准备中　ready 可用　failed 拿不到
 export type State = 'waiting'|'ready'|'failed'
-export type Try = {at:string, seconds:number, problem?:string}
+// lowered 是这次试过但没成、因此降下来的清晰度。
+export type Try = {at:string, seconds:number, problem?:string, lowered?:string[]}
 export type Material = {
   // input 是标准链接或本地视频的绝对路径，from 是清单里的那一行。
   id:string, input:string, from?:string, addedAt:string, state:State,
   // 每次取画面的结果。nextAt 之前不再试，left 是还能自动重试几次。
   tries:Try[], left:number, nextAt?:number, problem?:string,
-  readyAt?:string, title?:string, author?:string, description?:string, duration?:number, every?:number, check?:Checked,
+  readyAt?:string, title?:string, author?:string, description?:string, duration?:number, every?:number, check?:Checked, size?:string, level?:string, login?:string,
   subtitles?:Shot['subtitles'],
 }
 

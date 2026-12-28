@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { reviewProfile } from './cdp.ts'
 import type { Download } from './download.ts'
+import type { Level } from './page.ts'
 
 export const frameCount = {minimum: 1, default: 1, maximum: 16} as const
 export const frameInterval = {minimum: 0.001, default: 0.1} as const
@@ -28,7 +29,7 @@ export function prepareDir(dir:string) {
     throw new Error('观看代理目录权限异常：' + dir)
 }
 
-type Reply = {id:number, ok:boolean, result?:unknown, error?:string}
+type Reply = {id:number, ok:boolean, result?:unknown, error?:string, level?:Level}
 
 export class BrokerClient {
   private next = 1
@@ -50,7 +51,7 @@ export class BrokerClient {
         if (!p) continue
         this.pending.delete(reply.id)
         if (reply.ok) p.ok(reply.result)
-        else p.fail(new Error(reply.error || '观看代理出错'))
+        else p.fail(Object.assign(new Error(reply.error || '观看代理出错'), reply.level ? {level: reply.level} : {}))
       }
     })
     socket.on('error', () => {})
@@ -108,9 +109,11 @@ export const playReview = (url:string, opts:LookOptions = {}) => look<Probe>('pl
 export const downloadReview = (url:string, opts:LookOptions = {}) => look<Download>('download', url, 3600 * 1000, opts)
 
 // The material library: play the whole review like playReview and leave its pictures in a new folder under dir.
+// limit asks for the best quality level up to that many lines. A failure at such a level carries it, and
+// login names a better level the site keeps for people logged in.
 export type Capture = {folder:string, duration:number, every:number, info:{title?:string, author?:string, description?:string},
-  subtitles:{from:number, to:number, text:string}[]}
-export const captureReview = (url:string, dir:string, opts:LookOptions = {}) => look<Capture>('capture', url, 24 * 3600 * 1000, opts, {dir})
+  size?:string, level?:Level, login?:string, subtitles:{from:number, to:number, text:string}[]}
+export const captureReview = (url:string, dir:string, limit:number, opts:LookOptions = {}) => look<Capture>('capture', url, 24 * 3600 * 1000, opts, {dir, limit})
 
 // The workshop browser itself did not start, which says nothing about the review.
 export const browserDown = (problem:string) =>

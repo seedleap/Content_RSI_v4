@@ -121,10 +121,12 @@ class Broker {
         const folder = mkdtempSync(join(dir, 'look-'))
         try {
           return {folder, ...await view.capture(f => writeFileSync(
-            join(folder, String(Math.round(f.time * 1000)).padStart(8, '0') + '.jpg'), Buffer.from(f.data, 'base64'), {mode: 0o600}))}
+            join(folder, String(Math.round(f.time * 1000)).padStart(8, '0') + '.jpg'), Buffer.from(f.data, 'base64'), {mode: 0o600}),
+          optional(req.limit))}
         } catch (e) {
           await view.snapshot().then(shot => writeFileSync(join(dir, 'failure.jpg'), shot, {mode: 0o600})).catch(() => {})
-          throw e
+          // The caller may try again one level down.
+          throw Object.assign(e as Error, {level: view.level})
         }
       }
     }
@@ -160,7 +162,7 @@ class Broker {
         try { req = JSON.parse(line) } catch { continue }
         void this.handle(socket, req).then(
           result => ({id: req.id, ok: true, result}),
-          (e:Error) => ({id: req.id, ok: false, error: String(e?.message ?? e).slice(0, 500)}),
+          (e:Error & {level?:unknown}) => ({id: req.id, ok: false, error: String(e?.message ?? e).slice(0, 500), ...(e?.level ? {level: e.level} : {})}),
         ).then(reply => { if (!socket.destroyed) socket.write(JSON.stringify(reply) + '\n') })
       }
     })
