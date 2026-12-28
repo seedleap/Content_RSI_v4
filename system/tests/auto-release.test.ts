@@ -25,6 +25,7 @@ function fixture(t:TestContext) {
   // No inherited PATH, user home, Loopit account, key or tool configuration.
   const env:Record<string,string>={
     PATH:bin, HOME:join(root,'home'), TMPDIR:root, CONTENT_RSI_V4_GAMES_DIR:games,
+    CONTENT_RSI_V4_EXPLORE_TOOL:join(root,'missing.py'),
     CONTENT_RSI_V4_LOOPIT_BIN:join(bin,'fake-loopit'), CONTENT_RSI_V4_REVIEW_WAIT_MS:'0',
     CONTENT_RSI_V4_STAGING_HOME:join(root,'staging'), CONTENT_RSI_V4_PROD_HOME:join(root,'prod'),
   }
@@ -503,7 +504,7 @@ test('旧作品沿用首发截图并补记封面，不重新绘制',posix,t=>{
   assert.deepEqual(f.sent().slice(2),['staging','prod'].map(target=>target+' '+digest))
 })
 
-// 公开之后的标签登记。后台和名单是替身，见 tag.test.ts。
+// 公开之后的推荐和标签登记。后台和两份名单都是替身。
 const python=process.platform==='win32' ? '' : spawnSync('python3',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).stdout?.trim()
 const tagging={skip:!python && 'python3 unavailable'}
 function tagged(t:TestContext) {
@@ -511,6 +512,7 @@ function tagged(t:TestContext) {
   writeFileSync(join(f.root,'bin/python3'),'#!/bin/sh\nexec "'+python+'" "$@"\n',{mode:0o700})
   Object.assign(f.env,{CONTENT_RSI_V4_EXPLORE_TOOL:join(repo,'system/tests/fixtures/explore_pid_queue.py'),
     CONTENT_RSI_V4_EXPLORE_CONFIG:join(f.root,'admin.json'),LOOPIT_OPS_DATA_DIR:f.root})
+  writeFileSync(join(f.root,'release.json'),JSON.stringify({results:[{projectId:'prod-project'}]}))
   writeFileSync(join(f.root,'queue.json'),JSON.stringify({version:'1',status:'synced',items:[],pid_count:0}))
   writeFileSync(join(f.root,'sources.json'),JSON.stringify({version:'0',pids:null,synced:true}))
   const turn=(...args:string[])=>assert.equal(f.cli('tag',...args).status,0)
@@ -518,13 +520,61 @@ function tagged(t:TestContext) {
   // 推荐名单的替身也读 mode 文件，live 对它就是正常。
   f.setPhase('live')
   return {...f,turn,phase,api,remote:()=>readJSON<{pids:string[]|null}>(join(f.root,'sources.json')).pids,
+    recommendations:()=>readJSON<{items:{pid:string,vv:number}[]}>(join(f.root,'queue.json')).items,
     requests:()=>existsSync(join(f.root,'calls')) ? readFileSync(join(f.root,'calls'),'utf8').trim().split('\n') : []}
 }
+
+test('正式号上线后自动申请 500 VV，重复发布和查询不重复申请',tagging,t=>{
+  const f=tagged(t)
+  f.invoke(true)
+  assert.deepEqual(f.recommendations(),[{pid:'prod-project',vv:500}])
+  const before=f.requests()
+  assert.deepEqual(before,['GET','GET','PUT','GET'])
+  f.invoke(true)
+  run(f,0,'status',id)
+  assert.deepEqual(f.requests(),before)
+  assert.equal(run(f,0,'recommend',id,'--apply').externalWrites,0)
+})
+
+test('单正式号旧作在改版签收后给新版本申请推荐',tagging,t=>{
+  const f=tagged(t), base=f.ready(1)
+  delete f.env.CONTENT_RSI_V4_STAGING_HOME
+  run(f,0,'cover',id,'--ensure')
+  writeFileSync(join(f.root,'prod/state'),'1')
+  writeFileSync(join(f.game,'releases/prod.json'),JSON.stringify({...base,gameId:id,target:'prod',profile:sha(f.env.CONTENT_RSI_V4_PROD_HOME),
+    projectId:'prod-project',taskId:'prod-task-1',releaseId:'old',status:'live',step:'release-status',coverDigest:f.pin().digest}))
+  const {work}=run(f,0,'revise',id,'--plain')
+  writeFileSync(join(work,'README.md'),'点亮所有方块。第二版。')
+  const file=join(f.game,'revision.json'), rev=readJSON<{id:string}>(file)
+  writeFileSync(file,JSON.stringify({...rev,phase:'checked',evidence:record(f).evidence,
+    next:{...base,runId:rev.id,digest:digestSource(work)}}))
+  assert.deepEqual(f.requests(),[])
+  assert.equal(run(f,0,'revise',id,'--publish').phase,'done')
+  assert.deepEqual(f.recommendations(),[{pid:'prod-project',vv:500}])
+  const rec=run(f,0,'recommend',id)
+  assert.deepEqual([rec.build,rec.status],['b2','synced'])
+})
+
+test('推荐写入后断线不影响正式发布，续发不重投',tagging,t=>{
+  const f=tagged(t)
+  const tool=f.env.CONTENT_RSI_V4_EXPLORE_TOOL
+  f.env.CONTENT_RSI_V4_EXPLORE_TOOL=join(f.root,'missing.py')
+  assert.equal(f.invoke(true).publication,'live')
+  f.env.CONTENT_RSI_V4_EXPLORE_TOOL=tool
+  f.setPhase('lost-reply')
+  const row=run(f,0,'publish',id)
+  assert.equal(row.publication,'live')
+  assert.match(row.stderr,/推荐结果未确认.*recommend auto-test --status/)
+  f.setPhase('live')
+  f.invoke(true)
+  assert.equal(run(f,0,'recommend',id,'--status').status,'synced')
+  assert.equal(f.requests().filter(x=>x==='PUT').length,1)
+})
 
 test('总开关默认关闭时发布不登记标签，打开后续发补上，且只登记一次正式号',{skip:posix.skip||tagging.skip},t=>{
   const f=tagged(t)
   assert.equal(f.invoke(true).tag,undefined)
-  assert.deepEqual(f.requests(),[])
+  assert.equal(f.remote(),null)
   f.turn('--on','--api',f.api)
   const row=f.invoke(true)
   assert.deepEqual([row.tag.status,row.tag.source,row.tag.projectId,row.tag.next],['synced','video','prod-project',undefined])
@@ -559,12 +609,14 @@ test('未公开的不登记，单作关闭后记在档案里，之后续发也�
   f.turn('--on','--api',f.api)
   f.setPhase('in_review','prod')
   assert.equal(f.invoke(false).tag,undefined)
+  assert.deepEqual(f.requests(),[])
   f.setPhase('live','prod')
   const off=f.cli('publish',id,'--no-tag')
   assert.equal(off.status,0,off.stderr)
   assert.deepEqual(JSON.parse(off.stdout).tag,{status:'off'})
   assert.deepEqual(f.invoke(true).tag,{status:'off'})
-  assert.deepEqual(f.requests(),[])
+  assert.deepEqual(f.recommendations(),[{pid:'prod-project',vv:500}])
+  assert.equal(f.remote(),null)
   // 仍可单独补交。
   assert.equal(JSON.parse(f.cli('tag',id).stdout).status,'synced')
 })
@@ -692,6 +744,7 @@ test('仅测试号公开后不登记标签，转正式号后才登记正式号',
   assert.deepEqual(f.requests(),[])
   assert.equal(run(f,0,'publish',id,'--prod').tag.status,'synced')
   assert.deepEqual(f.remote(),['prod-project'])
+  assert.deepEqual(f.recommendations(),[{pid:'prod-project',vv:500}])
 })
 
 // 构建前的检查和测试，同一成品只跑一次。

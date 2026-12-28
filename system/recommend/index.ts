@@ -143,6 +143,11 @@ export async function recommend(root:string, target:{gameId:string}|{pid:string}
   return withLock(dir,run)
 }
 
+// 正式发布和改版签收时已持有作品写锁，直接沿用按编号申请的核验和回执。
+export function recommendPublished(dir:string, signal:AbortSignal) {
+  return processRequest(dir,undefined,{apply:true},signal)
+}
+
 async function processRequest(dir:string, pid:string|undefined, opts:Options, signal:AbortSignal) {
   const temp=opts.apply || opts.status ? mkdtempSync(join(tmpdir(),'Content_RSI_v4-recommend-')) : ''
   try {
@@ -173,8 +178,10 @@ async function processRequest(dir:string, pid:string|undefined, opts:Options, si
     if(!opts.status && !opts.apply)return {...base,mode:'preflight',status:prev?.status ?? null,externalWrites:0}
     if(opts.apply && settled)return {...base,mode:'apply',status:prev!.status,queueVersion:prev!.queueVersion,externalWrites:0}
 
+    const queue=explorer(temp,projectId,vv,signal)
     if(r){
-      const {prod,binary}=configureAccounts(dir)
+      // 只有原本就没有测试号回执的旧作，才允许只用正式号核验。
+      const {prod,binary}=configureAccounts(dir,{singleProd:true})
       check(prod.profile===r.profile,'正式账号与发布回执不一致')
       const raw=await commands(prod.home,temp,signal,binary).call(temp,'release-status','--project',projectId)
       liveBuild(raw,projectId,r)
@@ -184,7 +191,6 @@ async function processRequest(dir:string, pid:string|undefined, opts:Options, si
       writeJSON(file,{...request,checkedAt:now()})
       return request
     }
-    const queue=explorer(temp,projectId,vv,signal)
     const before=await queue()
     if(opts.status){
       let current=prev

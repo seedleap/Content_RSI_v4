@@ -19,7 +19,7 @@ import { nextStep } from './release/recovery.ts'
 import { allowProd, keepToStaging } from './release/scope.ts'
 import { launchPaths, refreshCatalog } from './trial.ts'
 import { noRevision, revise } from './revision.ts'
-import { recommend } from './recommend/index.ts'
+import { recommend, recommendPublished } from './recommend/index.ts'
 import { autoTag, configureTag, queryTag, submitTag, tagOf, tagSettings } from './recommend/tag.ts'
 import { defaultPublish, queue } from './queue/index.ts'
 import { settled, tidy } from './workshop/tidy.ts'
@@ -29,6 +29,7 @@ import { login, loginPage } from './review/login.ts'
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(home, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
+  正式号确认公开后自动申请 500 VV 推荐，含批量发布和改版。仅测试号不申请。
   make <公开测评链接或本地视频路径> [--local-only | --staging-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap | --no-iap] [--merged] [--no-tag] [--detach]
        链接可以直接粘贴手机分享文案。工坊浏览器看不了时自动下载成本地视频再做，需要本机装有 yt-dlp。
        有首发实验时传 --card，接入轮（--merged 时为首轮）才注入对应实验配置。
@@ -46,7 +47,7 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        --detach 建档后转入后台制作，立即返回编号、进程号和序号，之后用 wait 等待。
   revise <编号> --card 文件 | --plain | --restore | --restore-from 改版编号    准备实验、普通改版或恢复指定改版前的版本
   revise <编号> --reschedule 起点   移动未送审实验窗口并重新验收
-  revise <编号> --status | --check | --cancel | --publish   --publish 实际提交原双号
+  revise <编号> --status | --check | --cancel | --publish   --publish 实际提交到原账号
   resume <编号> [--staging-only] [--latest] [--detach]
        制作中断后按原会话、原工作区和已完成阶段续作，沿用原发布模式。--detach 转入后台续作
        返修后仍未通过的作品先按当前验收复验，不通过再由原会话返修一次。每条命令最多返修一次。
@@ -213,6 +214,15 @@ function print(row:{gameId:string,status?:string,url?:string,problem?:string,pla
     row.problem,row.play,row.resume,row.cover && '封面 '+row.cover.file].filter(Boolean).join('  '))
 }
 
+async function autoRecommend(dir:string) {
+  try {
+    const {vv,externalWrites}=await recommendPublished(dir,signal)
+    log(externalWrites ? '正式版已加入推荐名单（'+vv+' VV）' : '本版已有推荐记录，未重复申请')
+  } catch(e) {
+    log('作品已公开，自动推荐未完成：'+message(e))
+  }
+}
+
 async function publish(dir:string, g:Game,expiredControl=false,explicit=false) {
   try {
     const {staging} = await autoRelease(dir,g,signal,log,undefined,expiredControl)
@@ -225,6 +235,7 @@ async function publish(dir:string, g:Game,expiredControl=false,explicit=false) {
     }
     if(root===join(home,'games'))refreshCatalog(root,log)
     await autoTag(dir,g,signal,log)
+    await autoRecommend(dir)
     // 双号都已公开，之后的换封面、改版等操作改用现行代码。
     if (g.version) {
       delete g.version
@@ -604,7 +615,9 @@ async function main([command,value,...args]:string[]) {
     recoverLock(dir)
     const result=await withLock(dir,async()=>{
       recoverSwitch(dir)
-      return revise(dir,args,signal,log)
+      const row=await revise(dir,args,signal,log)
+      if(args[0]==='--publish' && row.phase==='done')await autoRecommend(dir)
+      return row
     })
     if(args[0]==='--publish' && result.phase==='done' && root===join(home,'games'))refreshCatalog(root,log)
     return console.log(JSON.stringify(result))
