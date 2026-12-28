@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { CommandFailure, diagnosticOf, disrupted, shortReason, uncertainUpload, validationDiagnostic, type Diagnostic } from '../release/diagnostics.ts'
+import { CommandFailure, diagnosticOf, disrupted, repeatableUpload, shortReason, signedOut, uncertainUpload, validationDiagnostic, type Diagnostic } from '../release/diagnostics.ts'
 import { commands, installEnv } from '../release/loopit.ts'
 
 function fake(t:TestContext) {
@@ -174,6 +174,11 @@ test('失败说明断在 Creator 的哪一步，能否在原交付里再试，�
     assert.equal(disrupted(read('deploy-dock',text)),true,text)
   for(const text of ['loopit: HTTP 409 (PROJECT_BUSY)','loopit: source_changed','loopit: The game declares an unsupported room','loopit: HTTP 400'])
     assert.equal(disrupted(read('deploy-dock',text)),false,text)
+  // 登录失效时请求没有写入，登录后核实过平台可以重传。权限不够和明确拒绝不行。
+  for(const [text,ok] of [['loopit: The API Key was refused. It may be revoked or expired.',true],['loopit: HTTP 401',true],['loopit: HTTP 403',false],
+    ['loopit: HTTP 401 source_changed',false]] as const)
+    assert.deepEqual([disrupted(read('deploy-colyseus',text)),repeatableUpload(read('deploy-colyseus',text))],[ok,ok],text)
+  assert.deepEqual(['loopit whoami HTTP 401','HTTP 4010','fetch failed'].map(signedOut),[true,false,false])
   assert.equal(disrupted(safe(new CommandFailure('loopit','publish',9,undefined,'interrupted'))),false)
   assert.equal(disrupted(safe(new CommandFailure('loopit','publish',9,undefined,'timeout'))),true)
   assert.equal(shortReason('open /tools/request/private failed'),'open … failed')

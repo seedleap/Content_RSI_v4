@@ -117,4 +117,7 @@ test('reported turn failure and nonzero process exit both reject with redacted d
   await assert.rejects(stub.run([started, finished], undefined, 7, 'error: failed token=mockvalue'),
     /codex 退出 7 .*\[已隐藏\]/)
   assert.deepEqual(stub.logs, ['error: failed token [已隐藏]'])
+  // 两样都有时留会话自己说的原因，才看得出是用量、登录还是断线。
+  await assert.rejects(stub.run([started, {type:'turn.failed', error:{message:'unexpected status 401 Unauthorized'}}], undefined, 1, 'stack trace'),
+    /unexpected status 401 Unauthorized/)
 })

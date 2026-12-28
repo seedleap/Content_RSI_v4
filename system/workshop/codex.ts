@@ -26,6 +26,7 @@ export type CoverRequest={
 }
 export async function draw(req:CoverRequest){
   let id='', result='', error='', completed=false
+  // 回合失败时 codex 也会非零退出，标准错误里往往只有不相干的警告，以它自己说的原因为准。
   await run('codex',coverArgs(req.actor,req.thread,req.images),req.cwd,req.signal,line=>{
     let evt
     try{evt=JSON.parse(line)}catch{return}
@@ -44,6 +45,7 @@ export async function draw(req:CoverRequest){
     }
   }, { env:{...cleanEnv(),...(process.env.CODEX_HOME?{CODEX_HOME:process.env.CODEX_HOME}:{})},
     input:req.prompt, error:line=>{ if(/^error:/i.test(line))req.log(safeLine(line)) } })
+    .catch(e=>{ throw error && !req.signal.aborted ? new Error(error,{cause:e}) : e })
   if(error || !completed || !id)throw new Error(error||'未收到完整的 Codex 回合')
   return {id,result}
 }

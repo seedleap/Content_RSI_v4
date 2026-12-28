@@ -5,7 +5,6 @@ const minute = 60*1000
 const fullFor = 3*minute
 // 超线持续一分钟才算数。减过之后十分钟内不再减，二十分钟内不加，先看在途作品收尾后的情况。
 const strainFor = minute, settleFor = 10*minute, holdFor = 20*minute
-const refillFor = 60*minute
 // 单款用时本来就有三成左右的波动，变慢只用来停止加款，不减。
 // 同一波开工的作品里先做完的本来就是快的，所以拿整个第一波作对照，不能只看最先几款。
 const slower = 1.3, early = opening, lately = 6
@@ -17,8 +16,6 @@ export const calm = (load:number) => load*2/3
 export type Ramp = {
   level:number, opening:number, since:number, full?:number, first:number[], recent:number[],
   over?:number, loweredAt?:number, holdUntil?:number,
-  // drained 是模型用量到顶之前的款数，soon 表示离上次恢复不到一小时。refilledAt 是上次恢复的时间。
-  drained?:{from:number, soon:boolean}, refilledAt?:number,
   history:{at:string, from:number, to:number, why:string}[]
 }
 export const lowest = (max:number) => Math.min(floor,max)
@@ -77,19 +74,10 @@ export function observe(r:Ramp, s:Reading):string|undefined {
 }
 // 出现验收或回合超时就减，不等一批做完。
 export const slipped = (r:Ramp, why:string, s:{running:number, max:number, now:number}) => lower(r,why,s)
-// 模型用量到顶时降到最低款数。试跑又到顶的不算新的一次，仍记最初的款数。
-export function drained(r:Ramp, max:number, now:number) {
-  r.drained ??= {from:r.level,soon:r.refilledAt!==undefined && now-r.refilledAt<refillFor}
-  move(r,lowest(max),'模型用量到顶',now)
+// 上游或网络恢复后，试跑的那一款有了进展才放开，先到最低款数，再照常加。
+export function reopened(r:Ramp, max:number, now:number) {
+  move(r,lowest(max),'恢复后重新加起',now)
   delete r.full
-}
-// 用量恢复后直接回到到顶之前的款数，最多 15 款，之后照常加。一小时内又到顶过，说明余量本来就少，从最低款数加起。
-export function refilled(r:Ramp, max:number, now:number) {
-  if (!r.drained) return
-  const {from,soon} = r.drained
-  delete r.drained
-  r.refilledAt = now
-  if (!soon) move(r,Math.max(r.level,Math.min(from,opening,max)),'模型用量恢复',now)
 }
 export function paced(r:Ramp, pace:number) {
   if (r.first.length<early) r.first = [...r.first,pace]
