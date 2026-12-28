@@ -10,7 +10,7 @@ import type { Snapshot } from '../workshop/ledger.ts'
 import { heavy } from '../workshop/heavy.ts'
 import type { Report } from '../workshop/runtime.ts'
 import { assertDigest, copySource, readJSON, writeJSON } from '../workshop/files.ts'
-import { check, checkBundle, commands, dockBound, id, parse, project, verifyReceipt, verifyReleaseLink, publicBeforeRelease, type BuildSource, type Target } from './loopit.ts'
+import { check, checkBundle, commands, dockBound, id, parse, project, releasePolicy, verifyReceipt, verifyReleaseLink, publicBeforeRelease, type BuildSource, type Target } from './loopit.ts'
 import { releaseTags } from './revs.ts'
 import { checkTrialMarker } from '../trial-marker.ts'
 import { productionReader, type Readiness } from './readiness.ts'
@@ -28,6 +28,7 @@ export type Receipt = Snapshot & {
   dock?:'ready'|'bound'
   uploadParentTaskId?:string
   priorPublic?:'baseline'|'live'|'in_review'
+  expectedRemix?:boolean
   readiness?:Readiness
   // 仅首发。allowed 表示核实平台没有提交后可自动重传，used 表示这次就是重传，repeats 是被重传的那次。
   // resends 是重传过几次，charged 表示已经为“发布命令可能已发出”的失败重传过，这种只有一次。
@@ -115,7 +116,7 @@ export async function publishTarget(product:Product, target:Target, account:{hom
     const until=Date.now()+waitMs
     while(true){
       const raw=await call(temp,'release-status','--project',state.projectId!)
-      const result=verifyReceipt(raw,state)
+      const result=verifyReceipt(raw,state,state.expectedRemix)
       state=save({...state,...result,step:'release-status',diagnostic:undefined},true)
       if(result.status==='live'||Date.now()>=until)return state
       report('正在审核，只查询原任务，不重复提交')
@@ -127,6 +128,7 @@ export async function publishTarget(product:Product, target:Target, account:{hom
   async function submit(state:Receipt,call:Call) {
     // The Creator CLI reads this binding when --project is omitted. Only the just-committed task is eligible.
     verifyReleaseLink(source,state)
+    state.expectedRemix=releasePolicy.allowRemix
     if(prev?.status==='live' && product.candidate && (probe || (singleProd && !cover && !listing))){
       // Read only until the exact production delivery and public baseline are confirmed.
       state.step='release-preflight'
@@ -154,7 +156,7 @@ export async function publishTarget(product:Product, target:Target, account:{hom
       }
       verifyReleaseLink(source,state)
     }
-    const releaseArgs=['--visibility','public','--allow-remix','false']
+    const releaseArgs=['--visibility',releasePolicy.visibility,'--allow-remix',String(releasePolicy.allowRemix)]
     if(listing?.description)releaseArgs.push('--description',listing.description)
     if(cover)releaseArgs.push('--cover',stagedCover)
     let receipt:string
@@ -175,7 +177,7 @@ export async function publishTarget(product:Product, target:Target, account:{hom
         await sleep(waits.ready[turn],undefined,{signal}).catch(()=>{throw e})
       }
     }
-    const result=verifyReceipt(receipt,state)
+    const result=verifyReceipt(receipt,state,state.expectedRemix)
     state.build=result.build
     state.buildSource=result.buildSource
     state.step='release-status'

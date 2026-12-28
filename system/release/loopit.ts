@@ -7,6 +7,7 @@ import { CommandFailure, releaseResult } from './diagnostics.ts'
 import type { ReleaseTags } from './revs.ts'
 
 export type Target = 'staging' | 'prod'
+export const releasePolicy = {visibility:'public',allowRemix:true} as const
 export type Json = Record<string, any>
 export function check(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new Error(reason)
@@ -57,9 +58,10 @@ export function publicBeforeRelease(raw:string,base:{projectId?:string,taskId?:s
     check(verifyReceipt(raw,base).status==='live','原项目已有待审版本，停止改版')
     return 'baseline'
   }
-  const current=verifyReceipt(raw,next)
-  check(pub.visibility==='public' && (pub.allow_remix??pub.allowRemix)===false &&
-    pub.allow_remix!==true && pub.allowRemix!==true,'平台回执不是公开发布')
+  const current=verifyReceipt(raw,next,releasePolicy.allowRemix)
+  // 跳过送审前，必须从平台确认本次任务的两项公开设置。
+  check(pub.visibility===releasePolicy.visibility,'平台回执不是公开发布')
+  check((pub.allow_remix??pub.allowRemix)===releasePolicy.allowRemix,'平台回执未确认允许 Remix')
   return current.status
 }
 // Creator writes the public binding before uploading. Never archive the private Dock receipt.
@@ -197,13 +199,16 @@ export function checkBundle(source:string,tags:string[]){
 }
 
 export type BuildSource = 'publication' | 'upload' | 'taskId'
-export function verifyReceipt(raw:string, expected:{projectId?:string, taskId?:string, build?:string, buildSource?:BuildSource}) {
+export function verifyReceipt(raw:string, expected:{projectId?:string, taskId?:string, build?:string, buildSource?:BuildSource}, expectedRemix?:boolean) {
   const json=parse(raw)
   const results = Array.isArray(json) ? json : json?.results ?? json?.games
   check(Array.isArray(results) && results.length===1,'需要且仅接受一份发布回执')
   const r=results[0], pub=r?.publication
   check(pub && !r.error && (r.status==='live'||r.status==='in_review') && pub.state===r.status,'尚未证实公开发布或送审')
-  check(pub.visibility==null||pub.visibility==='public','平台回执不是公开发布')
+  check(pub.visibility==null||pub.visibility===releasePolicy.visibility,'平台回执不是公开发布')
+  // 常规回执可能省略权限。若有返回，两个字段都不得与本次送审设置冲突。
+  if(expectedRemix!==undefined)
+    check([pub.allow_remix,pub.allowRemix].every(v=>v==null||v===expectedRemix),'平台回执的 Remix 权限与送审设置不符')
   check((r.projectId ?? r.project_id ?? pub.project_id ?? pub.projectId)===expected.projectId,'发布项目不符')
   for (const actual of [r.projectId,r.project_id,pub.project_id,pub.projectId]) {
     if(actual!=null) check(actual===expected.projectId,'发布项目不符')

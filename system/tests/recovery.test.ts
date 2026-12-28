@@ -110,7 +110,7 @@ switch(op){
     assert.deepEqual(read(),{project_id:projectId,base_task_id:task})
     assert.equal(option('--description'),'Race through the valley.')
     assert.equal(option('--visibility'),'public')
-    assert.equal(option('--allow-remix'),'false')
+    assert.equal(option('--allow-remix'),'true')
     assert.ok(fs.existsSync(option('--cover')))
     if(mode==='lost-response')process.exit(24)
     break

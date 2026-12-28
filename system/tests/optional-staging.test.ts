@@ -73,6 +73,7 @@ test('无 staging 的单正式号作品走同一套 revise() 完成改版、发�
   const view=await run('--status')
   assert.ok('releasePlan' in view && view.releasePlan && 'shape' in view.releasePlan)
   assert.equal(view.releasePlan?.shape,'single_keep_both')
+  assert.equal(view.releasePlan?.allowRemix,true)
   assert.equal(view.releasePlan?.remotePermission,'not_checked')
   assert.equal(readFileSync(join(dir,'revision.json'),'utf8'),originalState)
   assert.equal(released,0)
@@ -146,7 +147,7 @@ test('正式改版首次送审前核实交付与公开版 '+mode, async t => {
         const review=published && mode==='in_review'
         const task = sent || review ? '200' : '100'
         const status=review?'in_review':'live'
-        return JSON.stringify({ results: [{ projectId, status, publication: { project_id: projectId, state: status, visibility: 'public', allow_remix:false, task_id: task, build_id: task } }] })
+        return JSON.stringify({ results: [{ projectId, status, publication: { project_id: projectId, state: status, visibility: 'public', allow_remix:task==='200', task_id: task, build_id: task } }] })
       }
       if (name === 'deploy-colyseus') {
         mkdirSync(join(cwd, '.loopit/local'), { recursive: true })
@@ -163,6 +164,7 @@ test('正式改版首次送审前核实交付与公开版 '+mode, async t => {
       if (name === 'release') {
         assert.ok(published)
         sent++
+        assert.equal(args[args.indexOf('--allow-remix')+1],'true')
         assert.equal(args.includes('--cover'),mode!=='single')
         assert.equal(args.includes('--description'),mode!=='single')
         return JSON.stringify({ results: [{ projectId, status: 'live', publication: { project_id: projectId, state: 'live', visibility: 'public', task_id: '200', build_id: '200' } }] })

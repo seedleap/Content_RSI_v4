@@ -169,7 +169,7 @@ switch(op){
     if(op==='release'){
       assert.equal(option('--description'),'Tap every tile to light up the board.')
       assert.equal(option('--visibility'),'public')
-      assert.equal(option('--allow-remix'),'false')
+      assert.equal(option('--allow-remix'),'true')
       // Both accounts always receive the pinned cover, byte for byte.
       const pin=JSON.parse(fs.readFileSync(root+'/games/${id}/releases/cover.json','utf8'))
       const sent=require('node:crypto').createHash('sha256').update(fs.readFileSync(option('--cover'))).digest('hex')

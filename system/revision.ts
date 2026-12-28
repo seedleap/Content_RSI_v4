@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util'
 import { autoRelease } from './release/automatic.ts'
 import { upgradeEvents } from './workshop/foundation.ts'
 import { latest, type Receipt } from './release/index.ts'
-import { check, checkBundle } from './release/loopit.ts'
+import { check, checkBundle, releasePolicy } from './release/loopit.ts'
 import { readPin } from './release/pin.ts'
 import { readListing } from './release/listing.ts'
 import { publicationRev, releaseTags, type ReleaseTags } from './release/revs.ts'
@@ -42,7 +42,7 @@ function releasePlan(dir:string,work:string,gameId:string,r:State){
     const desc=!single || existsSync(join(source,'release.en.json'))
     if(desc)readListing(source)
     const cover=!single || !!(readPin(dir,gameId)?.digest??prior?.coverDigest)
-    return {readOnly:true,mode:single?'singleProd':'dual',visibility:'public',allowRemix:false,
+    return {readOnly:true,mode:single?'singleProd':'dual',...releasePolicy,
       description:desc?'send':'keep',cover:cover?'send':'keep',
       shape:single&&!cover&&!desc?'single_keep_both':'standard',
       localProfileMatches:saved?!!prior?.profile && saved.gameId===gameId && saved.profile===prior.profile && saved.profile===r.prod.profile:null,
