@@ -5,12 +5,16 @@ import {verifyReleaseLink,publicBeforeRelease} from '../release/loopit.ts'
 test('同一正式端提交后的只读查态只认原基线或当前精确任务',()=>{
  const pid='test',base={projectId:pid,taskId:'1'},next={projectId:pid,taskId:'2'}
  function data(task_id:string,state='live',override={}){
-   return JSON.stringify({results:[{projectId:pid,status:state,publication:{project_id:pid,visibility:'public',allow_remix:false,task_id,state,...override}}]})
+   return JSON.stringify({results:[{projectId:pid,status:state,publication:{project_id:pid,visibility:'public',allow_remix:true,task_id,state,...override}}]})
  }
  assert.equal(publicBeforeRelease(data('1'),base,next),'baseline')
+ assert.equal(publicBeforeRelease(data('1','live',{allow_remix:false}),base,next),'baseline')
  assert.equal(publicBeforeRelease(data('2'),base,next),'live')
  assert.equal(publicBeforeRelease(data('2','in_review'),base,next),'in_review')
- for(const invalid of [data('3'),data('1','in_review'),data('2','live',{project_id:'other'}),data('2','live',{allow_remix:true}),data('2','live',{visibility:'private'}),'{}'])
+ assert.equal(publicBeforeRelease(data('2','live',{allow_remix:undefined,allowRemix:true}),base,next),'live')
+ for(const flags of [{allow_remix:false},{allow_remix:undefined},{allowRemix:false},{allow_remix:false,allowRemix:true},{allow_remix:'true'}])
+   assert.throws(()=>publicBeforeRelease(data('2','live',flags),base,next),/Remix/)
+ for(const invalid of [data('3'),data('1','in_review'),data('2','live',{project_id:'other'}),data('2','live',{visibility:'private'}),'{}'])
     assert.throws(()=>publicBeforeRelease(invalid,base,next))
 })
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs'

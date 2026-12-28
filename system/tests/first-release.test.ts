@@ -45,7 +45,7 @@ function setup(t:TestContext, target:Target='staging', update=false) {
   if (target==='prod') writeJSON(join(dir,'releases/staging.json'),{...live,target:'staging',profile:'staging',projectId:'staging-project',taskId:'staging-task'})
   const projectId = target+'-project'
   // 平台的状态。hold 是还要查询几次，未结束的交付才被平台释放。
-  const cloud = {head:null as string|null,active:null as string|null,public:null as string|null,made:0,hold:0,refuse:[] as string[],
+  const cloud = {head:null as string|null,active:null as string|null,public:null as string|null,remix:true,made:0,hold:0,refuse:[] as string[],
     odd:undefined as 'different'|'uncommitted'|undefined}
   if (update) {
     cloud.head = cloud.public = 'task-0'
@@ -64,7 +64,7 @@ function setup(t:TestContext, target:Target='staging', update=false) {
       const bind = (base_task_id:string|null) => { mkdirSync(local,{recursive:true}); writeJSON(binding,{project_id:projectId,base_task_id}) }
       const read = () => JSON.parse(readFileSync(binding,'utf8'))
       const row = (extra:object) => JSON.stringify({results:[{projectId,...extra}]})
-      const seen = () => cloud.public ? row({status:'live',publication:{state:'live',visibility:'public',allow_remix:false,task_id:cloud.public}})
+      const seen = () => cloud.public ? row({status:'live',publication:{state:'live',visibility:'public',allow_remix:cloud.public!=='task-0' && cloud.remix,task_id:cloud.public}})
         : row({status:'draft',publication:{state:'draft'}})
       switch (op) {
         case 'link':
@@ -113,6 +113,7 @@ function setup(t:TestContext, target:Target='staging', update=false) {
         }
         case 'release': {
           assert.deepEqual(read(),{project_id:projectId,base_task_id:cloud.head})
+          assert.equal(args[args.indexOf('--allow-remix')+1],'true')
           const no = cloud.refuse.shift()
           if (no===lost) fail(op,lost)
           if (no) throw new CommandFailure('loopit',op,5,{code:1,stdout:JSON.stringify({summary:{total:1,live:0,in_review:0,private:0,failed:1,unknown:0},
@@ -163,6 +164,30 @@ for (const target of ['staging','prod'] as const) {
       assert.match(f.log.join('\n'),/不取消[\s\S]*自动重传/)
     })
 }
+
+test('新送审回执明确关闭 Remix 时保留原任务，后续只复核权限',async t => {
+  const f = setup(t)
+  f.cloud.remix = false
+  await assert.rejects(f.send(),/Remix/)
+  assert.equal(f.receipt().status,'unknown')
+  await assert.rejects(f.send(),/Remix/)
+  f.cloud.remix = true
+  assert.equal((await f.send()).status,'live')
+  assert.equal(f.count('release'),1)
+  assert.equal(f.uploads.length,1)
+})
+
+test('旧版回执未记录 Remix 预期时照常查态，不补发',async t => {
+  const f = setup(t,'prod',true)
+  assert.equal((await f.send()).status,'live')
+  assert.equal(f.count('release'),1)
+  const legacy = f.receipt()
+  delete legacy.expectedRemix
+  writeJSON(f.file,legacy)
+  f.cloud.remix = false
+  assert.equal((await f.send()).status,'live')
+  assert.equal(f.count('release'),1)
+})
 
 test('a release that stays unready is left with its task, and the next publish only sends that task for review',async t => {
   const f = setup(t)

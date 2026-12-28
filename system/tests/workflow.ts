@@ -103,6 +103,7 @@ if(cmd==='link'){
 }else if(cmd==='release'||cmd==='release-status'){
   if(cmd==='release'){
     assert.equal(read(project).base_task_id,task)
+    assert.equal(args[args.indexOf('--allow-remix')+1],'true')
     assert.equal(args[args.indexOf('--description')+1],'Tap to score with friends.')
     // Both accounts upload the one pinned AI cover.
     const png=fs.readFileSync(args[args.indexOf('--cover')+1])
@@ -118,7 +119,7 @@ if(cmd==='link'){
     assert.equal(args[args.indexOf('--project')+1],projectId)
     assert.equal(fs.readFileSync(account+'/submitted','utf8'),task)
   }
-  console.log(JSON.stringify([{projectId,status:'live',publication:{state:'live',task_id:task,visibility:'public',build_id:'build-1'}}]))
+  console.log(JSON.stringify([{projectId,status:'live',publication:{state:'live',task_id:task,visibility:'public',allow_remix:true,build_id:'build-1'}}]))
 }else process.exit(9)
 `,{mode:0o700})
 }
