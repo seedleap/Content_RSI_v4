@@ -83,6 +83,7 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        沿用工坊浏览器的登录状态，只把这一条存成本地视频，返回文件路径。需要本机装有 yt-dlp。不建档，不制作
   material add <链接或视频>... [--file 清单] | run [素材]... [--max 条数] [--now] | status [素材]... | retry <素材>...
        做游戏的第一步，也可以单独用：把视频提前备成按时间排好的画面。能下载的存下原视频再抽取，抖音等下载不了的从头顺播边播边存，看全了才算可用。
+       都取能取到的最高清晰度，最高 1080P，不行就降一档。抖音 1080P 常要先 login https://www.douyin.com/，没登录也照常取。
        run 做到每条都有结果，默认同时 4 条，没取到的隔 5、15 分钟各再试一次，--now 不等。run 和 status 可以只指定几条。
        不建档，不制作。备好的链接再 make 或加入队列时直接使用
   queue add <链接、素材编号或视频>... [--file 清单] [--local-only | --staging-only] [--blind] [--iap | --no-iap] [--kind game | non-game] [--no-tag]

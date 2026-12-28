@@ -34,6 +34,9 @@ test('缺头、缺尾、中间断开、黑屏和不动的画面都不算看全',
   assert.match(flaw(60,{...whole,first:3})!,/开头缺画面/)
   assert.match(flaw(370,{...whole,last:25})!,/结尾缺画面：全长 6:10，最后一张在 0:25/)
   assert.match(flaw(60,{...whole,gap:5})!,/中间有 5\.0 秒没有画面/)
+  // 十分钟的片子空两三秒不算，空得多了照样不算看全。
+  assert.equal(flaw(600,{...whole,last:599,gap:2.5}),undefined)
+  assert.match(flaw(1200,{...whole,last:1199,gap:5.5})!,/中间有 5\.5 秒没有画面/)
   assert.match(flaw(60,{...whole,blank:51})!,/大半是黑屏/)
   assert.match(flaw(60,{...whole,still:59.8})!,/画面没有动/)
 })
@@ -48,7 +51,7 @@ test('下载素材的 Skill 只用真实存在的命令和字段',() => {
   const commands = [...skill.matchAll(/`npm run -s v4 -- ([^`\n]+)`/g)].map(m => m[1].split(' '))
   for (const verb of ['add','run','status','retry']) assert.ok(commands.some(c => c[0]==='material' && c[1]===verb),verb)
   for (const [name,verb] of commands) assert.ok(name==='material' ? code.includes("verb==='"+verb+"'") : cli.includes("command==='"+name+"'"),name+' '+verb)
-  for (const field of ['items','next','skipped','rejected','page','dir','video','problem']) assert.ok(skill.includes('`'+field+'`') && code.includes(field),field)
+  for (const field of ['items','next','skipped','rejected','page','dir','video','size','login','problem']) assert.ok(skill.includes('`'+field+'`') && code.includes(field),field)
 })
 
 test('清单入库、本地视频取画面、失败重试和状态页',{skip:!ffmpeg && '需要 ffmpeg'},async () => {

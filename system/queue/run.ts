@@ -116,7 +116,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
   const memory:Memory = {stagingOnly:true,kind:true,fails:{make:before?.fails?.make ?? 0},waits:before?.waits,trial:before?.trial,notice:before?.notice,
     cover:before?.cover ?? (before?.coverAt ? {kind:'limit',at:before.coverAt-coverRest,reason:troubles.limit,failed:0,nextAt:before.coverAt,tried:{}} : undefined),
     outage:before?.outage,send:before?.send,cuts:before?.cuts,sentAt:before?.sentAt,
-    sites:before?.sites,misses:before?.misses,breaks:before?.breaks,ramp:restore(before?.ramp,store.config().max,deps.now())}
+    sites:before?.sites,misses:before?.misses,breaks:before?.breaks,login:before?.login,ramp:restore(before?.ramp,store.config().max,deps.now())}
   // 在途各款此刻的内存占用。没测到的按还没占用算，预留最多。
   let measured = 0, using = new Map<string,number>()
   const dirOf = (item:Item) => join(library,item.gameId!)
@@ -397,6 +397,15 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     if (!unwatchable(problem)) strike(problem)
   }
 
+  // 没登录也照常取，只是告诉人登录后能更清楚。
+  function clearer(site:string, size?:string, level?:string) {
+    if (!level) return
+    const today = day(deps.now()), told = memory.login?.[site]?.day===today
+    memory.login = {...memory.login,[site]:{level,day:today}}
+    keep()
+    if (!told) tell(site+' 登录后能取到 '+level+' 的素材，现在先用 '+(size ?? '能取到的最高清晰度')+'，不影响制作。要更清楚，运行 npm run -s v4 -- login https://www.'+site+'/')
+  }
+
   // 第一步，备素材。不用模型，也不占制作名额。什么时候再试、要不要暂缓整个网站，都由队列定。
   async function prepare(item:Item) {
     save(item,{state:'preparing',nextAt:undefined,problem:undefined})
@@ -405,10 +414,11 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     if (closed) { closed.probe = item.id; keep() }
     const reply = await deps.call(['material','get',item.input],item.id+'-material')
     if (reply.stopped) return
-    const {id,state} = (reply.out ?? {}) as {id?:string,state?:string}
+    const {id,state,size,login} = (reply.out ?? {}) as {id?:string,state?:string,size?:string,login?:string}
     if (state!=='ready' || !id) return again(item,state ? '测评无法观看：'+(reply.problem ?? '素材没有取到') : reply.problem)
-    note(item,'素材已备好')
+    note(item,'素材已备好'+(size ? '，'+size : ''))
     watched(item)
+    clearer(siteOf(item.input)!,size,login)
     save(item,{state:'waiting',material:id})
     // 试跑的是素材：网站连上了。制作只因断网停着的，马上放一款去试，有进展才放开。
     if (memory.trial?.item!==item.id || !memory.waits?.network) return

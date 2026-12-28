@@ -15,7 +15,7 @@ function row(dir:string, m:Material) {
   const film = m.state==='ready' && readdirSync(join(dir,m.id)).find(name => name.startsWith(original+'.'))
   const link = m.input.startsWith('https:') ? `<a href="${safe(m.input)}">来源网页</a>` : safe(m.input)
   return `<section class="${m.state}"><h2><b>${names[m.state]}</b> ${safe(m.title ?? m.id)}</h2>
-<p>${[m.duration && '全长 '+clock(m.duration),m.check && m.check.frames+' 张画面，每 '+m.every!.toFixed(1)+' 秒一张',
+<p>${[m.duration && '全长 '+clock(m.duration),m.check && m.check.frames+' 张画面，每 '+m.every!.toFixed(1)+' 秒一张',m.size && safe(m.size),m.login && '登录后可取'+safe(m.login),
     '试了 '+m.tries.length+' 次',link,m.state==='ready' && `<a href="${m.id}/frames/">全部画面</a>`,film && `<a href="${m.id}/${encodeURIComponent(film)}">原视频文件</a>`,m.from && safe(m.from.slice(0,120))].filter(Boolean).join(' · ')}</p>
 ${m.problem ? `<p class="problem">${safe(m.problem)}</p>` : ''}
 <div>${shots.map(name => image(m.id+'/frames/'+name,clock(timeOf(name)))).join('')}${

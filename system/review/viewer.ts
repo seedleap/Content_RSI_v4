@@ -2,7 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { Chrome } from './cdp.ts'
 import type { Cookie } from './download.ts'
 import { videoKey, videoLink } from './link.ts'
-import { guardSource, hasPicture, pageKey, type Cue, type PageStatus } from './page.ts'
+import { guardSource, hasPicture, pageKey, type Cue, type Level, type PageStatus } from './page.ts'
 
 export function reviewIdentity(raw:string) {
   const url = new URL(raw)
@@ -272,9 +272,59 @@ export class ReviewWindow {
     return this.seen(duration, frames.length)
   }
 
+  // The quality level this window switched to. Unset while the site's own choice plays.
+  level?:Level
+  // Douyin starts on its smart setting, usually 540P, though its menu offers more. Take the best level
+  // this visitor may pick, up to limit, and go by the picture that comes, not by the label: a level can
+  // bring a smaller file than the one already playing. One that needs a login is only reported.
+  private async sharpen(limit:number) {
+    type Seen = {now:number, file:string, ready:number, failed:boolean, list:Level[]}
+    const look = () => this.page<Seen>('levels')
+    let start = await look()
+    // The menu may be drawn a moment after the video is ready. Other sites have none to wait for.
+    for (let i = 0; i < 15 && !start.list.length && /^douyin-/.test(videoKey(this.identity ?? '') ?? ''); i++) {
+      await sleep(200)
+      start = await look()
+    }
+    const levels = start.list.filter(l => l.p <= limit).sort((a, b) => b.p - a.p), open = levels.filter(l => !l.locked)
+    const locked = levels.find(l => l.locked && l.p > start.now)
+    const wanted = open.filter(l => l.p > start.now), end = Date.now() + 60000
+    // Picks a level and waits for the player to come to rest. A short video opens another file. A long one
+    // streams in pieces under one address, or turns to a file of its own two or three seconds later.
+    const settle = async (level:Level) => {
+      const before = (await look()).file, by = Math.min(end, Date.now() + 30000)
+      await this.page('choose', level.p)
+      for (let last = '', since = Date.now();; await sleep(200)) {
+        const now = await look(), state = now.file + now.now + (now.ready >= 3)
+        if (state !== last) { last = state; since = Date.now() }
+        const taken = now.ready >= 3 && (now.file !== before || (now.file.startsWith('blob:') && now.list.some(l => l.p === level.p && l.chosen)))
+        if (taken && Date.now() - since >= (now.now > start.now ? 600 : 3000)) return now
+        if (now.failed || Date.now() >= by) throw new Error('清晰度没有切换到' + level.name)
+      }
+    }
+    if (wanted.length) await this.page('hold')
+    let now = start
+    // A failure is reported at the last level that did come to rest, or at the first one tried, and the
+    // caller goes on one below it in a new window. So a second pick this page ignored gets its own chance.
+    this.level = wanted[0]
+    for (const level of wanted) {
+      now = await settle(level)
+      this.level = level
+      const other = open.find(l => l.p !== level.p)
+      // A stream sometimes takes the pick without acting on it. Another level and back makes it act.
+      if (now.now <= start.now && now.file.startsWith('blob:') && other) { await settle(other); now = await settle(level) }
+      // Pieces still to come may be the new level, so a stream is left at it.
+      if (now.now > start.now || now.file.startsWith('blob:')) break
+    }
+    const back = now.now < start.now && open.find(l => l.p <= start.now)
+    if (back) { await settle(back); this.level = back }
+    return locked
+  }
+
   // The material library's look: the same full playback, keeping a dense run of pictures. It
   // does not rely on the page to seek, which is what short-video sites most often fail at.
-  async capture(keep:(f:Frame)=>void) {
+  // Without a limit it takes the page as it comes and keeps lighter pictures, the way that asks least of it.
+  async capture(keep:(f:Frame)=>void, limit = 0) {
     const asked = videoKey(this.url)
     let last = -Infinity, every = 0
     // The same minute ready() allows, unless the page itself says why there is no video. A login
@@ -286,14 +336,20 @@ export class ReviewWindow {
         if (this.gone || Date.now() >= end) throw e
       }
     }
-    const {duration} = await this.playOut({width: 1280, height: 1280, poll: 40,
-      keep: f => { if (f.time > last) { keep(f); last = f.time } },
-      due: duration => last + (every ||= spacing(duration))})
     // A removed video can send its address on to something else that plays just as well.
     const shown = this.identity && videoKey(this.identity)
     if (asked && shown !== asked) throw new Error('页面打开的不是这条视频：' + (this.identity ?? '未知地址').slice(0, 120))
+    this.level = undefined
+    const locked = limit ? await this.sharpen(limit) : undefined
+    const sizes = new Map<string, number>()
+    let side = 0
+    const {duration} = await this.playOut({width: limit ? 1920 : 1280, height: limit ? 1920 : 1280, poll: 40, patient: true,
+      keep: f => { if (f.time > last) { keep(f); last = f.time; side = Math.min(f.width, f.height)
+        const size = f.width + '×' + f.height; sizes.set(size, (sizes.get(size) ?? 0) + 1) } },
+      due: duration => last + (every ||= spacing(duration))})
     const {subtitles: _, ...info} = await this.info().catch(() => ({subtitles: []})) as Record<string, unknown>
-    return {info, duration, every, subtitles: (await this.cues(0, duration)).lines}
+    const size = [...sizes].sort((a, b) => b[1] - a[1])[0]?.[0]
+    return {info, duration, every, size, level: this.level, login: locked && side < locked.p ? locked.name : undefined, subtitles: (await this.cues(0, duration)).lines}
   }
 
   private async notice() {
@@ -311,15 +367,17 @@ export class ReviewWindow {
   // Only real playback counts. The video may fall behind the page's clock while it buffers, but
   // it never runs ahead of it. A short video on loop has reached its end when it starts over.
   // due gives the time of the next picture to keep.
-  private async playOut(opts:{width:number, height?:number, poll:number, keep:(f:Frame)=>void, due:(duration:number)=>number}) {
+  private async playOut(opts:{width:number, height?:number, poll:number, patient?:boolean, keep:(f:Frame)=>void, due:(duration:number)=>number}) {
     const since = this.mark()
     const opened = await this.ready(), {duration} = opened
     const at = (t:number) => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0')
     // The page may have played a moment before it was paused. That start is close enough.
     let before = opened.paused && opened.time <= 0.5 ? await this.page<PageStatus>('status') : await this.page<PageStatus>('seek', 0)
+    // The first picture of a large video can take a second to draw. Taken before it plays, it is not late.
+    if (before.time >= opts.due(duration)) await this.frame(opts.width, 0.72, opts.height).then(opts.keep, () => {})
     // How far the video is ahead of the clock. The lowest value so far is the baseline.
     const initial = before.time - before.clock
-    let lowest = initial
+    let lowest = initial, moved = before.clock
     try {
       // The site may pause just as playback starts. The guard resumes it, so only the promise was lost.
       let status = await this.page<PageStatus|null>('start').catch(e => {
@@ -331,6 +389,13 @@ export class ReviewWindow {
         if (!status) throw new Error('播放到 ' + at(before.time) + ' 时视频从页面消失')
         const ahead = status.time - status.clock
         if (ahead - lowest > 1) throw new Error('视频没有连续播放：在 ' + at(before.time) + ' 之后跳过了内容或快放')
+        // Halfway through, the player may load a file again and then return to where it was.
+        if (opts.patient && status.time < before.time - 0.3 && (status.ready < 3 || status.time > before.time - 5) && status.clock - moved <= 45
+          && before.time + status.clock - before.clock < duration - 0.5) {
+          await sleep(opts.poll)
+          status = await this.page<PageStatus|null>('status')
+          continue
+        }
         if (status.time < before.time - 0.3) {
           if (before.time + status.clock - before.clock >= duration - 0.5) break
           throw new Error('视频没有连续播放：播放到 ' + at(before.time) + ' 时跳回 ' + at(status.time))
@@ -339,8 +404,13 @@ export class ReviewWindow {
           if (status.time < duration - 1) throw new Error('视频没有播完：全长 ' + at(duration) + '，在 ' + at(status.time) + ' 提前结束')
           break
         }
+        // A file loaded again starts out paused.
+        if (opts.patient && status.paused && status.ready >= 3) await this.page('start').catch(() => {})
         lowest = Math.min(lowest, ahead)
-        if (initial - ahead > 30) throw new Error('视频没有连续播放：累计卡顿超过 30 秒，停在 ' + at(status.time))
+        // Pictures are dated by the video's own time, so waiting for data costs a patient look nothing but time.
+        if (status.time > before.time) moved = status.clock
+        if (opts.patient ? status.clock - moved > 45 || initial - ahead > Math.max(60, duration) : initial - ahead > 30)
+          throw new Error('视频没有连续播放：' + (opts.patient ? '一直在缓冲' : '累计卡顿超过 30 秒') + '，停在 ' + at(status.time))
         if (status.time >= opts.due(duration)) opts.keep(await this.frame(opts.width, 0.72, opts.height))
         before = status
         await sleep(opts.poll)

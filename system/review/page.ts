@@ -7,6 +7,7 @@ function install(key:string) {
   if (host[KEY]) return
   const P = HTMLMediaElement.prototype
   const rate = Object.getOwnPropertyDescriptor(P, 'playbackRate')!
+  const place = Object.getOwnPropertyDescriptor(P, 'currentTime')!
   const play = P.play, pause = P.pause
   const pendingRateChanges = new WeakMap<Element, number>()
   const s = {el: null as any, intent: 'paused', external: 0}
@@ -65,6 +66,8 @@ function install(key:string) {
       const r = el.getBoundingClientRect()
       // An icon-sized clip is a loading animation, such as TikTok's 50x50 logo, not the review.
       if (r.width > 0 && r.width < 100 && r.height < 100) continue
+      // Douyin opens with a full-screen animation from its own static host, larger than the review itself.
+      if (/^https?:\/\/[^/]*\bdouyinstatic\.com\//.test(el.currentSrc ?? '')) continue
       const value = r.width * r.height + (Number.isFinite(el.duration) && el.duration > 0 ? 1e7 : 0)
       if (value > score) { best = el; score = value }
     }
@@ -82,8 +85,32 @@ function install(key:string) {
       paused: !!el.paused, ended: !!el.ended, ready: el.readyState ?? 0,
       external: s.external, hidden: document.visibilityState === 'hidden', title: document.title}
   }
+  // Douyin's own quality menu. A level marked with a login is only offered to someone logged in.
+  const menu = () => [...document.querySelectorAll<HTMLElement>('.xgplayer-playclarity-setting .item')].flatMap(el => {
+    const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim()
+    const p = Number(/(\d{3,4}) ?P/i.exec(text)?.[1] ?? (/(\d) ?K/i.exec(text)?.[1] === '2' ? 1440 : /4 ?K/i.test(text) ? 2160 : 0))
+    return p ? [{el, name: /^.*?(?:\d ?[PK])/i.exec(text)![0], p, locked: /登录|会员|VIP/i.test(text), chosen: el.classList.contains('selected')}] : []
+  })
+  // Our own moves go past hold().
+  const move = (el:any, time:number) => { if (native(el)) place.set!.call(el, time); else el.currentTime = time }
   const api = {
     status,
+    levels() {
+      const el = pick()
+      return {now: Math.min(el?.videoWidth ?? 0, el?.videoHeight ?? 0), file: String(el?.currentSrc ?? ''), ready: el?.readyState ?? 0, failed: !!el?.error,
+        list: menu().map(({el: _, ...level}) => level)}
+    },
+    // From here on the page cannot skip this video ahead. After we change the level, Douyin's player takes
+    // the quiet moment for a stall and nudges it on by a second. It may still find its place after a reload.
+    hold() {
+      const el = pick()
+      if (native(el)) Object.defineProperty(el, 'currentTime', {configurable: true, get: () => place.get!.call(el), set: (time:number) => {
+        const now = place.get!.call(el)
+        if (time > now && time < now + 3) s.external++
+        else place.set!.call(el, time)
+      }})
+    },
+    choose(p:number) { menu().find(level => level.p === p && !level.locked)?.el.click() },
     meta() {
       const data = host.__INITIAL_STATE__?.videoData
       const text = (v:unknown, n:number) => typeof v === 'string' ? v.slice(0, n) : undefined
@@ -117,7 +144,7 @@ function install(key:string) {
           fail(new Error('视频定位超时'))
         }, 15000)
         el.addEventListener('seeked', seeked, {once: true})
-        el.currentTime = target
+        move(el, target)
       })
       return status()
     },
@@ -132,7 +159,7 @@ function install(key:string) {
           rate.set!.call(el, 1)
         } else el.playbackRate = 1
       }
-      if (el.ended) el.currentTime = 0
+      if (el.ended) move(el, 0)
       await (native(el) ? play.call(el) : el.play())
       return status()
     },
@@ -189,4 +216,6 @@ export const guardSource = `(${install.toString()})(${JSON.stringify(pageKey)})`
 // clock is the page's own clock in seconds, read together with time.
 export type PageStatus = {time:number, clock:number, duration:number, paused:boolean, ended:boolean, ready:number,
   external:number, hidden:boolean, title:string}
+// p is the nominal short side: 720 for 720P.
+export type Level = {name:string, p:number, locked:boolean, chosen?:boolean}
 export type Cue = {from:number, to:number, text:string}

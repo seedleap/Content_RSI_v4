@@ -327,6 +327,27 @@ test('links are turned into materials first, four at a time, without taking a pl
   assert.equal(f.did('make').length,2)
 })
 
+test('a site that keeps its best quality for people logged in is mentioned once a day and holds nothing up',async t => {
+  const f = setup(t)
+  f.links(...[1,2,3].map(n => 'https://www.douyin.com/video/'+n))
+  f.act.material = args => ({code:0,out:{id:args[2],state:'ready',size:'720×1280',login:'高清 1080P'}})
+  await f.ticks(4)
+  assert.deepEqual(f.states(),['making','making','making'])
+  assert.equal(f.told.length,1)
+  assert.match(f.told[0],/^douyin\.com 登录后能取到 高清 1080P 的素材，现在先用 720×1280，不影响制作。.*login https:\/\/www\.douyin\.com\/$/)
+  // status 只列当天的，用例的时钟比真实时间快一点，跨零点时不核对。
+  const status = await queue(f.library,['status'],new AbortController().signal,() => {}) as any
+  if (day(f.now)===day(Date.now())) assert.deepEqual(status.login,[{site:'douyin.com',level:'高清 1080P',next:'npm run -s v4 -- login https://www.douyin.com/'}])
+  f.restart()
+  f.links('https://www.douyin.com/video/4')
+  await f.ticks(3)
+  assert.equal(f.told.length,1,'同一天不重复提醒')
+  await f.tick(25*60*minute)
+  f.links('https://www.douyin.com/video/5')
+  await f.ticks(3)
+  assert.equal(f.told.length,2)
+})
+
 test('materials are still prepared while the model is used up, not while a person has paused the queue',async t => {
   const f = setup(t)
   f.links(link(1),link(2))

@@ -56,6 +56,8 @@ export type Memory = {ramp:Ramp, fails:{make:number}, hold?:string,
   sites?:Record<string,Closed>, misses?:Record<string,string[]>, breaks?:{item:string, from:string, at:number, kind?:Trouble}[],
   // notice 是上次弹通知的时间，和之后攒着还没弹的几条。
   notice?:{at:number, pending:string[]},
+  // 登录后能取到更清楚素材的网站。day 是上次提醒的日子，一天只提醒一次。
+  login?:Record<string,{level:string, day:string}>,
   // 写下这份记录的队列进程认得仅测试号。更新仓库后，还没重启的旧进程不会写它。
   stagingOnly?:true,
   // 同上，认得加入时指定的视频类型。

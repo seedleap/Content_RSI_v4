@@ -112,6 +112,7 @@ function report(library:string, store:Store) {
     if (!i.gameId || i.state==='dropped') return []
     try { const {videoKind} = readGame(join(library,i.gameId)); return videoKind?.unsure ? [{item:i.id,gameId:i.gameId,reason:videoKind.reason}] : [] } catch { return [] }
   })
+  const clearer = Object.entries(memory?.login ?? {}).filter(([,l]) => l.day===day(now)).map(([site,{level}]) => ({site,level,next:command+'login https://www.'+site+'/'}))
   const counts:Record<string,number> = {}
   for (const i of items) counts[i.state] = (counts[i.state] ?? 0)+1
   return {
@@ -120,6 +121,8 @@ function report(library:string, store:Store) {
     ...(sites.length ? {sites} : {}),
     ...(memory?.waits ? {makingPaused:{...(memory.trial?.item ? {probe:memory.trial.item} : {}),reasons:Object.entries(memory.waits).map(([kind,w]) => stopOf(kind as Trouble,w))}} : {}),
     ...(memory?.cover ? {coverPaused:stopOf(memory.cover.kind,memory.cover)} : {}),
+    // 今天取素材时发现登录后能更清楚的网站。没登录也照常取。
+    ...(clearer.length ? {login:clearer} : {}),
     level:memory?.ramp.level,...(pid && !store.paused() && memory?.hold ? {hold:memory.hold} : {}),config,machine:{freeGB:Math.round(g.freeGB),load:Math.round(g.load*10)/10},
     counts,submittedToday:items.filter(i => i.publish?.day===day(now)).length,
     // 正在备素材的，备好后才占制作名额。
