@@ -2,7 +2,7 @@ import { constants, copyFileSync, cpSync, realpathSync, existsSync, lstatSync, m
 import { tmpdir } from 'node:os'
 import { dirname, extname, join } from 'node:path'
 import { assertDigest, copySource, digestSource, nextGameId, validGame, version, writeJSON } from './files.ts'
-import { checkHash, beginRun, logState, now, readMethod, references, accept, type Actor, type Evidence, type Game } from './ledger.ts'
+import { checkHash, beginRun, logState, now, readMethod, references, accept, type Actor, type Evidence, type Game, type VideoKind } from './ledger.ts'
 import { installBase, restorePinned } from './foundation.ts'
 import { foundationFor, keepFoundation } from './ownFoundation.ts'
 import { audit, verify, verifyShare, verifyShop } from './check.ts'
@@ -60,11 +60,12 @@ export function bind(g:Game, id?:string){
   g.threadId=id
 }
 
-// 素材库备好的一条。能下载的给原视频，抖音这类只能顺播的给按时间排好的画面。about 是标题、简介这些网页上的信息。
+// 素材库备好的一条。有原视频的交原视频制作，抖音这类只能顺播的交按时间排好的画面。两种都有画面，判断视频类型时用。
+// about 是标题、简介这些网页上的信息。
 export type Reference = {id:string, url:string, video?:string, frames?:string, about:object}
 
 // blind 在接入后盲玩一次，仅 make --blind 开启。选择和提示词都随方法记录固定，后台制作与续作照此执行。
-export function create(root:string,from:string|Reference,actor:Actor,opts:{id?:string,localOnly?:boolean,stagingOnly?:boolean,card?:string,blind?:boolean,iap?:boolean,queue?:string,merged?:boolean,noTag?:boolean}={}){
+export function create(root:string,from:string|Reference,actor:Actor,opts:{id?:string,localOnly?:boolean,stagingOnly?:boolean,card?:string,blind?:boolean,iap?:boolean,queue?:string,merged?:boolean,noTag?:boolean,videoKind?:VideoKind}={}){
   const link=typeof from==='string'?from:undefined, material=typeof from==='string'?undefined:from
   const video=link===undefined?undefined:localVideo(link), url=link===undefined||video?'':reviewLink(link)
   mkdirSync(root,{recursive:true})
@@ -75,7 +76,7 @@ export function create(root:string,from:string|Reference,actor:Actor,opts:{id?:s
   const temp=mkdtempSync(join(root,'.new-'))
   try{
     const g:Game={schemaVersion:1,gameId,title:gameId,url,localOnly:opts.localOnly,createdAt:at,updatedAt:at,status:'creating',
-      run:beginRun(temp,actor,{blind:opts.blind,merged:opts.merged})}
+      run:beginRun(temp,actor,{blind:opts.blind,merged:opts.merged,kind:opts.videoKind?.kind})}
     if(video){
       copyFileSync(link!,join(temp,video),constants.COPYFILE_FICLONE)
       g.video=video
@@ -92,6 +93,7 @@ export function create(root:string,from:string|Reference,actor:Actor,opts:{id?:s
     if(opts.card)registerLaunch(temp,g,opts.card)
     if(opts.iap)g.iap=true
     if(opts.merged)g.merged=true
+    if(opts.videoKind)g.videoKind=opts.videoKind
     if(opts.noTag)g.noTag=true
     if(opts.queue)g.queue=opts.queue
     if(version)g.version={id:version.id,commit:version.commit}

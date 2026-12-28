@@ -10,6 +10,7 @@ import { recoverLock, withLock } from '../workshop/files.ts'
 import { localVideo, reviewLink, reviewLinks } from '../workshop/game.ts'
 import { latest } from '../release/index.ts'
 import { ping } from '../release/reach.ts'
+import { isKind } from '../workshop/kind.ts'
 import { readGame } from '../workshop/ledger.ts'
 import { writer } from '../workshop/progress.ts'
 import type { Report } from '../workshop/runtime.ts'
@@ -32,10 +33,11 @@ function number(name:string, value:string|undefined, min:number, max:number) {
   return {[name]:n}
 }
 
-// 队列进程一直用启动时的代码。更新仓库后没有重启的，不认识仅测试号，会照旧双号发布。
-function ensureStagingOnly(store:Store) {
+// 队列进程一直用启动时的代码。更新仓库后没有重启的，不认识新选项，会照旧处理。
+const unknown = {stagingOnly:'不认识仅测试号，会照旧发到正式号',kind:'不认识指定的视频类型，会照旧自己判断'}
+function ensureKnows(store:Store, option:keyof typeof unknown) {
   const pid = writer(store.dir)
-  if (pid && !store.memory()?.stagingOnly) throw new Error('正在运行的队列（进程 '+pid+'）还是旧版本，不认识仅测试号，会照旧发到正式号。'+
+  if (pid && !store.memory()?.[option]) throw new Error('正在运行的队列（进程 '+pid+'）还是旧版本，'+unknown[option]+'。'+
     '请先用 kill -TERM '+pid+' 停止它，再运行 '+command+'queue run --detach，然后重试。在途制作不受影响')
 }
 
@@ -51,10 +53,13 @@ const same = (input:string) => { try { return reviewLink(input) } catch { return
 // 用不了的输入单独列出，其余照常入队。一段文案里有几条链接就加几条。
 function add(store:Store, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{file:{type:'string'},
-    'local-only':{type:'boolean'},'staging-only':{type:'boolean'},blind:{type:'boolean'},iap:{type:'boolean'},'no-iap':{type:'boolean'},'no-tag':{type:'boolean'}}})
+    'local-only':{type:'boolean'},'staging-only':{type:'boolean'},blind:{type:'boolean'},iap:{type:'boolean'},'no-iap':{type:'boolean'},'no-tag':{type:'boolean'},kind:{type:'string'}}})
   if (values.iap && values['no-iap']) throw new Error('--iap 与 --no-iap 只能选一个')
   if (values['local-only'] && values['staging-only']) throw new Error('--local-only 与 --staging-only 只能选一个')
-  if (values['staging-only']) ensureStagingOnly(store)
+  const {kind} = values
+  if (kind!==undefined && !isKind(kind)) throw new Error('--kind 只能是 game 或 non-game')
+  if (values['staging-only']) ensureKnows(store,'stagingOnly')
+  if (kind) ensureKnows(store,'kind')
   const from = process.env.INIT_CWD || process.cwd()
   const listed = values.file===undefined ? [] : readFileSync(resolve(from,values.file),'utf8').split(/\r?\n/)
     .map(line => line.trim()).filter(line => line && !line.startsWith('#'))
@@ -73,7 +78,7 @@ function add(store:Store, args:string[]) {
   })
   if (!ready.length) throw new Error('没有可用的输入。'+rejected.slice(0,5).map(r => r.input+'：'+r.problem).join('；'))
   const options:Options = {...(values['local-only'] ? {localOnly:true} : {}),...(values['staging-only'] ? {stagingOnly:true} : {}),...(values.blind ? {blind:true} : {}),...(values['no-iap'] ? {} : {iap:true}),
-    ...(values['no-tag'] ? {noTag:true} : {})}
+    ...(values['no-tag'] ? {noTag:true} : {}),...(kind ? {kind} : {})}
   // 重复执行同一条 add 不会重做，还没做完的相同输入跳过。
   const waiting = store.list().filter(unfinished), pending = new Set(waiting.map(item => same(item.input)))
   // 跳过的条目沿用原来的选择。原来要双号公开的不能当成已经改为仅测试号。
@@ -102,6 +107,11 @@ function report(library:string, store:Store) {
   // 连着看不了而暂缓的网站，waiting 是在等它的条目数，failed 是暂缓后又没看成的次数。
   const sites = Object.entries(memory?.sites ?? {}).map(([site,{reason,failed,nextAt}]) =>
     ({site,reason,failed,nextAt:new Date(nextAt).toISOString(),waiting:of('waiting','preparing').filter(i => !i.material && siteOf(i.input)===site).length}))
+  // 视频类型拿不准、先按非游戏类做的，供人事后看。
+  const unsure = items.flatMap(i => {
+    if (!i.gameId || i.state==='dropped') return []
+    try { const {videoKind} = readGame(join(library,i.gameId)); return videoKind?.unsure ? [{item:i.id,gameId:i.gameId,reason:videoKind.reason}] : [] } catch { return [] }
+  })
   const counts:Record<string,number> = {}
   for (const i of items) counts[i.state] = (counts[i.state] ?? 0)+1
   return {
@@ -119,6 +129,7 @@ function report(library:string, store:Store) {
     attention:of('held','failed').map(i => ({item:i.id,gameId:i.gameId && existsSync(join(library,i.gameId)) ? i.gameId : undefined,state:i.state,problem:i.problem,input:i.input,
       next:i.state==='failed' || i.cover || !i.signedAt ? command+'queue retry '+i.id : command+(i.publish ? 'status ' : 'play ')+i.gameId})),
     ...(untagged.length ? {untagged} : {}),
+    ...(unsure.length ? {unsure} : {}),
     // 仅测试号已公开，转不转正式号由用户决定，不给 next。
     ...(of('staged').length ? {staged:of('staged').map(i => ({item:i.id,gameId:i.gameId}))} : {}),
     changes:memory?.ramp.history.slice(-5),
@@ -185,7 +196,7 @@ async function ask(library:string, store:Store, op:'drop'|'retry', args:string[]
   const allowed = op==='drop' ? ['waiting','preparing','starting','making','retry','signed','covering','held','failed'] : ['held','failed','dropped']
   for (const id of ids) if (!allowed.includes(known.get(id)!.state)) throw new Error('条目 '+id+' 当前是 '+known.get(id)!.state+'，不能'+(op==='drop' ? '移出' : '重试'))
   if (stagingOnly) {
-    ensureStagingOnly(store)
+    ensureKnows(store,'stagingOnly')
     for (const id of ids) {
       const {options,gameId} = known.get(id)!
       if (options.localOnly) throw new Error('条目 '+id+' 只做本地成品，签收后用 publish 加 --staging-only')

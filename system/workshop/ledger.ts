@@ -11,6 +11,10 @@ type Method = {
   actor:Actor, create:string, integrate?:string, foundationHash:string, checksHash:string,
   blind?:string
 }
+// 视频是游戏类还是非游戏类，决定首轮用哪份提示词，建档时固定。agent 是另开的会话判断的，user 是用 --kind 指定的。
+// unsure 是拿不准、先按非游戏类做的。一步到位的作品不分类，没有这个字段。
+export type Kind = 'game'|'non-game'
+export type VideoKind = {kind:Kind, by:'agent'|'user', reason?:string, unsure?:true}
 // 本作制作中的盲玩结果。played 时报告在 runs/<runId>/blind.md，原会话的答复在 reply.md。
 export type BlindRecord = {runId:string, status:'played'|'skipped', thread?:string, problem?:string, changed?:boolean}
 export type Snapshot = {runId:string, methodId:string, digest:string}
@@ -43,6 +47,7 @@ export type Game = {
   iap?:true,
   // 建档时用 --merged 选择一步到位：首轮直接在底座上做完，不再单独接入。没有这个标记的走两轮。
   merged?:true,
+  videoKind?:VideoKind,
   // 建档时或发布时用 --no-tag 关闭，公开后不自动登记到标签队列。
   noTag?:true,
   // 本作固定使用的工坊版本，从建档到双号公开。没有的用主目录现行代码。
@@ -79,10 +84,10 @@ export function heldReason(g:Game){
   if(e?.core==='verified')return
   return '首个核心操作未经工坊回放证实，未自动公开。人工试玩确认后运行 publish。'+(e?.problem??'缺少验收证据')
 }
-export function beginRun(dir:string, actor:Actor, opts:{blind?:boolean,merged?:boolean}={}):Game['run'] {
+export function beginRun(dir:string, actor:Actor, opts:{blind?:boolean,merged?:boolean,kind?:Kind}={}):Game['run'] {
   const prompt=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8')
   const method:Method={
-    actor,...(opts.merged ? {create:prompt('merged').trim()} : {create:prompt('create'),integrate:prompt('integrate').trim()}),
+    actor,...(opts.merged ? {create:prompt('merged').trim()} : {create:prompt(opts.kind==='non-game' ? 'create-non-game' : 'create'),integrate:prompt('integrate').trim()}),
     foundationHash:foundationDigest(),checksHash:checkHash(),
     ...(opts.blind ? {blind:prompt('blind').trim()} : {}),
   }

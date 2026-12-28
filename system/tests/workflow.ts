@@ -161,6 +161,8 @@ async function single(){
   // stops the repair. Each time `resume` continues the same game in the same
   // session and workspace, until the repair passes the real checks.
   writeFileSync(join(root,'interrupts'),'create kill\nintegrate drop\nrepair sigint\n')
+  // The video is not a game, so round one gets the other prompt. No resume asks again.
+  writeFileSync(join(root,'kind'),'non-game')
   // The recorded --blind carries through every resume below.
   const crashed=start('make',review,'--local-only','--blind','--no-iap')
   assert.equal(crashed.signal,'SIGKILL')
@@ -204,12 +206,13 @@ async function single(){
   assert.equal(game.threadId,session)
   assert.equal(game.publication,'local-only')
   assert.equal(game.localOnly,true)
+  assert.deepEqual(game.videoKind,{kind:'non-game',by:'agent',reason:'fixture'})
   assert.equal(game.current.digest,digestSource(join(home,'current')))
   assert.deepEqual(library(),[gameId])
   const history=readFileSync(turns,'utf8')
   // After integration a new session was given the running game copy, and the original
   // session read its report before the first check. Neither is repeated by resume.
-  assert.deepEqual(history.trim().split('\n'),['create kill','create','integrate drop','integrate','blind','reply','repair sigint','repair'])
+  assert.deepEqual(history.trim().split('\n'),['kind','create kill','create','integrate drop','integrate','blind','reply','repair sigint','repair'])
   assert.equal(readFileSync(join(root,'interrupts'),'utf8'),'')
   // A delivered local game has nothing left to resume: no new turn, no release.
   assert.equal(cli(0,'resume',gameId).publication,'local-only')
@@ -297,6 +300,7 @@ async function queued(){
   for(const id of library())rmSync(join(games,id),{recursive:true,force:true})
   for(const account of [testHome,officialHome])for(const file of ['submitted','workspace'])rmSync(join(account,file),{force:true})
   for(const file of [calls,turns,join(root,'interrupts'),join(root,'release-builds.log')])writeFileSync(file,'')
+  writeFileSync(join(root,'kind'),'game')
   assert.equal(cli(0,'queue','add',review).added,1)
   const {pid}=cli(0,'queue','run','--detach','--memory','4','--load','1000')
   try{
@@ -316,6 +320,8 @@ async function queued(){
     assert.equal(queued.acceptance.evidence.core,'verified')
     // 默认开启内购：样例商店随真实底座通过构建和验收，真实扣币仍列为未验证。
     assert.equal(queued.iap,true)
+    assert.equal(queued.videoKind.kind,'game')
+    assert.equal(readFileSync(turns,'utf8').split('\n').filter(line=>line==='kind').length,1)
     assert.ok(queued.acceptance.unverified.includes('真实扣币和到账'))
     assert.match(readFileSync(join(games,held.gameId,'current/public/commerce.json'),'utf8'),/"enabled": true/)
     assert.ok(!existsSync(join(games,held.gameId,'work/loopit/node_modules')),'签收后清掉依赖')
@@ -364,6 +370,7 @@ try{
   assert.ok([undefined,'single','merged','queue'].includes(only))
   mkdirSync(games)
   installMocks()
+  writeFileSync(join(root,'kind'),'game')
   putMaterial(join(root,'materials'),review)
   if(!only || only==='single')await single()
   if(!only || only==='merged')merged()

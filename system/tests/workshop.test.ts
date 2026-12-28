@@ -577,7 +577,12 @@ test('分步制作首轮带商品设计建议，以不做模拟玩家和代码�
   const products='适合本作玩法时优先做出极具吸引力的新用户礼包、数值成长和抽卡，其余商品样式和数量不限，根据游戏内容和特有玩法自由发挥。'
   const wait='回复一结束就算交付，后台还在跑的检查不会再等。改完最后一处后完整自测一遍，等结果都出来再收尾。'
   const closing='不要做模拟玩家，单人无法开始的玩法除外。源码按功能分文件，并在 CODEMAP.md 里用几行写明每个文件管什么。'
-  assert.ok(text('create').endsWith(products+'\n\n'+closing+'\n'))
+  for(const name of ['create','create-non-game'])assert.ok(text(name).endsWith(products+'\n\n'+closing+'\n'),name)
+  // 两类视频的首轮提示词只有第一句不同，改共同的要求时两份都要改。
+  const [game,other]=['create','create-non-game'].map(name=>text(name).replace(/\s/g,'').split(/(?<=。)/))
+  assert.deepEqual(game.slice(1),other.slice(1))
+  assert.match(game[0],/做一个能让用户玩一个小时的游戏，要持续有惊喜。$/)
+  assert.match(other[0],/手感爆爽的游戏，绝不一直重复同一操作，不断把画面里的更多元素变成新机制或新的玩法，越玩越意想不到。$/)
   assert.ok(text('integrate').split('# 交付\n')[1].split('\n# ')[0].includes('\n\n'+wait+'\n\n'))
   assert.deepEqual([text('create').includes(wait),text('integrate').includes(products),text('integrate').includes(closing)],[false,false,false])
   assert.deepEqual([products,wait,closing].map(part=>text('merged').includes(part)),[false,false,false])

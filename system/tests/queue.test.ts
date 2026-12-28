@@ -135,6 +135,11 @@ test('games start one per round up to the limit, and each finished one makes roo
   f.end(3,{...signed,localOnly:true})
   await f.ticks(4)
   assert.equal(f.did('make').at(-1)!.at(-1),'--iap')
+  f.add(1,{iap:true,kind:'non-game'})
+  f.end(4,{...signed,localOnly:true})
+  f.end(5,{...signed,localOnly:true})
+  await f.ticks(3)
+  assert.deepEqual(f.did('make').at(-1)!.slice(-3),['--iap','--kind','non-game'],'指定过的不再判断')
   assert.equal(f.did('publish').length,0,'仅本地的不发布')
 })
 
@@ -893,6 +898,45 @@ test('原来要双号公开的条目可以重试并改为仅测试号，写进�
   await assert.rejects(retry('0003','--staging-only'),/已用 publish --prod 转正式号/)
   await assert.rejects(queue(f.library,['drop','0003','--staging-only'],signal,() => {}),/--staging-only/)
   assert.equal(f.item(3).state,'dropped')
+})
+
+// 判断在 make 里、建档之前进行，所以没做成时只有条目，没有作品。
+test('判断视频类型时用量到顶或断网，按模型的问题等恢复，不建档也不算失败',async t => {
+  const f = setup(t), make = f.act.make
+  f.add(2)
+  f.act.make = () => ({code:1,problem:"Claude 回合未完成 You've hit your usage limit"})
+  await f.tick()
+  assert.deepEqual([f.item(1).state,f.item(1).retries,Object.keys(f.runner.memory.waits!)],['waiting',0,['limit']])
+  assert.ok(!existsSync(f.dir(f.item(1).gameId!)))
+  await f.ticks(3)
+  assert.equal(f.did('make').length,1,'停着时不再派')
+  f.act.make = make
+  while (!f.trial()) await f.tick(minute)
+  assert.equal(f.item(f.trial()).state,'making')
+  assert.equal(f.runner.memory.fails.make,0)
+})
+
+test('拿不准的作品单独列出，指定类型时旧队列先拦下',async t => {
+  const f = setup(t), signal = new AbortController().signal
+  const add = (...args:string[]) => queue(f.library,['add',...args],signal,() => {})
+  f.add(3)
+  await f.ticks(3)
+  assert.equal((await f.status_()).unsure,undefined)
+  for (const [n,unsure] of [[1,true],[2,undefined]] as const) {
+    const dir = f.dir(f.item(n).gameId!)
+    writeJSON(join(dir,'game.json'),{...readGame(dir),videoKind:{kind:'non-game',by:'agent',reason:'画面太暗',unsure}})
+  }
+  assert.deepEqual((await f.status_()).unsure,[{item:'0001',gameId:f.item(1).gameId,reason:'画面太暗'}])
+  await assert.rejects(add(link(9),'--kind','games'),/--kind 只能是 game 或 non-game/)
+  const lock = join(f.store.dir,'.writer'), {kind:_,...old} = f.store.memory()!
+  writeJSON(lock,{pid:process.pid,token:'old'})
+  f.store.remember(old)
+  await assert.rejects(add(link(9),'--kind','game'),/还是旧版本，不认识指定的视频类型.*kill -TERM/)
+  assert.equal(f.store.list().length,3)
+  rmSync(lock)
+  await add(link(9),'--kind','game')
+  await add(link(8))
+  assert.deepEqual([f.item(4).options,f.item(5).options],[{iap:true,kind:'game'},{iap:true}])
 })
 
 test('还没重启的旧队列不认识仅测试号，加入和重试都先拦下',async t => {

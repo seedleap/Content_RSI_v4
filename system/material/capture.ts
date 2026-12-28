@@ -44,14 +44,35 @@ export async function fromLink(url:string, dir:string, signal:AbortSignal, profi
   return {...shot,title:info.title,author:info.author,description:info.description}
 }
 
-// 原片也放进素材里，用户之后移走原文件也不影响。
-export async function fromFile(file:string, dir:string, signal:AbortSignal):Promise<Shot> {
+async function lengthOf(file:string, signal:AbortSignal) {
   const duration = Number(String(await tool('ffprobe',['-show_entries','format=duration','-of','csv=p=0',file],signal)).trim())
   if (!(duration>0)) throw new Error('读不出视频时长')
+  return duration
+}
+const scale = "scale='min(1,1280/max(iw,ih))*iw':-2"
+// 判断视频类型时看的画面张数。
+export const glances = 12
+// 只抽几张看个大概，不像备素材那样抽满全片。命名和素材的画面一样。
+// 声音比画面长时，末尾几处没有画面，跳过就是。一张都取不到才算失败。
+export async function glance(file:string, folder:string, signal:AbortSignal) {
+  const duration = await lengthOf(file,signal)
+  let problem:unknown
+  for (let i = 0; i<glances; i++) {
+    const at = (i+0.5)*duration/glances
+    try { await tool('ffmpeg',['-ss',at.toFixed(3),'-i',file,'-an','-sn','-vf',scale,'-frames:v','1','-q:v','4',
+      join(folder,String(Math.round(at*1000)).padStart(8,'0')+'.jpg')],signal) }
+    catch (e) { signal.throwIfAborted(); if (e instanceof SetupError) throw e; problem = e }
+  }
+  if (!pictures(folder).length) throw problem ?? new Error('视频里取不出画面')
+}
+
+// 原片也放进素材里，用户之后移走原文件也不影响。
+export async function fromFile(file:string, dir:string, signal:AbortSignal):Promise<Shot> {
+  const duration = await lengthOf(file,signal)
   const every = spacing(duration), folder = join(dir,'look')
   mkdirSync(folder)
   await tool('ffmpeg',['-i',file,'-an','-sn','-vf',
-    `select='isnan(prev_selected_t)+gte(t-prev_selected_t,${every-0.001})',scale='min(1,1280/max(iw,ih))*iw':-2,settb=1/1000`,
+    `select='isnan(prev_selected_t)+gte(t-prev_selected_t,${every-0.001})',${scale},settb=1/1000`,
     '-fps_mode','passthrough','-enc_time_base','1/1000','-q:v','4','-frame_pts','1',join(folder,'%08d.jpg')],signal)
   copyFileSync(file,join(dir,original+extname(file).toLowerCase()),constants.COPYFILE_FICLONE)
   return {folder,duration,every,subtitles:[]}

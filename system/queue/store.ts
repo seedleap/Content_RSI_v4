@@ -4,13 +4,14 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { readJSON, writeJSON } from '../workshop/files.ts'
+import type { Kind } from '../workshop/ledger.ts'
 import type { Ramp } from './ramp.ts'
 import type { Trouble } from './upstream.ts'
 
 // waiting 待备素材或待制作　preparing 正在备素材　starting 正在派发　making 制作中　retry 待续办　signed 已签收，待画封面或待发布
 // covering 封面绘制中　publishing 发布中　live 已双号公开　staged 仅测试号，已公开　done 仅本地，已完成　held 要人工处理　failed 制作失败　dropped 已移出队列
 export type State = 'waiting'|'preparing'|'starting'|'making'|'retry'|'signed'|'covering'|'publishing'|'live'|'staged'|'done'|'held'|'failed'|'dropped'
-export type Options = {localOnly?:true, stagingOnly?:true, blind?:true, iap?:true, noTag?:true}
+export type Options = {localOnly?:true, stagingOnly?:true, blind?:true, iap?:true, noTag?:true, kind?:Kind}
 export type Item = {
   id:string, input:string, options:Options, addedAt:string,
   // 加入时选定的工坊版本，写作“版本:提交”。同一次加入的整批相同，开工再晚也不变。
@@ -57,6 +58,8 @@ export type Memory = {ramp:Ramp, fails:{make:number}, hold?:string,
   notice?:{at:number, pending:string[]},
   // 写下这份记录的队列进程认得仅测试号。更新仓库后，还没重启的旧进程不会写它。
   stagingOnly?:true,
+  // 同上，认得加入时指定的视频类型。
+  kind?:true,
   // 正在运行的调度器启动时的工坊版本。和主目录现行的不同，说明要重启才能用上新的调度。
   version?:string}
 

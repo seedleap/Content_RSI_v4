@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util'
 import { gamePath, home, newGameId, recoverLock, withLock } from './workshop/files.ts'
 import { create, localVideo, reviewLink, type Reference } from './workshop/game.ts'
 import { endLocalMake, evidenceOf, heldReason, logState, readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
+import { isKind, judge, kindName } from './workshop/kind.ts'
 import { finished, productionActor, resumeCheck, runTurns } from './workshop/produce.ts'
 import { background, forgetBackground, noteBackground, progress, stopping, writer, type Background } from './workshop/progress.ts'
 import { canResume, resumePoint, resumeTurns } from './workshop/resume.ts'
@@ -32,9 +33,11 @@ process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(home, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   正式号确认公开后自动申请 500 VV 推荐，含批量发布和改版。仅测试号不申请。
-  make <公开测评链接、素材编号或本地视频路径> [--local-only | --staging-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap | --no-iap] [--merged] [--no-tag] [--detach]
+  make <公开测评链接、素材编号或本地视频路径> [--local-only | --staging-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap | --no-iap] [--kind game | non-game] [--merged] [--no-tag] [--detach]
        做游戏分两步：先把链接备成素材，再拿备好的视频制作，制作期间不再打开视频网站。已备好的直接用，
        没备好的先取一次，没取到就停下，不新建作品。抖音只有画面，没有原视频和声音。链接可以直接粘贴手机分享文案。
+       建档前另开会话看抽帧和标题，判断是游戏类还是非游戏类视频，两类各用一份首轮提示词。拿不准的按非游戏类做并标记。
+       --kind 直接指定，不再判断。选择在建档时固定。--merged 只有一份提示词，不分类，两者不能同用。
        有首发实验时传 --card，接入轮（--merged 时为首轮）才注入对应实验配置。
        默认开启内购，同一轮要求做商店，商品随正式发布真实上架。--no-iap 不接内购，--iap 与默认相同。
        默认分两轮：先做原型，封存后接入底座。--merged 一步到位，首轮直接在底座上做完，不再单独接入。
@@ -82,7 +85,7 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        做游戏的第一步，也可以单独用：把视频提前备成按时间排好的画面。能下载的存下原视频再抽取，抖音等下载不了的从头顺播边播边存，看全了才算可用。
        run 做到每条都有结果，默认同时 4 条，没取到的隔 5、15 分钟各再试一次，--now 不等。run 和 status 可以只指定几条。
        不建档，不制作。备好的链接再 make 或加入队列时直接使用
-  queue add <链接、素材编号或视频>... [--file 清单] [--local-only | --staging-only] [--blind] [--iap | --no-iap] [--no-tag]
+  queue add <链接、素材编号或视频>... [--file 清单] [--local-only | --staging-only] [--blind] [--iap | --no-iap] [--kind game | non-game] [--no-tag]
        放入批量队列。分享文案和几条连在一起的链接都行，清单按行读取，# 开头的行忽略。用不了的列在 rejected，
        其余照常加入。还没做完的相同视频不重复加入。选项对整批生效。链接由队列先备成素材再制作，不占制作名额
   queue run [--detach] [--max 款数] [--publish 款数] [--draw 款数] [--daily 款数|none] [--memory GB] [--load 负载]
@@ -168,7 +171,7 @@ function summary(dir:string, g:Game) {
   const {gameId,status,current,problem,threadId} = g
   const play = current ? 'npm run -s v4 -- play '+gameId : undefined
   const kept = snapshots(dir)
-  const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,stagingOnly:g.stagingOnly || undefined,iap:g.iap,merged:g.merged,
+  const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,stagingOnly:g.stagingOnly || undefined,iap:g.iap,merged:g.merged,videoKind:g.videoKind,
     version:g.version?.commit.slice(0,7),problem,play,resume:hint(dir,g),snapshots:kept.length ? kept : undefined,acceptance:acceptance(dir,g),blind:blindOf(dir,g),tag:tagOf(dir,g),...launchPaths(dir,g)}
   try {
     const staging = latest(dir,'staging'), prod = latest(dir,'prod')
@@ -207,7 +210,7 @@ function failure(dir:string, g:Game, e:unknown) {
 let printed:{status?:string,problem?:string}|undefined
 function print(row:{gameId:string,status?:string,url?:string,problem?:string,play?:string,resume?:string,
   publication?:string,releases?:ReturnType<typeof summary>['releases'],repairs?:number,cover?:{file:string},acceptance?:ReturnType<typeof acceptance>,
-  blind?:ReturnType<typeof blindOf>,tag?:ReturnType<typeof tagOf>}) {
+  blind?:ReturnType<typeof blindOf>,tag?:ReturnType<typeof tagOf>,videoKind?:Game['videoKind']}) {
   printed = {status:row.status,problem:row.problem}
   if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
   const {staging,prod} = row.releases ?? {}
@@ -217,7 +220,7 @@ function print(row:{gameId:string,status?:string,url?:string,problem?:string,pla
   const core = row.acceptance && (row.acceptance.evidence.core==='verified' ? '首个核心操作已回放' : '首个核心操作未证实')
   const blind = row.blind && (row.blind.status==='skipped' ? '未盲玩' : row.blind.changed ? '盲玩后已优化' : '已盲玩')
   const tag = row.tag && (row.tag.status==='off' ? '不登记标签' : row.tag.status==='synced' ? '标签已登记' : '标签待补交')
-  console.log([row.gameId,result,core,blind,tag,
+  console.log([row.gameId,result,row.videoKind && kindName(row.videoKind),core,blind,tag,
     staging && '测试号 '+staging.status,prod && '正式号 '+prod.status,prod?.url ?? staging?.url,
     row.problem,row.play,row.resume,row.cover && '封面 '+row.cover.file].filter(Boolean).join('  '))
 }
@@ -307,6 +310,13 @@ async function prepared(url:string):Promise<Reference> {
   return reference
 }
 
+// 判断没有做成就停在建档之前。会话自己的报错原样抛出，队列靠它认出用量到顶、断网这类问题。
+async function judged(from:string|Reference) {
+  const kind = await judge(from,signal,log).catch(e => { throw signal.aborted ? new Error('已取消，没有新建作品') : e })
+  log('视频类型：'+kindName(kind)+'。'+kind.reason)
+  return kind
+}
+
 // 只测一条链接，不建档，不调用制作。通过和失败都输出一行结果，失败时退出码为 1。
 async function probe(value:string, args:string[]) {
   if (args.length) throw new Error('probe 只接受一条公开 HTTPS 视频链接')
@@ -347,7 +357,7 @@ async function download(value:string, args:string[]) {
 async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
     'local-only':{type:'boolean'},'staging-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},iap:{type:'boolean'},'no-iap':{type:'boolean'},detach:{type:'boolean'},
-    blind:{type:'boolean'},'no-blind':{type:'boolean'},merged:{type:'boolean'},'no-tag':{type:'boolean'},
+    blind:{type:'boolean'},'no-blind':{type:'boolean'},merged:{type:'boolean'},'no-tag':{type:'boolean'},kind:{type:'string'},
     // 只由批量队列传入，记下这款属于哪个条目。
     queue:{type:'string'},
   }})
@@ -356,7 +366,9 @@ async function make(value:string, args:string[]) {
   if (values.iap && values['no-iap']) throw new Error('--iap 与 --no-iap 只能选一个')
   if (values['local-only'] && values['staging-only']) throw new Error('--local-only 与 --staging-only 只能选一个')
   if (values.card!==undefined && values['staging-only']) throw new Error('首发实验要在正式号上进行，--card 与 --staging-only 不能同用')
-  const id = values.id
+  const {id,kind} = values
+  if (kind!==undefined && !isKind(kind)) throw new Error('--kind 只能是 game 或 non-game')
+  if (kind && values.merged) throw new Error('--merged 只有一份提示词，不分游戏类和非游戏类，不能与 --kind 同用')
   if (id!==undefined && !newGameId.test(id))
     throw new Error('--id 格式为 game_MMDD_0001 至 game_MMDD_9999')
   if (values.queue!==undefined && !/^\d{4,}$/.test(values.queue)) throw new Error(help)
@@ -364,7 +376,10 @@ async function make(value:string, args:string[]) {
   const input = inputOf(value), url = localVideo(input) ? undefined : reviewLink(input)
   installedRoomCheck()
   if(values.card!==undefined && !values.card.trim())throw new Error('缺少实验草稿路径')
-  const g = create(root,url ? await prepared(url) : input,productionActor,{id,localOnly:values['local-only']===true,stagingOnly:values['staging-only'],card:values.card,iap:!values['no-iap'],blind:values.blind===true,merged:values.merged,noTag:values['no-tag'],queue:values.queue})
+  if (id && existsSync(join(root,id))) throw new Error('该编号已存在，请换新编号')
+  const from = url ? await prepared(url) : input
+  const videoKind = values.merged ? undefined : kind ? {kind,by:'user' as const} : await judged(from)
+  const g = create(root,from,productionActor,{id,videoKind,localOnly:values['local-only']===true,stagingOnly:values['staging-only'],card:values.card,iap:!values['no-iap'],blind:values.blind===true,merged:values.merged,noTag:values['no-tag'],queue:values.queue})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
   if (values.detach) return detach(dir,'make')
@@ -406,7 +421,8 @@ async function detach(dir:string, kind:'make'|'resume') {
     process.exitCode = 1
     problem = background(dir)?.problem ?? safeLine(readFileSync(file,'utf8').slice(from).trim().split('\n').at(-1) || '后台进程没有启动')
   }
-  const row = {gameId,detached:true,running,pid:child.pid,seq,log:file,wait:'npm run -s v4 -- wait '+gameId+' --after '+seq,problem}
+  // 类型在建档时已定，当场告诉调用方，判错了可以尽早停下重做。
+  const row = {gameId,detached:true,running,...(kind==='make' ? {videoKind:readGame(dir).videoKind} : {}),pid:child.pid,seq,log:file,wait:'npm run -s v4 -- wait '+gameId+' --after '+seq,problem}
   if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
   console.log([gameId,running ? '已转入后台，进程 '+child.pid : code ? '后台进程已退出' : '后台操作已结束',problem,'日志 '+file,row.wait].filter(Boolean).join('  '))
 }

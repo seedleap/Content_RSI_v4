@@ -24,6 +24,14 @@ export function nextGameId(root:string, date:Date, reserved:Iterable<string>=[])
 }
 export const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
 export const readJSON = <T>(file: string) => JSON.parse(readFileSync(file, 'utf8')) as T
+// 会话按要求回复的那一行 JSON。前后多写了话或代码框也能认出来，没有就是没按要求回复。
+export function lastJSON<T>(text: string): T | undefined {
+  for (const line of text.trim().split(/\r?\n/).reverse()) {
+    const candidate = line.trim().replace(/^`+(?:json)?|`+$/g,'')
+    if (!candidate.startsWith('{')) continue
+    try { return JSON.parse(candidate) as T } catch { /* 接着往前找 */ }
+  }
+}
 
 // repo 是正在运行的这份代码。固定了工坊版本的作品在 .Content_RSI_v4/versions/<版本>/ 的副本里运行，见 system/version.ts。
 // home 始终是主目录，作品、登录和本机工具都在那里。
