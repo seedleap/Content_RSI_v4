@@ -1,0 +1,4 @@
+interface:
+  display_name: "查看 SeedLeap 仓库"
+  short_description: "按 Loopit 功能定位公司代码，查最新变更、版本差异和对 V4 的影响"
+  default_prompt: "请用 $seedleap-repos 查看分享页最近有哪些与游客联机有关的改动，给我源码和 PR 链接，说明哪些已合入、哪些还需确认上线。"
