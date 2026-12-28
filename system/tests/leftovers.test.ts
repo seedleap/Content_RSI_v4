@@ -10,7 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { availableGB, usage } from '../queue/gauge.ts'
 import { recoverLock, repo, withLock, writeJSON } from '../workshop/files.ts'
 import { bind, create, instructions, savePrototype } from '../workshop/game.ts'
-import { heavy } from '../workshop/heavy.ts'
+import { heavy, roomy } from '../workshop/heavy.ts'
 import { logState } from '../workshop/ledger.ts'
 import { hub } from '../workshop/opus.ts'
 import { reclaim, services, type Carried } from '../workshop/processes.ts'
@@ -153,21 +153,30 @@ test('at most two heavy jobs run at once, in order, and tickets of dead or reboo
   assert.deepEqual(readdirSync(tickets),[])
 })
 
+test('heavy jobs use the one-minute load relative to core count and require 16 GB free',() => {
+  assert.equal(roomy(23.99,18,() => 16),true)
+  assert.equal(roomy(24,18,() => 64),false)
+  assert.equal(roomy(12,18,() => 15.99),false)
+  assert.equal(roomy(0,18,() => 64),false,'无负载读数时不扩容')
+  assert.equal(roomy(15.99,12,() => 16),true)
+  assert.equal(roomy(16,12,() => 64),false)
+})
+
 test('spare capacity opens two more heavy places, never a fifth, and they close again when it is gone',async t => {
   const library = folder(t), signal = new AbortController().signal
-  let spare = true, running = 0, most = 0
+  let freeGB = 16, running = 0, most = 0
   const doors:(() => void)[] = []
   const job = () => heavy(library,signal,() => {},async () => {
     most = Math.max(most,++running)
     await new Promise<void>(done => doors.push(done))
     running--
-  },20,() => spare)
+  },20,() => roomy(20,18,() => freeGB))
   const jobs = Array.from({length:7},job)
   while (running<4) await sleep(5)
   await sleep(120)
   assert.equal(running,4)
   // 余量没了，已经在跑的不打断，空出来的只补到两个。
-  spare = false
+  freeGB = 15
   doors.splice(0,2).forEach(open => open())
   await sleep(120)
   assert.equal(running,2)

@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Gauge } from '../queue/gauge.ts'
-import { queue } from '../queue/index.ts'
+import { defaultPublish, queue } from '../queue/index.ts'
 import { createRunner, cutOff, day, lanes, limited, siteOf, timings, type Deps } from '../queue/run.ts'
 import { openStore, type Config } from '../queue/store.ts'
 import { nextGameId, readJSON, repo, writeJSON } from '../workshop/files.ts'
@@ -26,7 +26,7 @@ const actor = {model:'claude-test',effort:'high'}
 function setup(t:TestContext, config:Partial<Config> = {}) {
   const library = realpathSync(mkdtempSync(join(tmpdir(),'v4-queue-')))
   t.after(() => rmSync(library,{recursive:true,force:true}))
-  const store = openStore(library,{max:30,publish:6,draw:6,daily:null,memory:32,load:18,...config})
+  const store = openStore(library,{max:30,publish:defaultPublish,draw:6,daily:null,memory:32,load:18,...config})
   store.ready()
   let now = Date.now()
   const machine:Gauge = {freeGB:100,load:1,lately:1}
@@ -455,7 +455,7 @@ test('a browser that does not start is tried again later and then given up witho
   assert.deepEqual(readdirSync(f.library),['.queue'])
 })
 
-test('signed games get their covers first and go out six at a time, fewer under strain, with no daily cap unless one is set',async t => {
+test('signed games get six cover slots and five publishing slots, fewer under strain, with no daily cap unless one is set',async t => {
   const f = setup(t)
   f.add(9)
   f.runner.memory.ramp.level = 9
@@ -475,7 +475,7 @@ test('signed games get their covers first and go out six at a time, fewer under 
   await open()
   await round()
   // 封面和发布各用各的名额。
-  assert.deepEqual([held('covering'),held('publishing')],[3,6])
+  assert.deepEqual([held('covering'),held('publishing'),held('signed')],[3,5,1])
   assert.equal(f.env[f.calls.findIndex(c => c[0]==='publish')]?.CONTENT_RSI_V4_REVIEW_WAIT_MS,'120000')
   await open()
   f.machine.freeGB = 20
@@ -491,6 +491,7 @@ test('signed games get their covers first and go out six at a time, fewer under 
   assert.equal(day(new Date(2026,0,5,23,59).getTime()),'2026-01-05')
   const at = (publish:number, freeGB:number, load:number) => Object.values(lanes({freeGB,load},{...f.store.config(),publish,draw:publish}))
   // 依次为画封面和发布的款数。负载高只减发布。
+  assert.deepEqual(lanes({freeGB:100,load:30},f.store.config()),{draw:6,send:3})
   assert.deepEqual([at(6,100,1),at(6,100,30),at(6,20,30),at(20,100,30),at(3,100,30),at(1,20,30)],[[6,6],[6,3],[2,2],[20,10],[3,2],[1,1]])
 })
 
@@ -1005,10 +1006,12 @@ look(3)
   const busy = making()
   busy.forEach(pid => pids.add(pid))
   // 再执行一次只更新设置，不会起第二个队列。
-  assert.deepEqual([started.config.publish,started.config.draw,started.config.daily],[3,6,null])
+  assert.deepEqual([started.config.publish,started.config.draw,started.config.daily],[5,6,null])
+  assert.equal(cli(0,'queue','status').publishing.level,5)
   const again = cli(0,'queue','run','--daily','5','--publish','20')
   assert.deepEqual([again.pid,again.config.daily,again.config.publish,again.config.max],[started.pid,5,20,2])
   assert.equal(cli(0,'queue','run','--daily','none').config.daily,null)
+  assert.equal(cli(0,'queue','status').publishing.level,20,'已保存的发布并发优先于默认值')
   process.kill(started.pid,'SIGTERM')
   await until('队列应退出',() => !cli(0,'queue','status').running)
   for (const pid of busy) process.kill(pid,0)

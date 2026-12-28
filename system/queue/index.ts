@@ -19,7 +19,8 @@ import { adopt, local, versionKey } from '../version.ts'
 import { createRunner, day, serve, siteOf, strainOf } from './run.ts'
 import { openStore, unfinished, type Config, type Item, type Options, type Store } from './store.ts'
 
-const defaults = ():Config => ({max:ceiling,publish:3,draw:6,daily:null,memory:32,load:availableParallelism()})
+export const defaultPublish = 5
+const defaults = ():Config => ({max:ceiling,publish:defaultPublish,draw:6,daily:null,memory:32,load:availableParallelism()})
 const command = 'npm run -s v4 -- '
 
 function number(name:string, value:string|undefined, min:number, max:number) {
