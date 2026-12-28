@@ -67,6 +67,7 @@ try {
   writeFileSync(catalog, JSON.stringify({...listed, products:listed.products.toReversed()}))
   let report = ''
   await verifyShop(cwd, new AbortController().signal, line => { report = line; console.log(line) })
-  assert.match(report, /^shop 通过（\d+ 秒）$/, '永久商品和消耗品都应核对到')
+  assert.match(report, /^shop 通过（\d+ 秒） 标价 49 到 79 币，中位 49 币，2 件各买一次共 128 币$/, '永久商品和消耗品都应核对到')
+  assert.doesNotMatch(report, /没有核对/)
   console.log('内购样例通过：构建和接线检查，本机模拟平台上缺币直接购买、取消、购买、房间生效、同房隔离、消耗品入档和重进，以及工坊用自己的套件签收')
 } finally { rmSync(work, {recursive:true, force:true}) }

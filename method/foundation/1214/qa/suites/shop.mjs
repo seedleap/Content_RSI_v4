@@ -3,7 +3,7 @@
 // data-lp-short 标在余额不够的花费按钮上，值为补充它的商品编号。
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { consumed } from '../../scripts/commerce.mjs'
+import { consumed, priceNote } from '../../scripts/commerce.mjs'
 import { root } from '../kit.mjs'
 
 // 界面随时可能重画。按钮在滚动途中被换掉就重新取一次。
@@ -43,6 +43,7 @@ export default async function shop(kit) {
   const catalog = await (await fetch(new URL('commerce.json', kit.url))).json()
   const onSale = catalog.products.filter(p => p.enabled)
   kit.assert.ok(onSale.length, 'public/commerce.json 没有已上架的商品')
+  kit.note(priceNote(catalog))
   const open = async page => {
     if (kit.hooks.shop) await kit.hooks.shop(page, kit)
     else await kit.tap(page, '[data-lp-shop]')
@@ -55,7 +56,7 @@ export default async function shop(kit) {
     await reveal(kit, button(page, id))
     await kit.tap(page, button(page, id))
     await kit.until(async () => await page.locator('[data-local-checkout="' + id + '"]').count(), '点购买后没有弹出收银台', 15000)
-    await kit.tap(page, '[data-local-pay="' + answer + '"]')
+    await kit.tap(page, '[data-local-pay="' + (typeof answer === 'function' ? await answer() : answer) + '"]')
   }
   const results = async page => (await kit.events(page, 'gameplay_purchase_result')).map(e => e.data.outcome)
   const settled = (page, id) => finished(kit, page, async () => await usable(button(page, id)) || ['owned', 'active'].includes(await state(page, id)),
@@ -71,6 +72,13 @@ export default async function shop(kit) {
 
   const a = await kit.enter(await kit.phone())
   await open(a)
+
+  // 收银台中途出错时结果不明。先不让重复付款，底座核对平台记录、确认没到账后要能重新购买。
+  // 旧底座的收银台没有这个按钮，就照常取消。
+  const mishap = (lasting ?? consumable[0]).product_id, failing = a.locator('[data-local-pay="error"]')
+  await buy(a, mishap, async () => await failing.count() ? 'error' : 'closed')
+  await kit.until(async () => await state(a, mishap) === 'available' && await usable(button(a, mishap)),
+    '收银台出错又没到账，' + mishap + ' 一直不能重新购买', 40000)
 
   if (lasting) {
     const id = lasting.product_id
@@ -96,7 +104,7 @@ export default async function shop(kit) {
   }
   // 埋点只核对接上了，不要求一条不少。
   const outcomes = await kit.until(async () => { const list = await results(a); return list.length && list }, '没有收到购买埋点，购买要经 useCommerce 的 buy', 5000)
-  kit.assert.deepEqual(outcomes.filter(o => !['cancelled', 'delivered'].includes(o)), [], '购买返回了意外的结果')
+  kit.assert.deepEqual(outcomes.filter(o => !['cancelled', 'delivered', 'unknown'].includes(o)), [], '购买返回了意外的结果')
 
   // 重进：永久商品仍在，消耗品不丢也不重复发。
   const after = await kit.hooks.ledger?.(a, kit)

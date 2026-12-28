@@ -30,6 +30,9 @@ const kinds = new Set([
   'feedback_state', 'progress_apply_result', 'progress_restore_result', 'human_visibility',
 ])
 const resultKinds = new Set(['action_result', 'cycle_complete', 'progress_apply_result'])
+// 收银台打开时，安卓 App 会暂停网页，页面变成不可见，购买结果在恢复之前就返回。它只是如实记一笔，
+// 不受前后台、断线和结算的限制，其余校验照旧。
+const cashierResult = 'gameplay_purchase_result'
 const sensitive = /password|passwd|secret|token|apikey|auth|credential|cookie|privatekey|signature|sessionid|userid|account|nickname|username|playerid|realname|email|phone|address|deviceid|fingerprint|location|chat|message|save|rawinput|clipboard|^(__proto__|proto|prototype|constructor|uid|rid|ip|name|user|text|input|url|payload|body|key|arm|experimentid)$/i
 const secretValue = /^(?:sk[-_]|gh[pousr]_|github_pat_|bearer|eyJ|\d{10,}$|[a-f\d]{32,}$|[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$|(?:\d{1,3}\.){3}\d{1,3}$)/i
 function label(v: unknown): v is string {
@@ -394,7 +397,8 @@ export function createGameEvents(report: (event: Event) => unknown,
       const packet = eventType === trial ? trialInput(raw,elementId) : undefined
       const beforeSeat = !!packet && opening && packet.unit==='user' && (ready || elementId===elements.assignment)
       const cancel = !!packet && elementId===cancellation.element
-      if (!cancel && ((!live && !beforeSeat && !(ended && resultKinds.has(eventType))) || !allowed(beforeSeat))) return false
+      const cashier = eventType === cashierResult && entered
+      if (!cancel && !cashier && ((!live && !beforeSeat && !(ended && resultKinds.has(eventType))) || !allowed(beforeSeat))) return false
       const page = packet ? String(packet.play_inst) : ''
       const binding = pages.get(page)
       if (packet !== undefined) {
@@ -443,7 +447,7 @@ export function createGameEvents(report: (event: Event) => unknown,
       const window = key ? trialRecent.get(key)! : recent
       while (window.length && now - window[0] >= 60000) window.shift()
       // 紧随首操或里程碑的详情及已绑定的结果共用原有余量，分配链按实验独立计数。
-      const important=packet || paired || resultKinds.has(eventType) || /^cycle_|^loop_/.test(eventType) ||
+      const important=packet || paired || cashier || resultKinds.has(eventType) || /^cycle_|^loop_/.test(eventType) ||
         outcome(eventType,elementId) !== undefined
       const perSecond=important?10:8, perMinute=important?120:110
       if (!Number.isFinite(now) || window.length >= perMinute || (window.length >= perSecond && now - window[window.length - perSecond] < 1000)) {

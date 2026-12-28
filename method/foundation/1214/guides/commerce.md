@@ -12,7 +12,7 @@
 ## 接入步骤
 
 1. 运行 `node scripts/commerce.mjs init`，得到商品表 `public/commerce.json`、后端入口 `backend/src/extend.ts` 和商店起步样式 `src/Shop.tsx`。这三个文件归本作所有。
-2. 改商品表。价格是 Loopit 币，80 币约 0.5 美元。商品图放在 `public/assets/` 下，写成 `public/assets/image/crown@r1.png` 这样的路径，备好后把 `enabled` 改为 true。商品名和说明用英文，同时写进 `src/copy/en.json` 的 `item.<商品编号>.title` 和 `item.<商品编号>.about`，再运行 `pnpm -s translate` 补齐其他语言。
+2. 改商品表。价格是 Loopit 币，80 币约 0.5 美元，怎么定见[定价](#定价)。商品图放在 `public/assets/` 下，写成 `public/assets/image/crown@r1.png` 这样的路径，备好后把 `enabled` 改为 true。商品名和说明用英文，同时写进 `src/copy/en.json` 的 `item.<商品编号>.title` 和 `item.<商品编号>.about`，再运行 `pnpm -s translate` 补齐其他语言。
 3. 分清两类资产。**永久**的什么都不用声明，买一次一直拥有。**用掉就没有**的，如金币包，在 `extend.ts` 的 `consume` 里列出资产编号。每件商品只发 1 份，1 份值多少写在 `apply` 里。
 4. 在 `server/rules.ts` 用 `withCommerce` 包住玩法，写 `apply`。
 5. 在 `src/view.ts` 从 `../server/shared/purchases` 引用 `purchasesOf`，返回 `purchases: purchasesOf(state, sessionId)`。view.ts 会被官方房间检查单独加载，不能引用 `src/` 里的其他模块，刚入座时 `state` 可能还是空的。再在 `src/Game.tsx` 调用一次 `useCommerce(game, game.view?.purchases)`，把结果交给商店。
@@ -33,11 +33,20 @@ export const rules = withPresence(withCommerce(gameplay, {
 }))
 ```
 
+## 定价
+
+- **先想一个重度玩家会花多少**，再分到他陆续会买的几件上。没有另外说明时按约 320 币算。这不是全部商品加起来的总价，商品再多也不用摊薄单价。
+- **充一次常见是 80 币。** 余额不够的玩家买 1 币的东西也要先充一次，所以主要商品按充一两次能买下来定，约 40 到 160 币。少数小额消耗品可以更低，稀有外观和大礼包可以更高。
+- 首件商品要让人觉得充这一次就值，如把新用户礼包定在 80 币以内。
+- 接入时沿用原型的商品，但价格按这里核对一遍。`node scripts/commerce.mjs check`、`pnpm build` 和 `qa shop` 都会列出最低、中位、最高价和整店合计。中位价低于 40 币时会提醒，不拦。
+
 ## 规则
 
 - **消耗品必须有云存档。** `claimed` 和发放的内容写在同一份存档里，存成了就不会再发，没存成下次会重新算出来。没有存档的作品只卖永久商品。
 - **权益只由房间生效。** 页面不加币、不解锁，也不根据 `delivered` 自己发货。商店按 `product.state` 显示：`available` 可买，`pending` 上一笔没有结论，`owned` 已付款正在生效，`active` 已生效。
-- **购买只调用 `commerce.buy(id)`**，不另做确认弹窗。用 `outcomeText(结果)` 显示返回值，里面的“没有扣费”只用在确定没有提交的结果上。
+- **购买只调用 `commerce.buy(id)`**，不另做确认弹窗。用 `outcomeText(结果)` 显示返回值。关掉收银台只说“已取消”，不要自己加“没有扣费”，玩家的充值可能还在处理。
+- **付款时游戏会退到后台。** 安卓 App 打开收银台就暂停网页，结果先返回，画面随后才恢复。付款前后不要关掉商店或重开这一局，不要用 `game.paused` 判断付款是否失败。
+- **结果不明会自动解开。** 返回 `unknown` 时该商品显示 `pending`，底座约 10 秒后核对平台记录，确认没到账就恢复 `available`。不用另做刷新按钮，也不要自己加锁。
 - **分清两种余额。** 游戏判断玩家是否有足够的局内资源。Loopit 币余额、报价、确认和充值都由 App 收银台处理。只传商品 ID 给 `commerce.buy`，不直接调用原生桥或读取平台钱包。
 - 试玩和断线练习时不能付款，购买按钮按 `commerce.canBuy` 禁用。不要用商店打断开局、强制弹出或挡住核心操作。
 - 上线后不改资产编号和类别，不删已卖过的资产。改价格或发放内容时把 `product_version` 加 1，只改文字和图片不用加。
@@ -62,9 +71,9 @@ const pack = selectTopUp(gap, coinPacks) // 例如 [{ id: 'coin_pouch', amount: 
 
 ## 本机跑通
 
-有 `public/commerce.json` 时，`pnpm dev` 自动启用本机模拟平台：每台浏览器一个模拟账号，付款时弹出测试收银台，可以确认、取消或拒绝，不产生真实订单。云存档也接到同一个模拟平台，数据在内存里，重启清空。地址后加 `?local_uid=1001` 可指定账号。
+有 `public/commerce.json` 时，`pnpm dev` 自动启用本机模拟平台：每台浏览器一个模拟账号，付款时弹出测试收银台，可以确认、取消、拒绝或模拟出错，不产生真实订单。它照安卓 App 的顺序让网页退到后台再恢复。云存档也接到同一个模拟平台，数据在内存里，重启清空。地址后加 `?local_uid=1001` 可指定账号。
 
-`pnpm -s qa shop` 核对余额不够时能直接买、取消不扣、付款后生效、同房他人不受影响、重进后还在。它按标记操作：商店入口标 `data-lp-shop`，购买按钮标 `data-lp-buy="商品编号"`、`data-lp-state={product.state}`。哪些是消耗品按 `consume` 判断。入口要先走别的步骤时写 `qa/game.mjs` 的 `shop`。卖消耗品时要写 `ledger`，它会核对到账且重进不重复。花费按钮不在商店首页时写 `short`，逐个列出有花费按钮的界面，没列出或没标记的不会被核对。收银台关掉后按钮要恢复可点。消耗品都是买来立即生效、没有花费按钮时，在 `skip` 里给 `short` 写明原因。工坊签收用自己的这份套件再跑一遍，未通过不签收。
+`pnpm -s qa shop` 核对余额不够时能直接买、收银台出错后能重新购买、取消不扣、付款后生效、同房他人不受影响、重进后还在。它按标记操作：商店入口标 `data-lp-shop`，购买按钮标 `data-lp-buy="商品编号"`、`data-lp-state={product.state}`。哪些是消耗品按 `consume` 判断。入口要先走别的步骤时写 `qa/game.mjs` 的 `shop`。卖消耗品时要写 `ledger`，它会核对到账且重进不重复。花费按钮不在商店首页时写 `short`，逐个列出有花费按钮的界面，没列出或没标记的不会被核对。收银台关掉后按钮要恢复可点。消耗品都是买来立即生效、没有花费按钮时，在 `skip` 里给 `short` 写明原因。工坊签收用自己的这份套件再跑一遍，未通过不签收。
 
 `node scripts/commerce.mjs check` 核对商品表和接线，`pnpm build` 会自动运行。真实扣币、App 收银台和线上到账不在本机范围内，写进 README 的未验证项。
 
@@ -75,7 +84,7 @@ const pack = selectTopUp(gap, coinPacks) // 例如 [{ id: 'coin_pouch', amount: 
 ```json
 {"eventType":"gameplay_shop_open","elementId":"shop","when":"conditional","fields":[],"meaning":"打开商店"}
 {"eventType":"gameplay_purchase_start","elementId":"shop","when":"conditional","fields":["product","price"],"meaning":"点击购买，价格为 Loopit 币"}
-{"eventType":"gameplay_purchase_result","elementId":"shop","when":"conditional","fields":["product","price","outcome"],"meaning":"收银台返回的结果。成交和收入以平台订单为准"}
+{"eventType":"gameplay_purchase_result","elementId":"shop","when":"conditional","fields":["product","price","outcome","code"],"meaning":"收银台返回的结果。code 只在出错时有，是错误代号。成交和收入以平台订单为准"}
 ```
 
-购买埋点用来看大概趋势。连着点得很快或付款时正好断线会少记几条，不用为此给购买加间隔或补发。`qa shop` 只核对收到过购买结果，不逐笔对数。
+购买结果返回就上报，退到后台、断线或本局已结算时也照样记。连着点得很快时，发起购买可能少记几条，不用为此给购买加间隔或补发。`qa shop` 只核对收到过购买结果，不逐笔对数。

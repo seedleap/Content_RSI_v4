@@ -86,6 +86,7 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 结束后按 `result` 报告：
 
 - **编号与结果**　`status`、`publication`（`live` 双号已公开，`staging-live` 仅测试号已公开、正式号没有发，`local-only` 本地已验收，`incomplete` 发布未完成），失败时附 `problem`。返修过的附次数 `repairs`。有 `merged` 字段的是一步到位，没有的是两轮。
+- **商品标价**　有 `shop` 字段时报告件数、最低、中位、最高价和每件各买一次的合计，单位是 Loopit 币，充一次常见是 80 币。中位价低于 40 币时提醒用户核对，由用户决定，不自行改价。
 - **视频类型**　`videoKind.kind` 是 `game` 或 `non-game`，`reason` 是判断理由，`by` 为 `user` 表示由用户指定。一步到位的作品和以前的作品没有这个字段，不用提。
 - **试玩方式**　`play` 字段给出的命令。
 - **验收范围**　分列 `acceptance.tool`（工坊实测）、`acceptance.self`（会话自报）和 `acceptance.unverified`（未验证）。`acceptance.evidence.core` 为 `verified` 才算证实首个核心操作，`acceptance.evidence.share` 为 `verified` 才算通过未登录分享页。

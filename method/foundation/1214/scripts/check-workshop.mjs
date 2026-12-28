@@ -21,8 +21,10 @@ if (missing.length) {
 }
 // 只有开启内购的作品才核对商品表和接线。
 if (existsSync(resolve(root, 'public/commerce.json')) || built.has('src/commerce.ts')) {
-  const problems = (await import('./commerce.mjs')).check(root, built)
+  const { check, priceNote } = await import('./commerce.mjs')
+  const problems = check(root, built)
   if (built.has('src/commerce.ts') && !existsSync(resolve(root, 'public/commerce.json'))) problems.push('页面接了商店，但缺少 public/commerce.json')
   if (problems.length) throw new Error('内购没有接完整。' + problems.join('；'))
+  console.log(priceNote(JSON.parse(readFileSync(resolve(root, 'public/commerce.json'), 'utf8'))))
 }
 console.log('Workshop entry checked')

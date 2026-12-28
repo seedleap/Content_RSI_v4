@@ -76,7 +76,7 @@ export async function autoRelease(dir:string,g:Game,signal:AbortSignal,log:Repor
   for(const prior of [staging,prod]){
     if(prior && prior.status!=='live')check((prior.coverDigest??'')===(image.coverDigest??''),'上次发布未决且封面已更换，请人工核对')
   }
-  if(candidate)check(prod && (staging || singleProd),'改版必须保留原项目绑定')
+  if(candidate)check(g.stagingOnly ? staging : prod && (staging || singleProd),'改版必须保留原项目绑定')
   const product={dir,candidate,gameId:g.gameId,...g.current,listing,listingDigest,...image}
   const send=async(target:'staging'|'prod', refresh=false)=>{
     signal.throwIfAborted()

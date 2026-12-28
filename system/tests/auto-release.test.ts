@@ -698,6 +698,27 @@ test('仅测试号的作品只联系测试号，重复发布和续作都不碰�
   assert.equal(f.receipt('prod').digest,f.receipt('staging').digest)
 })
 
+test('仅测试号的作品改版后更新原测试项目，不碰正式号，之后仍可转正式号',posix,t=>{
+  const f=fixture(t)
+  run(f,0,'publish',id,'--staging-only')
+  const first=f.receipt('staging'), before=f.platform().length
+  const {work}=run(f,0,'revise',id,'--plain')
+  writeFileSync(join(work,'README.md'),readFileSync(join(work,'README.md'),'utf8')+'\nSecond round.\n')
+  // 验收另有测试，这里直接写成已通过。
+  const file=join(f.game,'revision.json'), r=readJSON<{id:string,base:object}>(file), digest=digestSource(work)
+  writeFileSync(file,JSON.stringify({...r,phase:'checked',next:{...r.base,runId:r.id,digest},evidence:{core:'verified',action:'tap',steps:1,share:'verified'}}))
+  const done=run(f,0,'revise',id,'--publish')
+  assert.equal(done.phase,'done')
+  assert.ok(f.platform().slice(before).every(call=>call.startsWith('staging ')))
+  const next=f.receipt('staging')
+  assert.deepEqual([next.projectId,next.digest,next.baseTaskId],[first.projectId,digest,first.taskId])
+  assert.ok(!existsSync(join(f.game,'releases/prod.json')))
+  const row=run(f,0,'status',id)
+  assert.deepEqual([row.publication,row.stagingOnly],['staging-live',true])
+  assert.equal(run(f,0,'publish',id,'--prod').publication,'live')
+  assert.equal(f.receipt('prod').digest,digest)
+})
+
 test('续作可以改为仅测试号，本地制作的作品发到测试号后解除本地限制',posix,t=>{
   const f=fixture(t), base=record(f)
   const save=(extra:object)=>writeFileSync(join(f.game,'game.json'),JSON.stringify({...base,...extra}))
