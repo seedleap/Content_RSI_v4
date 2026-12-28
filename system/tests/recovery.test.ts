@@ -45,6 +45,7 @@ function interrupted(t:TestContext,failure='interrupted'){
   const gameId='interrupted',games=join(root,'games'),dir=join(games,gameId),src=join(dir,'current')
   const bin=join(root,'bin'),prod=join(root,'prod'),archive=join(dir,'releases')
   const env={HOME:join(root,'home'),TMPDIR:root,PATH:bin,CONTENT_RSI_V4_GAMES_DIR:games,
+    CONTENT_RSI_V4_EXPLORE_TOOL:join(root,'missing.py'),
     CONTENT_RSI_V4_LOOPIT_BIN:join(bin,'fake-loopit'),CONTENT_RSI_V4_PROD_HOME:prod,
     CONTENT_RSI_V4_STAGING_HOME:join(root,'staging')}
   for(const path of [bin,prod,env.HOME,env.CONTENT_RSI_V4_STAGING_HOME,archive,join(src,'server'),join(src,'public')])

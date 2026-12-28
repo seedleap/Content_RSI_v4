@@ -19,6 +19,7 @@ const env={
   PATH:root+':/usr/bin:/bin', HOME:join(root,'home'), TMPDIR:join(root,'tmp'), CODEX_HOME:join(root,'home'),
   LANG:process.env.LANG, CONTENT_RSI_V4_BROWSER:process.env.CONTENT_RSI_V4_BROWSER,
   CONTENT_RSI_V4_GAMES_DIR:games, CONTENT_RSI_V4_LOOPIT_BIN:join(root,'loopit'),
+  CONTENT_RSI_V4_EXPLORE_TOOL:join(root,'missing.py'),
   CONTENT_RSI_V4_STAGING_HOME:testHome, CONTENT_RSI_V4_PROD_HOME:officialHome, CONTENT_RSI_V4_REVIEW_WAIT_MS:'0',
   CONTENT_RSI_V4_ROOM_CHECK:join(root,'check-room.cjs'),
   // The mock sessions stand in for the viewer and only check its binding. A stand-in broker answers make's probe.
