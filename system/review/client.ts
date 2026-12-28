@@ -107,15 +107,20 @@ export const playReview = (url:string, opts:LookOptions = {}) => look<Probe>('pl
 // The download command: save a review the browser cannot play, using the site's cookies in the profile.
 export const downloadReview = (url:string, opts:LookOptions = {}) => look<Download>('download', url, 3600 * 1000, opts)
 
+// The material library: play the whole review like playReview and leave its pictures in a new folder under dir.
+export type Capture = {folder:string, duration:number, every:number, info:{title?:string, author?:string, description?:string},
+  subtitles:{from:number, to:number, text:string}[]}
+export const captureReview = (url:string, dir:string, opts:LookOptions = {}) => look<Capture>('capture', url, 24 * 3600 * 1000, opts, {dir})
+
 // The workshop browser itself did not start, which says nothing about the review.
 export const browserDown = (problem:string) =>
   /未找到 Google Chrome|无法启动(?:工坊浏览器|观看代理)|资料目录正被另一个 Chrome 使用|工坊浏览器正在关闭/.test(problem)
 
 type LookOptions = {profile?:string, signal?:AbortSignal}
-async function look<T>(op:'probe'|'play'|'download', url:string, timeout:number, opts:LookOptions) {
+async function look<T>(op:'probe'|'play'|'download'|'capture', url:string, timeout:number, opts:LookOptions, extra:object = {}) {
   const profile = opts.profile ?? reviewProfile()
   const client = await ensureBroker(reviewSocket(profile), profile, opts.signal)
-  try { return await client.request<T>(op, {url}, timeout) } finally { client.close() }
+  try { return await client.request<T>(op, {url, ...extra}, timeout) } finally { client.close() }
 }
 
 // login needs the profile to itself: an idle broker closes its Chrome and exits, a busy one refuses.

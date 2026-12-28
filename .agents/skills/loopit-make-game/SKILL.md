@@ -38,6 +38,7 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 | 中断、失败或续办 | 按下文「按原编号续办」处理 |
 | 只想知道一条链接能否完整观看 | `npm run -s v4 -- probe '<单条公开 HTTPS 视频链接>'`。从头播放到结尾，耗时约等于视频全长。只报告 `playable`、标题、全长或 `problem`，不接着制作。`make` 自带快速试看，不必先跑 |
 | 只想把一条链接的视频下载下来 | `npm run -s v4 -- download '<链接或分享文案>'`。返回 `file`、标题和全长，不接着制作。`make` 看不了时会自动下载，不必先跑 |
+| 只备素材、不做游戏，或批量下载素材 | 改用 [loopit-download-material](../loopit-download-material/SKILL.md) |
 | 用户明确要求登录测评网站 | `npm run -s v4 -- login`，由用户在工坊浏览器窗口中登录 B 站。其他网站用 `npm run -s v4 -- login '<网址>'` |
 | 试玩已签收的作品 | `npm run -s v4 -- play <编号>`，按 Ctrl+C 停止 |
 

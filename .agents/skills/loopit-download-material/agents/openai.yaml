@@ -1,0 +1,6 @@
+interface:
+  display_name: "下载视频素材"
+  short_description: "把抖音、B 站、YouTube、TikTok 链接或本地视频存成按时间排好的画面，只取素材，不做游戏"
+  default_prompt: "请用 $loopit-download-material 下载这些视频的素材 <链接、清单或本地视频路径>"
+policy:
+  allow_implicit_invocation: true

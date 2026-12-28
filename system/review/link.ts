@@ -26,6 +26,15 @@ export function videoLink(link:URL):string|undefined {
   if (code) return 'https://'+host+code+(host==='b23.tv' ? '' : '/')
 }
 
+// 同一条视频的编号，如 douyin-7687137164085206122。短链和其他网站没有。
+export function videoKey(raw:string) {
+  const link = URL.parse(raw), clean = link && videoLink(link)
+  if (!clean) return
+  const {hostname,pathname,searchParams} = new URL(clean), site = hostname.split('.').at(-2)
+  const id = site==='youtube' ? searchParams.get('v') : pathname.match(/\/video\/(BV\w+|\d+)/i)?.[1]
+  return id ? [site,id,searchParams.get('p') ? 'p'+searchParams.get('p') : ''].filter(Boolean).join('-') : undefined
+}
+
 // 文案、Markdown 和几条连写的链接都行。只有一条完整链接时原样返回，不受下面的断句影响。
 export function findLinks(text:string) {
   const value = text.trim()
