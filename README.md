@@ -548,6 +548,8 @@ npm run -s v4 -- tag --on                             # 打开自动登记，--o
 
 ## 开发约定
 
+想查 Loopit 的功能在哪个仓库、最近哪些 PR 改过或 V4 用的是哪一版，可以用 [查看 SeedLeap 仓库](.agents/skills/seedleap-repos/SKILL.md)。例如「用 `$seedleap-repos` 查一下分享页最近有没有支持游客联机的更新」。查询使用本机已有的 GitHub 访问权限。
+
 每项开发使用一个独立的 Git worktree。已有任务直接复用原目录。新任务从 `origin/main` 创建分支。以 `improve-checks` 为例，从主目录执行以下命令。
 
 ```sh
