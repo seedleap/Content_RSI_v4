@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { readJSON, writeJSON } from '../workshop/files.ts'
 import type { Ramp } from './ramp.ts'
+import type { Trouble } from './upstream.ts'
 
 // waiting 待备素材或待制作　preparing 正在备素材　starting 正在派发　making 制作中　retry 待续办　signed 已签收，待画封面或待发布
 // covering 封面绘制中　publishing 发布中　live 已双号公开　staged 仅测试号，已公开　done 仅本地，已完成　held 要人工处理　failed 制作失败　dropped 已移出队列
@@ -19,10 +20,10 @@ export type Item = {
   material?:string,
   // retries 已自动续办的次数，nextAt 之前不再派发。
   retries:number, nextAt?:number, startedAt?:number, signedAt?:number,
-  // cuts 是还没认定断网时连着断线的次数，断线不占续办次数。unseen 是这条视频没看成的次数，满 3 次就不再试。
+  // cuts 是只有这一款连着断线、上游报错的次数，不占续办次数。unseen 是这条视频没看成的次数，满 3 次就不再试。
   cuts?:number, unseen?:number,
-  // 封面没画成的次数，画成后清掉。
-  cover?:{tries:number},
+  // 封面没画成的次数，画成后清掉。cuts 是其中因断线、上游报错没画成的，不算在 tries 里。
+  cover?:{tries:number, cuts?:number},
   // stuck 首发中断、等待核对后续办的起始时间。
   // seen 是这次发布前两端回执的样子，用来看出有没有真的上传。fails 是连续没发出去的次数，failedAt 是其中第一次。
   publish?:{day?:string, since:number, tries:number, stuck?:number, seen?:string[], fails?:number, failedAt?:number},
@@ -30,21 +31,30 @@ export type Item = {
 }
 // publish 是同时发布的款数，draw 是同时画封面的款数。daily 为 null 时每天不限量。
 export type Config = {max:number, publish:number, draw:number, daily:number|null, memory:number, load:number}
-// limit 是模型用量到顶，network 是断网或连不上模型，都由队列自己恢复：到 nextAt 放一款试跑，probe 是正在试跑的条目。另两种等人处理。
-export type Pause = {at:string, kind:'user'|'failures'|'limit'|'network', reason:string, nextAt?:string, probe?:{item:string, at:string}}
+// 整队的暂停只有这两种，都等人处理。上游、网络和账号的问题各记在 Memory 里，只停受影响的那一类。
+export type Pause = {at:string, kind:'user'|'failures', reason:string}
+// 制作或封面因为上游、网络或账号的问题停着。failed 是没成的试跑次数。没有 nextAt 的要等人处理，由 queue run 再试。
+export type Wait = {at:number, reason:string, failed:number, nextAt?:number}
 // 只停发布，和整队的暂停分开记：人工暂停盖在它上面，解除后它还在。由队列自己试发恢复。
 // failed 是已经没成的试发次数，probe 是正在试发的条目，sent 是停发后已经传上去、等平台审核的条目。
-export type Outage = {at:number, reason:string, failed:number, nextAt:number, probe?:string, sent?:string[]}
+// login 表示平台账号登录失效，不自动试发，等人登录后由 queue run 再试。
+export type Outage = {at:number, reason:string, failed:number, nextAt:number, probe?:string, sent?:string[], login?:true}
 // 某个网站连着几条视频都看不了，只暂缓这个网站的条目。failed 是暂缓后又没看成的次数，probe 是正在试的条目。
 export type Closed = {at:number, reason:string, failed:number, nextAt:number, probe?:string}
-// probe 请运行中的队列马上试发一款，暂缓的网站也各试一条。
+// probe 请运行中的队列对停着的制作、封面、发布和暂缓的网站，马上各试一款。
 export type Request = {op:'drop'|'retry', item:string, version?:string, stagingOnly?:true}|{op:'probe'}
-// hold 是这一轮没有再开新作的原因。coverAt 之前不再画封面，封面的模型用量到顶时才有。
-export type Memory = {ramp:Ramp, fails:{make:number}, hold?:string, coverAt?:number,
+// hold 是这一轮没有再开新作的原因。
+export type Memory = {ramp:Ramp, fails:{make:number}, hold?:string,
+  // waits 是制作停着的原因，各记各的。trial 是正在试跑的条目，tried 是停着期间各款上次试跑的时间，用来轮换。
+  waits?:Partial<Record<Trouble,Wait>>, trial?:{item?:string, tried:Record<string,number>},
+  // 封面停着的原因。画封面用的是另一个账号，和制作分开停、分开恢复。coverAt 是更新前的记法。
+  cover?:Wait&{kind:Trouble, tried:Record<string,number>}, coverAt?:number,
   // send 是降速后同时发布的款数，没有表示正常。cuts 是上次发成之后没发出去的条目，sentAt 是上次发成的时间。
   outage?:Outage, send?:number, cuts?:string[], sentAt?:number,
-  // sites 是暂缓的网站，misses 是各网站连着没看成的条目。breaks 是最近的断线，from 是断在哪里：模型或某个网站。
-  sites?:Record<string,Closed>, misses?:Record<string,string[]>, breaks?:{item:string, from:string, at:number}[],
+  // sites 是暂缓的网站，misses 是各网站连着没看成的条目。breaks 是最近的断线和上游报错，from 是出在哪里：model、cover 或某个网站。
+  sites?:Record<string,Closed>, misses?:Record<string,string[]>, breaks?:{item:string, from:string, at:number, kind?:Trouble}[],
+  // notice 是上次弹通知的时间，和之后攒着还没弹的几条。
+  notice?:{at:number, pending:string[]},
   // 写下这份记录的队列进程认得仅测试号。更新仓库后，还没重启的旧进程不会写它。
   stagingOnly?:true,
   // 正在运行的调度器启动时的工坊版本。和主目录现行的不同，说明要重启才能用上新的调度。

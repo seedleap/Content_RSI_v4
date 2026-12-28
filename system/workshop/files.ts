@@ -70,6 +70,13 @@ export function digestSource(dir:string) {
   rows.sort(([a],[b])=>a<b?-1:a>b?1:0)
   return sha(JSON.stringify(rows))
 }
+// 目录里有没有在这之后写过的源文件。依赖、构建产物和隐藏的工具目录不算，正在增删的文件跳过。
+export function changedSince(dir:string, at:number):boolean {
+  let entries
+  try { entries = readdirSync(dir,{withFileTypes:true}) } catch { return false }
+  return entries.some(e => !exclude.has(e.name) && !/^\.(?:agents|codex|claude|cursor)$/.test(e.name) && (e.isDirectory() ? changedSince(join(dir,e.name),at)
+    : e.isFile() && (lstatSync(join(dir,e.name),{throwIfNoEntry:false})?.mtimeMs ?? 0)>at))
+}
 export function assertDigest(dir:string, digest:string) {
   if (!existsSync(dir) || digestSource(dir) !== digest) throw new Error('存档与验收记录不符，停止操作：'+dir)
 }

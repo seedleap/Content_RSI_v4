@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { drained, fresh, observe, paced, perGame, refilled, rested, restore, roomFor, slipped, type Ramp, type Reading } from '../queue/ramp.ts'
+import { fresh, observe, paced, perGame, reopened, rested, restore, roomFor, slipped, type Ramp, type Reading } from '../queue/ramp.ts'
 
 const minute = 60*1000
 // 默认是余量充足、名额用满、还有作品在等。
@@ -89,15 +89,18 @@ test('a timeout takes two off at once, and a slow run of games only stops the ri
   assert.equal(r.history.length,changes,'空着时不反复记')
 })
 
-test('a usage limit starts over from the lowest number, and an old record starts again from fifteen',() => {
+test('making reopens with three and grows as usual, and an old record starts again from fifteen',() => {
   const r:Ramp = {...fresh(30,0),level:12,full:0}
-  drained(r,30,minute)
+  reopened(r,30,minute)
   see(r,2)
-  assert.deepEqual([r.level,r.history.at(-1)?.why],[3,'模型用量到顶'])
+  assert.deepEqual([r.level,r.history.at(-1)?.why],[3,'恢复后重新加起'])
   see(r,4.75)
   assert.equal(r.level,3)
   see(r,5)
   assert.equal(r.level,6)
+  // 一直有余量时每三分钟加三款，直到上限。
+  for (let at=5; at<60; at++) see(r,at)
+  assert.equal(r.level,30)
   assert.equal(restore(r,30,0),r,'按现行起步款数记的照原样接着用')
   // 旧记录低于 15 款的重新起步，更高的保留。
   const history = [{at:'2026-12-25T15:40:18.942Z',from:3,to:10,why:'人工调整'}]
@@ -117,22 +120,4 @@ test('memory is kept for what running games will still use before a new one is l
   assert.equal(roomFor(40,32,3,[8]),2)
   // 90 GB 可用、底线 32 GB 时，从空队列派满 15 款仍有余。
   assert.equal(roomFor(90,32,3,[]),19)
-})
-
-test('a refilled usage limit goes back to where it was, at most fifteen, and starts low when it ran out again within the hour',() => {
-  const r:Ramp = {...fresh(30,0),level:28}
-  drained(r,30,10*minute)
-  drained(r,30,25*minute)
-  assert.equal(r.level,3)
-  refilled(r,30,40*minute)
-  assert.deepEqual([r.level,r.drained],[15,undefined],'试跑又到顶不改最初的款数')
-  drained(r,30,60*minute)
-  refilled(r,30,75*minute)
-  assert.equal(r.level,3)
-  r.level = 9
-  drained(r,30,200*minute)
-  refilled(r,30,215*minute)
-  assert.equal(r.level,9,'原来不到 15 款的只回到原来')
-  refilled(r,30,230*minute)
-  assert.equal(r.level,9)
 })

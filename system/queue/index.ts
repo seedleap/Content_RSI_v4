@@ -18,7 +18,8 @@ import { gauge } from './gauge.ts'
 import { ceiling } from './ramp.ts'
 import { adopt, local, versionKey } from '../version.ts'
 import { createRunner, day, serve, siteOf, strainOf } from './run.ts'
-import { openStore, unfinished, type Config, type Item, type Options, type Store } from './store.ts'
+import { openStore, unfinished, type Config, type Item, type Options, type Store, type Wait } from './store.ts'
+import type { Trouble } from './upstream.ts'
 
 export const defaultPublish = 5
 const defaults = ():Config => ({max:ceiling,publish:defaultPublish,draw:6,daily:null,memory:32,load:availableParallelism()})
@@ -107,7 +108,8 @@ function report(library:string, store:Store) {
     running:!!pid,pid:pid || undefined,...outdated(store),paused:store.paused(),strain:strainOf(g,config),
     publishing:sending(config,memory),
     ...(sites.length ? {sites} : {}),
-    ...(memory?.coverAt && memory.coverAt>now ? {coverAt:new Date(memory.coverAt).toISOString()} : {}),
+    ...(memory?.waits ? {makingPaused:{...(memory.trial?.item ? {probe:memory.trial.item} : {}),reasons:Object.entries(memory.waits).map(([kind,w]) => stopOf(kind as Trouble,w))}} : {}),
+    ...(memory?.cover ? {coverPaused:stopOf(memory.cover.kind,memory.cover)} : {}),
     level:memory?.ramp.level,...(pid && !store.paused() && memory?.hold ? {hold:memory.hold} : {}),config,machine:{freeGB:Math.round(g.freeGB),load:Math.round(g.load*10)/10},
     counts,submittedToday:items.filter(i => i.publish?.day===day(now)).length,
     // 正在备素材的，备好后才占制作名额。
@@ -115,7 +117,7 @@ function report(library:string, store:Store) {
     making:of('starting','making').map(i => ({item:i.id,gameId:i.gameId,pid:i.gameId && writer(join(library,i.gameId)) || undefined,minutes:Math.round((now-(i.startedAt ?? now))/60000),usage:i.usage})),
     // 编号在派发前就写进条目，没有建成的不列。
     attention:of('held','failed').map(i => ({item:i.id,gameId:i.gameId && existsSync(join(library,i.gameId)) ? i.gameId : undefined,state:i.state,problem:i.problem,input:i.input,
-      next:i.state==='failed' || i.cover ? command+'queue retry '+i.id : command+(i.publish ? 'status ' : 'play ')+i.gameId})),
+      next:i.state==='failed' || i.cover || !i.signedAt ? command+'queue retry '+i.id : command+(i.publish ? 'status ' : 'play ')+i.gameId})),
     ...(untagged.length ? {untagged} : {}),
     // 仅测试号已公开，转不转正式号由用户决定，不给 next。
     ...(of('staged').length ? {staged:of('staged').map(i => ({item:i.id,gameId:i.gameId}))} : {}),
@@ -124,11 +126,15 @@ function report(library:string, store:Store) {
   }
 }
 
+// 制作或封面停着的一条原因。没有 nextAt 的要人先登录，再执行 next。
+const stopOf = (kind:Trouble, {at,reason,failed,nextAt}:Wait) => ({kind,at:new Date(at).toISOString(),reason,failed,
+  ...(nextAt===undefined ? {next:command+'queue run --detach'} : {nextAt:new Date(nextAt).toISOString()})})
+
 // 现在同时发几款。停发时说明原因、已经试发几次、下次什么时候试，和正在试的条目。
 function sending(config:Config, memory:ReturnType<Store['memory']>) {
   const o = memory?.outage, iso = (at:number) => new Date(at).toISOString()
   return {level:o ? 0 : Math.min(config.publish,memory?.send ?? config.publish),
-    ...(o ? {paused:{at:iso(o.at),reason:o.reason,failed:o.failed,nextAt:iso(o.nextAt),...(o.probe ? {probe:o.probe} : {})}} : {})}
+    ...(o ? {paused:{at:iso(o.at),reason:o.reason,failed:o.failed,...(o.login ? {next:command+'queue run --detach'} : {nextAt:iso(o.nextAt)}),...(o.probe ? {probe:o.probe} : {})}} : {})}
 }
 
 async function detach(store:Store) {
@@ -156,9 +162,10 @@ async function run(library:string, store:Store, args:string[], signal:AbortSigna
   store.ready()
   store.configure(change)
   store.unpause()
-  // 只停发布的那种不会一下放开，马上试发一款，成了才逐步加回。
+  // 因上游、网络或账号停着的制作、封面和发布不会一下放开，马上各试一款，成了才逐步加回。
   // 暂缓的网站也马上各试一条。
-  if (store.memory()?.outage || Object.keys(store.memory()?.sites ?? {}).length) store.request({op:'probe'})
+  const m = store.memory()
+  if (m?.outage || m?.waits || m?.cover || Object.keys(m?.sites ?? {}).length) store.request({op:'probe'})
   const active = writer(store.dir)
   if (active) return {running:true,pid:active,config:store.config()}
   if (values.detach) return {running:true,pid:await detach(store),config:store.config(),log:store.log}

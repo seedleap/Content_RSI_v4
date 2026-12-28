@@ -112,6 +112,10 @@ export function validationDiagnostic(step:string,e:unknown):Diagnostic {
   return {tool:'loopit',command:step,reason:'validation',...(detail?{detail}:{})}
 }
 
+// 平台账号登录失效。请求在写入前就被拒绝，登录后可以照常再来。
+const login=/API Key was refused|HTTP 401\b/
+export const signedOut=(problem='')=>login.test(problem)
+const loggedOut=(d:Diagnostic)=>d.tool==='loopit' && (d.httpStatus===401 || signedOut(d.detail))
 // 没有明确结论的失败：不是拒绝、校验失败或参数问题，平台上可能有也可能没有变化。
 function inconclusive(d:Diagnostic):boolean {
   return d.tool==='loopit' && !d.rejected &&
@@ -125,12 +129,12 @@ export function uncertainUpload(d:Diagnostic):boolean {
 }
 // 首发可以在核实平台没有提交后重传的失败。
 export function repeatableUpload(d:Diagnostic):boolean {
-  return ['deploy-colyseus','deploy-dock','publish'].includes(d.command) && inconclusive(d)
+  return ['deploy-colyseus','deploy-dock','publish'].includes(d.command) && (inconclusive(d) || (!d.rejected && loggedOut(d)))
 }
 // 断线、超时、平台或账号一时用不了，换一款作品多半也发不出去。作品自己的问题和人工中断不算。
 export function disrupted(d:Diagnostic|undefined):boolean {
   if(!d || d.tool!=='loopit' || d.rejected)return false
-  return ['network','stalled','timeout','upgrade'].includes(d.reason) || (d.httpStatus??0)>=500 ||
+  return ['network','stalled','timeout','upgrade'].includes(d.reason) || (d.httpStatus??0)>=500 || loggedOut(d) ||
     (d.reason==='command' && unstable.test(d.detail??''))
 }
 // 平台在写入发布之前就拒绝了：任务还没更新完，或产物还在准备。同一任务稍后再送审是安全的。

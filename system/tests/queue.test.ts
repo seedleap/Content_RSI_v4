@@ -3,15 +3,16 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Gauge } from '../queue/gauge.ts'
 import { defaultPublish, queue } from '../queue/index.ts'
-import { createRunner, cutOff, day, lanes, limited, siteOf, timings, type Deps } from '../queue/run.ts'
+import { createRunner, day, lanes, siteOf, timings, type Deps } from '../queue/run.ts'
 import { openStore, type Config } from '../queue/store.ts'
+import { cutOff, limited, resetAt, troubleOf } from '../queue/upstream.ts'
 import { idOf } from '../material/store.ts'
 import { nextGameId, readJSON, repo, writeJSON } from '../workshop/files.ts'
 import { create } from '../workshop/game.ts'
@@ -88,9 +89,22 @@ function setup(t:TestContext, config:Partial<Config> = {}) {
     end(n:number, result:object) {
       const id = f.item(n).gameId!
       rmSync(join(dir(id),'.writer'),{force:true})
-      writeJSON(join(dir(id),'detached.json'),{kind:'make',pid:1,startedAt:new Date().toISOString(),endedAt:new Date().toISOString()})
+      const at = new Date(now).toISOString()
+      writeJSON(join(dir(id),'detached.json'),{kind:'make',pid:1,startedAt:at,endedAt:at})
       status.set(id,result)
     },
+    // 会话已经开始，wrote 时还在工作目录里写了文件。
+    session(n:number, wrote=true) {
+      const at = dir(f.item(n).gameId!), work = join(at,'work'), time = new Date(now+1000)
+      appendFileSync(join(at,'runs.jsonl'),JSON.stringify({action:'session',at:new Date(now).toISOString()})+'\n')
+      if (!wrote) return
+      mkdirSync(work,{recursive:true})
+      writeFileSync(join(work,'index.html'),String(now))
+      utimesSync(join(work,'index.html'),time,time)
+    },
+    // 正在试跑的条目。
+    trial:() => Number(runner.memory.trial?.item ?? 0),
+    status_:async () => await queue(library,['status'],new AbortController().signal,() => {}) as any,
   }
   return f
 }
@@ -259,7 +273,7 @@ test('a game that failed after its repair waits for a person, and a retry sends 
   assert.equal(f.item(1).state,'retry')
 })
 
-test('a usage limit pauses the queue without spending retries, and a reboot does not count either',async t => {
+test('a usage limit stops making without spending retries, and a reboot does not count either',async t => {
   for (const text of ['Claude 回合未完成 Claude usage limit reached, resets 3pm','You\'ve hit your weekly limit','已达到用量限额','API Error: 429 rate_limit_error']) assert.ok(limited(text),text)
   for (const text of ['首个核心操作回放未通过','返修次数已用完','Claude 回合未完成 退出 3','src/view.ts:429 error TS2304']) assert.ok(!limited(text),text)
   const f = setup(t)
@@ -267,9 +281,9 @@ test('a usage limit pauses the queue without spending retries, and a reboot does
   await f.ticks(2)
   f.end(1,stopped('Claude 回合未完成 usage limit reached'))
   await f.tick()
-  assert.deepEqual([f.store.paused()?.kind,f.item(1).state,f.item(1).retries],['limit','retry',0])
+  assert.deepEqual([f.store.paused(),Object.keys(f.runner.memory.waits!),f.item(1).state,f.item(1).retries],[undefined,['limit'],'retry',0])
   assert.equal(f.did('resume').length,0)
-  f.store.unpause()
+  f.runner.memory.waits = undefined
   // 重启前的后台进程没有留下结果。
   const dir = f.dir(f.item(2).gameId!)
   rmSync(join(dir,'.writer'))
@@ -314,10 +328,11 @@ test('materials are still prepared while the model is used up, not while a perso
   f.store.pause({at:new Date().toISOString(),kind:'user',reason:'人工暂停'})
   await f.ticks(2)
   assert.equal(f.calls.length,0)
-  f.store.pause({at:new Date(f.now).toISOString(),kind:'limit',reason:'用量',nextAt:new Date(f.now+60*minute).toISOString()})
+  f.store.unpause()
+  f.runner.memory.waits = {limit:{at:f.now,reason:'用量',failed:0,nextAt:f.now+60*minute}}
   await f.ticks(2)
   assert.deepEqual([f.did('material').length,f.did('make').length],[2,0])
-  assert.equal(f.store.paused()?.kind,'limit')
+  assert.ok(f.runner.memory.waits)
 })
 
 test('a workshop version that still opens the link itself is not asked for ever',async t => {
@@ -374,67 +389,80 @@ test('a broken connection is told apart from a game or video of its own fault, a
     ['douyin.com','douyin.com','bilibili.com','youtube.com','youtube.com','example.co.uk',undefined,undefined])
 })
 
-test('two games cut off together stop the queue without spending retries, and it goes on by itself once one gets through',async t => {
+test('two games cut off together stop making without spending retries, each is tried in turn, and it goes on once one gets somewhere',async t => {
   const f = setup(t)
   f.add(6)
   await f.ticks(5)
   f.end(1,stopped(offline))
   await f.tick()
-  assert.deepEqual([f.store.paused(),f.item(1).state,f.item(1).retries],[undefined,'retry',0],'单独一次不停队列')
+  assert.deepEqual([f.runner.memory.waits,f.item(1).state,f.item(1).retries],[undefined,'retry',0],'单独一次不停制作')
   f.end(2,stopped(reset))
   await f.tick()
-  assert.deepEqual([f.store.paused()?.kind,f.item(1).state,f.item(2).state,f.item(2).retries],['network','retry','retry',0])
+  const network = () => f.runner.memory.waits?.network
+  assert.deepEqual([f.store.paused(),!!network(),f.item(1).state,f.item(2).state,f.item(2).retries],[undefined,true,'retry','retry',0])
   assert.equal(f.told.length,1)
-  assert.match(f.told[0],/^队列已暂停.*网络断开/)
+  assert.match(f.told[0],/^网络断开，制作已暂停，封面和发布照常/)
   const sent = () => f.did('make').length+f.did('resume').length, before = sent()
   // 在途的陆续断线，不推迟试跑。
-  const nextAt = f.store.paused()!.nextAt
+  const {nextAt} = network()!
   await f.tick(2*minute)
   f.end(3,stopped(offline))
   await f.tick()
-  assert.deepEqual([f.store.paused()?.nextAt,sent()],[nextAt,before])
-  // 断了一个小时，每 5 分钟只试一款，哪一款都不耗续办次数，也不记失败。
+  assert.deepEqual([network()?.nextAt,sent()],[nextAt,before])
+  // 断了一个小时，每 5 分钟只试一款，几款轮着来，哪一款都不耗续办次数，也不记失败。
+  const tried:number[] = []
   for (let n=0; n<11; n++) {
     await f.tick(5*minute)
     assert.equal(sent(),before+n+1)
-    const id = f.store.paused()!.probe!.item
-    f.end(Number(id),stopped(offline))
+    tried.push(f.trial())
+    f.end(f.trial(),stopped(offline))
     await f.tick()
   }
+  assert.deepEqual(tried,[1,2,3,1,2,3,1,2,3,1,2],'续办的几款轮着试，不去新开第 6 款')
   f.restart()
-  assert.deepEqual([f.states().slice(0,3),f.store.list().map(i => i.retries),f.store.paused()?.kind],[['retry','retry','retry'],[0,0,0,0,0,0],'network'])
+  assert.deepEqual([f.states().slice(0,3),f.store.list().map(i => i.retries),network()?.failed],[['retry','retry','retry'],[0,0,0,0,0,0],11])
   assert.equal(f.told.length,1,'试跑没成只写日志')
   await f.tick(5*minute)
+  assert.equal(f.trial(),3)
+  // 会话开着但什么都没写出来，撑过三分钟也不算恢复。
+  f.session(3,false)
+  await f.ticks(3,2*minute)
+  assert.ok(network())
+  f.session(3)
   await f.tick(2*minute)
-  assert.equal(f.store.paused()?.kind,'network')
+  assert.ok(network(),'写了文件，但还没撑过三分钟')
   await f.tick(minute)
-  assert.equal(f.store.paused(),undefined)
-  assert.match(f.told.at(-1)!,/^队列恢复：.*试跑连上了/)
-  assert.equal(f.runner.memory.ramp.level,15,'断网不减款数')
+  assert.equal(network(),undefined)
+  assert.match(f.told.at(-1)!,/^制作已恢复，先同时做 3 款.*试跑有了进展/)
+  assert.equal(f.runner.memory.ramp.level,3)
   await f.ticks(4)
-  assert.deepEqual(new Set(f.states()),new Set(['making']))
+  assert.deepEqual(f.states(),['retry','retry','making','making','making','making'],'在途已有四款，先不加')
+  await f.ticks(8,minute)
+  assert.deepEqual(new Set(f.states()),new Set(['making']),'再按平常的规则加')
 })
 
-test('a game that alone keeps losing its connection is handled like any other interruption after three free tries',async t => {
+test('a game that alone keeps losing its connection is left to a person in the end, not counted as a failure',async t => {
   const f = setup(t)
   f.add(2)
   await f.ticks(2)
   for (let n=1; n<=6; n++) {
     f.end(1,stopped(reset))
     await f.tick()
-    assert.equal(f.store.paused(),undefined)
+    assert.deepEqual([f.store.paused(),f.runner.memory.waits],[undefined,undefined])
     if (n===6) break
     assert.deepEqual([f.item(1).state,f.item(1).retries],['retry',Math.max(0,n-3)])
     await f.tick(11*minute)
     assert.equal(f.item(1).state,'making')
   }
-  assert.equal(f.item(1).state,'failed')
+  assert.deepEqual([f.item(1).state,f.runner.memory.fails.make],['held',0])
+  assert.match(f.told.at(-1)!,/条目 0001 .* 制作要人工处理：其他作品都正常/)
+  assert.deepEqual((await f.status_()).attention.map((a:any) => a.next),['npm run -s v4 -- queue retry 0001'])
   // 验收里连不上本机服务是作品的问题。
   f.add(1)
   await f.tick()
   for (const n of [2,3]) f.end(n,stopped('内购自测未通过，connect ECONNREFUSED 127.0.0.1:5173'))
   await f.tick()
-  assert.deepEqual([f.store.paused(),f.item(2).retries,f.item(3).retries],[undefined,1,1])
+  assert.deepEqual([f.runner.memory.waits,f.item(2).retries,f.item(3).retries],[undefined,1,1])
 })
 
 test('the last game of a batch waits out a dead network as well',async t => {
@@ -443,16 +471,17 @@ test('the last game of a batch waits out a dead network as well',async t => {
   await f.tick()
   f.end(1,stopped(reset))
   await f.tick()
-  assert.equal(f.store.paused(),undefined)
+  assert.equal(f.runner.memory.waits,undefined)
   await f.tick(5*minute)
   for (let n=0; n<12; n++) {
     f.end(1,stopped(offline))
     await f.tick()
-    assert.deepEqual([f.store.paused()?.kind,f.item(1).state,f.item(1).retries],['network','retry',0])
+    assert.deepEqual([Object.keys(f.runner.memory.waits!),f.item(1).state,f.item(1).retries],[['network'],'retry',0])
     await f.tick(5*minute)
   }
+  f.session(1)
   await f.tick(3*minute)
-  assert.deepEqual([f.store.paused(),f.item(1).state,f.told.length],[undefined,'making',2])
+  assert.deepEqual([f.runner.memory.waits,f.item(1).state,f.told.length],[undefined,'making',2])
 })
 
 test('videos from two sites that cannot be reached mean the network is down, and none of them is given up',async t => {
@@ -460,14 +489,22 @@ test('videos from two sites that cannot be reached mean the network is down, and
   f.links('https://www.youtube.com/watch?v=1','https://www.youtube.com/watch?v=2','https://www.tiktok.com/@a/video/3','https://www.youtube.com/watch?v=4')
   f.act.material = () => ({code:1,problem:down,out:{id:'x',state:'waiting'}})
   await f.ticks(3)
-  assert.equal(f.store.paused()?.kind,'network')
+  assert.ok(f.runner.memory.waits?.network)
   assert.deepEqual(new Set(f.states()),new Set(['waiting']))
+  const before = f.did('material').length
   await f.ticks(4,5*minute)
-  assert.equal(f.store.paused()?.kind,'network')
+  assert.equal(new Set(f.did('material').slice(before).map(c => c[2])).size,4,'每 5 分钟换一条试')
+  assert.ok(f.runner.memory.waits?.network)
   f.act.material = material
-  await f.ticks(3,5*minute)
-  await f.ticks(8)
-  assert.deepEqual([f.store.paused(),f.states()],[undefined,['making','making','making','making']])
+  await f.tick(5*minute)
+  assert.deepEqual([f.did('make').length,f.states().filter(s => s==='waiting').length],[0,4])
+  await f.tick()
+  assert.equal(f.did('make').length,1,'网站连上了，马上放一款制作去试')
+  f.session(f.trial())
+  await f.tick(3*minute)
+  assert.equal(f.runner.memory.waits,undefined)
+  await f.ticks(20,minute)
+  assert.deepEqual(f.states(),['making','making','making','making'])
 })
 
 const wall = {code:1,problem:'测评页面没有出现可播放的视频：验证码中间页',out:{id:'x',state:'waiting'}}
@@ -639,7 +676,8 @@ test('a usage limit on covers only puts covers off for half an hour',async t => 
   f.end(3,signed)
   await f.ticks(4)
   assert.deepEqual(f.states(),['live','signed','signed','making'],'照常制作，有封面的照常发布')
-  assert.deepEqual([f.store.paused(),f.did('cover').length,f.item(2).cover],[undefined,1,undefined])
+  assert.deepEqual([f.store.paused(),f.runner.memory.waits,f.did('cover').length,f.item(2).cover],[undefined,undefined,1,undefined])
+  assert.deepEqual((({kind,failed}) => [kind,failed])((await f.status_()).coverPaused),['limit',0])
   f.act.cover = cover
   f.restart()
   await f.tick(20*minute)
@@ -883,7 +921,12 @@ test('还没重启的旧队列不认识仅测试号，加入和重试都先拦�
   assert.deepEqual((await add(link(9),'--staging-only') as {skipped:string[]}).skipped,[link(9)])
 })
 
-test('a usage limit tries one game every fifteen minutes and goes back to where it was, unlike a pause made by a person',async t => {
+const usage = 'Claude 回合未完成 You\'ve reached your team\'s shared daily usage limit. It resets on '
+const resets = (at:number) => {
+  const d = new Date(at), pad = (n:number) => String(n).padStart(2,'0')
+  return usage+d.toLocaleString('en-US',{month:'long',day:'numeric',timeZone:'UTC'})+' at '+pad(d.getUTCHours())+':'+pad(d.getUTCMinutes())+' UTC. To continue, ask your admin for more usage credits.'
+}
+test('a usage limit without a time is tried every fifteen minutes in turn, a pause made by a person comes first, and only real progress opens three',async t => {
   const f = setup(t), limit = stopped('Claude 回合未完成 usage limit reached')
   f.add(8)
   await f.ticks(3)
@@ -891,55 +934,280 @@ test('a usage limit tries one game every fifteen minutes and goes back to where 
   await f.ticks(3)
   for (const n of [1,2]) f.end(n,limit)
   await f.tick()
-  assert.equal(f.runner.memory.ramp.level,3)
-  assert.equal(f.runner.memory.ramp.history.at(-1)?.why,'模型用量到顶')
-  const calls = () => f.calls.length, before = calls()
+  const calls = () => f.calls.length, before = calls(), waits = () => Object.keys(f.runner.memory.waits ?? {})
+  assert.deepEqual(waits(),['limit'])
   await f.ticks(4,3*minute)
   assert.equal(calls(),before,'15 分钟内不试')
   // 队列重启不影响试跑的时间。
   f.restart()
   await f.ticks(2,2*minute)
   assert.equal(calls(),before+1,'只放一款，续办优先')
-  assert.deepEqual(f.calls.at(-1),['resume',f.item(1).gameId,'--detach'])
-  assert.equal(f.store.paused()?.probe?.item,'0001')
-  // 又到顶，再等 15 分钟。
+  assert.deepEqual([f.calls.at(-1),f.trial()],[['resume',f.item(1).gameId,'--detach'],1])
+  // 又到顶，再等 15 分钟，换一款试。
   f.end(1,limit)
   await f.tick()
-  assert.deepEqual([f.store.paused()?.kind,f.store.paused()?.probe,f.item(1).retries],['limit',undefined,0])
+  assert.deepEqual([waits(),f.trial(),f.item(1).retries,f.runner.memory.waits?.limit?.failed],[['limit'],0,0,1])
   await f.ticks(4,3*minute)
   assert.equal(calls(),before+1)
-  // 因别的原因没跑成，说明不了额度，马上换一款。
   await f.tick(4*minute)
-  assert.equal(calls(),before+2)
-  f.end(1,stopped('网络断开'))
+  assert.deepEqual([calls(),f.calls.at(-1)],[before+2,['resume',f.item(2).gameId,'--detach']])
+  // 因别的原因没跑成，说明不了额度，马上换一款。
+  f.end(2,stopped('网络断开'))
   await f.ticks(2)
-  assert.deepEqual(f.calls.at(-1),['resume',f.item(2).gameId,'--detach'])
-  await f.tick(2*minute)
-  assert.equal(f.store.paused()?.kind,'limit')
-  await f.tick(minute)
-  assert.equal(f.store.paused(),undefined,'试跑三分钟没再到顶就恢复')
-  assert.deepEqual([f.runner.memory.ramp.level,f.runner.memory.ramp.history.at(-1)?.why],[6,'模型用量恢复'],'回到到顶之前的款数')
-  // 人工暂停期间再到顶，仍等人处理。
-  f.store.pause({at:new Date(f.now).toISOString(),kind:'user',reason:'人工暂停'})
-  f.end(2,limit)
-  await f.tick()
-  const last = calls()
+  assert.deepEqual([f.calls.at(-1),f.item(2).retries],[['resume',f.item(1).gameId,'--detach'],1])
+  // 人工暂停盖在上面。期间试跑有了进展也不派新作，原因还记着。
+  await queue(f.library,['pause'],new AbortController().signal,() => {})
+  f.session(1)
   await f.ticks(5,31*minute)
-  assert.deepEqual([f.store.paused()?.kind,calls()],['user',last])
+  assert.deepEqual([f.store.paused()?.kind,waits(),calls()],['user',['limit'],before+3])
+  f.store.unpause()
+  await f.tick()
+  assert.deepEqual([waits(),f.runner.memory.ramp.level,f.runner.memory.ramp.history.at(-1)?.why],[[],3,'恢复后重新加起'])
 })
 
-test('a usage limit lifts by itself once no game is left to try',async t => {
+test('a limit that names its reset time is tried then, while covers, publishing and running games go on',async t => {
+  const f = setup(t), waits = () => f.runner.memory.waits
+  f.add(8)
+  await f.ticks(6)
+  const reset = Math.ceil((f.now+90*minute)/minute)*minute
+  // 同一批在途作品陆续到顶，只算一次，通知也只弹一条。
+  for (const n of [1,2]) f.end(n,stopped(resets(reset)))
+  f.end(3,signed)
+  await f.tick()
+  assert.equal(waits()?.limit?.nextAt,reset+minute)
+  f.act.publish = args => { f.status.set(args[1],live); return {code:0} }
+  await f.ticks(3)
+  assert.equal(f.item(3).state,'live','已签收的照常画封面和发布')
+  // 稍后停下的报出更晚的时间，以晚的为准。更早的不提前。
+  f.end(4,stopped(resets(reset+30*minute)))
+  await f.tick()
+  f.end(5,stopped(resets(reset)))
+  await f.tick()
+  assert.deepEqual([waits()?.limit?.nextAt,f.states()],[reset+31*minute,['retry','retry','live','retry','retry','making','making','waiting']])
+  assert.equal(f.told.length,1)
+  assert.match(f.told[0],/^模型用量到顶或限流，制作已暂停，封面和发布照常，.*放一款试跑/)
+  const sent = () => f.did('make').length+f.did('resume').length, before = sent()
+  f.restart()
+  while (f.now+5*minute<reset+31*minute) await f.tick(5*minute)
+  assert.equal(sent(),before,'没到时间不试，重启也一样')
+  const report = await f.status_()
+  assert.deepEqual([report.paused,report.makingPaused.reasons.map((r:any) => [r.kind,r.failed,r.nextAt])],[undefined,[['limit',0,new Date(reset+31*minute).toISOString()]]])
+  await f.tick(reset+31*minute-f.now)
+  assert.equal(sent(),before+1)
+  // 又到顶并给出新的时间。
+  const second = reset+120*minute
+  f.end(f.trial(),stopped(resets(second)))
+  await f.tick()
+  assert.equal(waits()?.limit?.nextAt,second+minute)
+  // 人工要求马上试，也只放一款。
+  writeJSON(join(f.store.dir,'.writer'),{pid:process.pid,token:'queue'})
+  await queue(f.library,['run'],new AbortController().signal,() => {})
+  await f.ticks(3)
+  assert.deepEqual([sent(),f.trial()],[before+2,2],'换了一款')
+  // 交付一个回合就是进展。
+  appendFileSync(join(f.dir(f.item(2).gameId!),'runs.jsonl'),JSON.stringify({action:'integrate',at:new Date(f.now).toISOString()})+'\n')
+  await f.tick()
+  assert.deepEqual([waits(),f.runner.memory.ramp.level],[undefined,3])
+  assert.ok(f.store.list().every(i => i.retries===0 && i.state!=='failed'))
+})
+
+test('a slot out of quota or a passing server error holds only that game, and stops making once a second game meets it',async t => {
+  const f = setup(t), wrap = 'Claude 回合未完成 Slot reached quota wrap threshold; wrap-up prompt sent'
+  const busy = 'Claude 回合未完成 API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'
+  for (const [kind,problem,first] of [['limit',wrap,15],['overload',busy,2]] as const) {
+    f.add(4)
+    f.runner.memory.ramp.level = 15
+    const making = () => f.store.list().filter(i => i.state==='making').map(i => Number(i.id))
+    for (let n=0; making().length<3; n++) { assert.ok(n<40); await f.tick() }
+    const [a,b] = making()
+    f.end(a,stopped(problem))
+    await f.tick()
+    assert.deepEqual([f.runner.memory.waits,f.item(a).state,f.item(a).retries],[undefined,'retry',0],'只有这一款等')
+    const count = f.did('make').length
+    f.add(1)
+    await f.ticks(2)
+    assert.ok(f.did('make').length>count || !f.states().includes('waiting'),'别的照常开工')
+    f.end(b,stopped(problem))
+    await f.tick()
+    const at = f.now
+    assert.deepEqual([Object.keys(f.runner.memory.waits!),Math.round((f.runner.memory.waits![kind]!.nextAt!-at)/minute)],[[kind],first])
+    // 一直没好，临时出错的间隔逐次拉长。
+    const gaps:number[] = []
+    for (let n=0; n<6; n++) {
+      while (!f.trial()) await f.tick(30000)
+      f.end(f.trial(),stopped(problem))
+      await f.tick()
+      gaps.push(Math.round((f.runner.memory.waits![kind]!.nextAt!-f.now)/minute))
+    }
+    assert.deepEqual(gaps,kind==='limit' ? [15,15,15,15,15,15] : [5,10,20,30,30,30])
+    while (!f.trial()) await f.tick(minute)
+    f.session(f.trial())
+    await f.tick(3*minute)
+    assert.equal(f.runner.memory.waits,undefined)
+    assert.ok(f.store.list().every(i => i.retries===0 && !['failed','held'].includes(i.state)))
+  }
+  assert.deepEqual([f.store.paused(),f.runner.memory.fails.make],[undefined,0])
+})
+
+test('a lost login leaves one game to a person, and a second one stops making until a person runs the queue again',async t => {
+  const f = setup(t)
+  f.add(6)
+  await f.ticks(4)
+  f.end(1,stopped('Claude 回合未完成 Slot 9 requires /login'))
+  await f.tick()
+  assert.deepEqual([f.item(1).state,f.runner.memory.waits,f.told.length],['held',undefined,1])
+  assert.match(f.told[0],/制作要人工处理：登录后用 queue retry 续办.*Slot 9 requires \/login/)
+  assert.equal(f.item(5).state,'making','别的照常')
+  // 登录后重试这一款，直接按原编号续办，不会照上次的报错又交给人。
+  f.store.request({op:'retry',item:'0001'})
+  await f.tick()
+  assert.deepEqual([f.item(1).state,f.did('resume').map(c => c[1])],['making',[f.item(1).gameId]])
+  f.end(1,stopped('Claude 回合未完成 Slot 9 requires /login'))
+  await f.tick()
+  assert.equal(f.item(1).state,'held')
+  f.end(2,stopped('Claude 回合未完成 API Error: 401 {"type":"error","error":{"type":"authentication_error"}}'))
+  await f.tick()
+  assert.deepEqual([Object.keys(f.runner.memory.waits!),f.item(1).state,f.item(2).state],[['auth'],'retry','retry'],'先前那款也一并等着')
+  const calls = () => f.did('make').length+f.did('resume').length, before = calls()
+  f.end(3,signed)
+  f.act.publish = args => { f.status.set(args[1],live); return {code:0} }
+  await f.ticks(20,60*minute)
+  assert.deepEqual([calls(),f.item(3).state],[before,'live'],'不自己试，封面和发布照常')
+  assert.equal((await f.status_()).makingPaused.reasons[0].next,'npm run -s v4 -- queue run --detach')
+  assert.match(f.told[1],/登录或授权失效，制作已暂停.*请重新登录后运行 queue run/)
+  assert.equal(f.told.length,2)
+  // 登录后由人恢复。重启不丢。
+  f.restart()
+  writeJSON(join(f.store.dir,'.writer'),{pid:process.pid,token:'queue'})
+  await queue(f.library,['run'],new AbortController().signal,() => {})
+  await f.ticks(2)
+  assert.deepEqual([calls(),f.trial()],[before+1,1])
+  f.session(1)
+  await f.tick(3*minute)
+  assert.equal(f.runner.memory.waits,undefined)
+  assert.ok(f.store.list().every(i => i.retries===0))
+})
+
+test('reasons are kept apart: a limit that shows the network is back leaves only the limit, and a broken network does not clear a limit',async t => {
+  const f = setup(t), kinds = () => Object.keys(f.runner.memory.waits ?? {})
+  f.add(5)
+  await f.ticks(5)
+  const until = Math.ceil((f.now+60*minute)/minute)*minute
+  f.end(1,stopped(resets(until)))
+  f.end(2,stopped(offline))
+  f.end(3,stopped(reset))
+  await f.tick()
+  assert.deepEqual(kinds().sort(),['limit','network'])
+  const calls = f.calls.length
+  await f.ticks(5,10*minute)
+  assert.equal(f.calls.length,calls,'用量没到时间，不拿制作去试网络')
+  // 素材能试网络。连上了就只剩用量这一条。
+  f.links(link(50))
+  await f.tick()
+  assert.deepEqual([f.did('material').length,kinds()],[1,['limit']])
+  while (!f.trial()) await f.tick(5*minute)
+  // 试跑断线，用量的记录还在。
+  f.end(f.trial(),stopped(offline))
+  await f.tick()
+  assert.deepEqual(kinds().sort(),['limit','network'])
+  await f.tick(5*minute)
+  f.end(f.trial(),stopped(resets(f.now+60*minute)))
+  await f.tick()
+  assert.deepEqual(kinds(),['limit'],'能报出用量，说明网络通了')
+})
+
+test('a trial that shows nothing for twenty minutes is left running and another game is tried',async t => {
+  const f = setup(t)
+  f.add(6)
+  await f.ticks(4)
+  for (const n of [1,2,3,4]) f.end(n,stopped('Claude 回合未完成 usage limit reached'))
+  await f.tick()
+  await f.tick(15*minute)
+  assert.equal(f.trial(),1)
+  await f.ticks(3,6*minute)
+  assert.equal(f.trial(),1)
+  await f.ticks(20,6*minute)
+  assert.deepEqual(f.states(),['making','making','making','retry','making','waiting'],'最多三款同时试，不打断也不重开')
+  assert.deepEqual(f.did('resume').map(c => c[1]),[1,2,3].map(n => f.item(n).gameId))
+  f.session(2)
+  await f.tick(3*minute)
+  assert.equal(f.runner.memory.waits,undefined)
+})
+
+test('covers stopped by their own account try one at a time and leave making alone, and a cut one does not use up its tries',async t => {
+  const f = setup(t), cover = f.act.cover
+  f.add(8)
+  await f.ticks(8)
+  f.act.publish = args => { f.status.set(args[1],live); return {code:0} }
+  let problem = 'stream disconnected before completion: error sending request for url'
+  f.act.cover = () => ({code:1,problem})
+  f.end(1,signed)
+  await f.ticks(2)
+  assert.deepEqual([f.item(1).cover,f.runner.memory.cover],[{tries:0,cuts:1},undefined])
+  for (const n of [2,3,4]) f.end(n,signed)
+  await f.ticks(2)
+  assert.equal(f.runner.memory.cover?.kind,'network')
+  assert.equal(f.runner.memory.waits,undefined,'制作不受影响')
+  const count = () => f.did('cover').length
+  for (let n=0; n<12; n++) { const before = count(); await f.tick(5*minute); assert.equal(count(),before+1,'一次一张') }
+  assert.ok(new Set(f.did('cover').slice(-4).map(c => c[1])).size===4,'换着试')
+  // 登录失效的等人。
+  problem = 'unexpected status 401 Unauthorized'
+  await f.tick(5*minute)
+  const before = count()
+  await f.ticks(5,60*minute)
+  assert.deepEqual([count(),f.runner.memory.cover?.kind,f.store.list().filter(i => i.state==='signed').length],[before,'auth',4])
+  assert.match(f.told.at(-1)!,/封面.*登录或授权失效，请重新登录后运行 queue run/)
+  f.act.cover = cover
+  f.store.request({op:'probe'})
+  await f.ticks(4)
+  assert.deepEqual([f.runner.memory.cover,f.states().slice(0,4)],[undefined,['live','live','live','live']])
+})
+
+test('notices that come close together are shown as one',async t => {
+  const f = setup(t)
+  f.add(6)
+  await f.ticks(6)
+  for (const n of [1,2,3]) f.end(n,stopped('Claude 回合未完成 Slot '+n+' requires /login'))
+  await f.tick()
+  assert.equal(f.told.length,1)
+  // 弹过之后五分钟内的攒着，队列重启也不丢。
+  f.restart()
+  await f.tick(2*minute)
+  assert.equal(f.told.length,1)
+  await f.tick(4*minute)
+  assert.equal(f.told.length,2)
+  assert.match(f.told[1],/登录或授权失效，制作已暂停/)
+  await f.ticks(3,10*minute)
+  assert.equal(f.told.length,2)
+})
+
+test('reset times and causes are read from the messages the session tool really gives',() => {
+  const at = Date.parse('2026-12-28T01:17:54Z'), read = (text:string) => { const r = resetAt(text,at); return r && new Date(r).toISOString().slice(0,16) }
+  assert.deepEqual([
+    usage+'December 28 at 03:39 UTC. To continue, ask your admin','You\'ve hit your limit · resets 3pm (Asia/Shanghai)','weekly limit · resets Jan 2 at 9:30am (America/New_York)',
+    'Claude AI usage limit reached|1798430000','try again in 2 hours 15 minutes.','retry after 120 seconds','resets at 2026-12-28T07:00:00Z','resets 9am (Asia/Shanghai)','resets 7am (Asia/Shanghai)',
+    'Slot reached quota wrap threshold','resets Jan 3','resets 5pm (Mars/Base)','usage limit reached'].map(read),
+  ['2026-12-28T03:39','2026-12-28T07:00','2027-01-02T14:30','2026-12-28T03:53','2026-12-28T03:32','2026-12-28T01:19','2026-12-28T07:00','2026-12-28T01:00','2026-12-28T23:00',undefined,undefined,undefined,undefined])
+  const cause = (text:string) => troubleOf('Claude 回合未完成 '+text)
+  assert.deepEqual(['Slot 9 requires /login','OAuth token [已隐藏] expired. Please run /login','API Error: 403 forbidden','API Error: Repeated 529 Overloaded errors','API Error: 500 Internal server error','API Error: 429 rate_limit_error',
+    'Terminal did not reach ready state','Timed out after 9000s','Terminal closed unexpectedly'].map(cause),['auth','auth','auth','overload','overload','limit','network',undefined,undefined])
+  // 验收报错里的本机服务问题仍是作品自己的。
+  for (const text of ['内购自测未通过，HTTP 500','首个核心操作回放未通过 401 Unauthorized','官方房间检查 connect ECONNREFUSED']) assert.equal(troubleOf(text),undefined,text)
+})
+
+test('stopped making is forgotten once no game is left to try',async t => {
   const f = setup(t)
   f.add(2)
   await f.ticks(2)
   f.end(1,signed)
   f.end(2,stopped('Claude 回合未完成 usage limit reached'))
-  await f.tick()
-  assert.deepEqual([f.store.paused()?.kind,f.item(1).state],['limit','signed'])
-  f.store.request({op:'drop',item:'0002'})
   f.act.publish = args => { f.status.set(args[1],live); return {code:0} }
+  await f.ticks(4)
+  assert.deepEqual([!!f.runner.memory.waits,f.item(1).state],[true,'live'],'发布不等它')
+  f.store.request({op:'drop',item:'0002'})
   await f.ticks(4,16*minute)
-  assert.deepEqual([f.store.paused(),f.item(1).state],[undefined,'live'])
+  assert.deepEqual([f.runner.memory.waits,f.runner.memory.ramp.level],[undefined,15])
 })
 
 test('a batch opens with fifteen games, adds three every three minutes, and a timeout in a running game takes two back at once',async t => {

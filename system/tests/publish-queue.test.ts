@@ -21,10 +21,11 @@ const minute = 60*1000
 const failure = (command:string, stderr:string, ms=9) => new CommandFailure('loopit',command,ms,{code:1,stderr})
 const cut = failure('publish','Tool call /tools/request failed: tool_unavailable - fetch failed\nloopit: fetch failed')
 const stalled = failure('deploy-colyseus','loopit: fetch failed',404312)
+const locked = failure('deploy-colyseus','loopit: The API Key was refused. It may be revoked or expired.')
 const broken = failure('deploy-colyseus','loopit: The game declares an unsupported room')
 // live 发成，bumpy 是中途在原交付里再试过才发成。review 传上去了等审核。cut、stalled 断线和超时。
 // game 是作品自己的问题。held 是原交付还占用着，没有重新上传。dark 是连查询都没成。taken 是写锁已被别的进程拿走。
-type Way = 'live'|'bumpy'|'review'|'cut'|'stalled'|'game'|'held'|'dark'|'taken'
+type Way = 'live'|'bumpy'|'review'|'cut'|'stalled'|'locked'|'game'|'held'|'dark'|'taken'
 
 function setup(t:TestContext, config:Partial<Config> = {}, ends:Target[] = ['staging','prod']) {
   const library = realpathSync(mkdtempSync(join(tmpdir(),'v4-publish-queue-')))
@@ -59,7 +60,7 @@ function setup(t:TestContext, config:Partial<Config> = {}, ends:Target[] = ['sta
     if (way==='taken') { writeJSON(join(dir(id),'.writer'),{pid:process.pid,token:'manual'}); return {code:1,problem:'原操作仍在运行，进程号 '+process.pid} }
     if (way==='dark') return {code:1,problem:failure('release-status','loopit: Loopit could not be reached (ECONNRESET). (NETWORK)').message}
     for (const end of ends) if (end!==f.end && ends.indexOf(end)<ends.indexOf(f.end)) put(id,end,{status:'live',step:'release-status',taskId:'t'},true)
-    const e = {cut,stalled,game:broken}[way]
+    const e = {cut,stalled,locked,game:broken}[way]
     put(id,f.end,{status:'unknown',step:e.diagnostic.command,diagnostic:e.diagnostic,deliveryTaskId:'t'+fresh,...(way==='game' ? {} : {repeat:'allowed' as const})},true)
     return {code:1,problem:f.end+' 阶段未确认。'+e.message}
   }
@@ -208,6 +209,31 @@ test('probing goes on for as long as it takes: 15, then 30, then every 60 minute
   for (let n=0; n<3; n++) { const before = f.sent().length; await f.tick(11*minute); seen.push(f.sent().length-before) }
   assert.deepEqual(seen,[1,2,3])
   assert.ok(!f.states().includes('held'))
+})
+
+test('a platform account that lost its login stops publishing until a person signs in, and making goes on',async t => {
+  const f = setup(t), signal = new AbortController().signal, quiet = () => {}
+  await down(f,'locked')
+  assert.equal(f.memory.outage!.login,true)
+  assert.match(f.told.join('\n'),/平台账号登录失效，请重新登录/)
+  const sent = f.sent().length, told = f.told.length
+  f.store.add('https://example.org/review/new',{},new Date().toISOString())
+  await f.ticks(8,61*minute)
+  assert.deepEqual([f.sent().length,f.did('make')],[sent,1],'不自己试发，制作照常')
+  assert.ok(f.told.length<=told+1,'不反复提醒')
+  f.restart()
+  assert.equal(f.memory.outage!.login,true)
+  const paused = (await queue(f.library,['status'],signal,quiet) as any).publishing.paused
+  assert.deepEqual([paused.nextAt,paused.next],[undefined,'npm run -s v4 -- queue run --detach'])
+  // 登录后由人恢复，先试一款，原来几款都不重复发布。
+  f.usual = 'live'
+  writeJSON(join(f.store.dir,'.writer'),{pid:process.pid,token:'queue'})
+  await queue(f.library,['run'],signal,quiet)
+  await f.tick()
+  assert.deepEqual([f.sent().length,f.memory.outage],[sent+1,undefined])
+  await f.ticks(6,11*minute)
+  assert.equal(f.states().filter(s => s==='live').length,3)
+  assert.equal(f.sent().length,sent+3)
 })
 
 test('time spent while publishing is stopped does not count towards the three hours of a cut release',async t => {
@@ -389,7 +415,7 @@ test('a game another process is publishing is passed over without counting as a 
   assert.equal(f.item(taken).state,'live')
 })
 
-test('the daily cap and a usage limit hold probes back as well',async t => {
+test('the daily cap holds probes back as well, a usage limit on making does not',async t => {
   const f = setup(t)
   await down(f)
   const [fresh] = f.signed(1)
@@ -398,11 +424,12 @@ test('the daily cap and a usage limit hold probes back as well',async t => {
   await f.ticks(4,15*minute)
   assert.ok(!f.sent().includes(fresh),'当天名额用完，新作不试')
   const sent = f.sent().length
-  f.store.pause({at:new Date(f.now).toISOString(),kind:'limit',reason:'模型用量到顶',nextAt:new Date(f.now+999*minute).toISOString()})
-  // 还有没做的，用量没恢复之前整队都停着。
+  // 制作的用量到顶不影响试发，仍按发布自己的间隔。
+  f.memory.waits = {limit:{at:f.now,reason:'模型用量到顶',failed:0,nextAt:f.now+999*minute}}
   f.store.add('https://example.org/review/new',{},new Date().toISOString())
   await f.ticks(3,61*minute)
-  assert.equal(f.sent().length,sent)
+  assert.ok(f.sent().length>sent)
+  assert.equal(f.did('make'),0)
 })
 
 test('the platform check only reads the status of the last public staging game',{skip:process.platform==='win32'},async t => {
