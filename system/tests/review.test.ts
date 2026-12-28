@@ -15,6 +15,8 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { Chrome, reviewBrowserEnv } from '../review/cdp.ts'
 import { downloadReview, ensureBroker, playReview, probeReview, reviewSocket, type BrokerClient } from '../review/client.ts'
 import { download } from '../review/download.ts'
+import { work } from '../material/index.ts'
+import { idOf, openMaterials } from '../material/store.ts'
 import { login } from '../review/login.ts'
 import { viewed } from '../review/record.ts'
 import { frame, label, watch } from '../review/view.ts'
@@ -80,6 +82,9 @@ v.addEventListener('play', () => { ${whole[name]} }, {once: true})</script>`
 // TikTok shows its logo as a small looping clip while the review itself is still loading.
 const splash = `<!doctype html><title>开屏动画</title><video src="/black.mp4" muted loop style="width:50px;height:50px"></video>
 <script>setTimeout(() => { document.body.innerHTML = '<video src="/clip.mp4" playsinline style="width:320px"></video>' }, 2000)</script>`
+// A short-video site whose player never reports a finished seek, though the video plays on well.
+const seekless = `<!doctype html><title>跳不动的短视频</title><video src="/clip.mp4" playsinline style="width:320px"></video>
+<script>addEventListener('seeked', e => e.stopImmediatePropagation(), true)</script>`
 // Stands in for yt-dlp: notes how it was called, then saves a clip, refuses or hangs.
 const ytdlp = `#!${process.execPath}
 const fs = require('node:fs'), args = process.argv.slice(2), jar = args[args.indexOf('--cookies') + 1], url = args.at(-1)
@@ -114,9 +119,13 @@ before(async () => {
     const remote = req.url === '/cross-black/' ? 'black' : req.url === '/cross-video/' ? 'clip' : undefined
     if (remote) return res.writeHead(200, {'content-type': 'text/html'}).end(
       `<video src="https://media.example.test:${port}/${remote}.mp4" playsinline></video>`)
+    // The third video was taken down, and its address leads to another one.
+    if (req.url === '/video/7000000000000000003') return res.writeHead(302, {location: '/video/7000000000000000001'}).end()
     if (req.url === '/save/') res.setHeader('set-cookie', 'sid=guest; Path=/; Secure; HttpOnly')
     res.writeHead(200, {'content-type': 'text/html; charset=utf-8'}).end(req.url?.startsWith('/review/') ? page
       : req.url?.startsWith('/splash/') ? splash
+      : req.url === '/video/7000000000000000004' ? '<title>短视频</title><video></video><p>你要观看的视频不存在</p><dialog open>登录</dialog>'
+      : req.url?.startsWith('/video/') ? seekless
       : req.url?.startsWith('/mine/') ? mine
       : req.url?.startsWith('/reload/') ? reloading
       : req.url?.startsWith('/whole/') ? wholePage(req.url.split('/')[2])
@@ -133,7 +142,7 @@ for arg do
   case "$arg" in --use-mock-keychain|--password-store=basic) exit 2 ;; esac
 done
 exec ${JSON.stringify(binary)} --headless=new --ignore-certificate-errors --use-mock-keychain --password-store=basic ` +
-    `"--host-resolver-rules=MAP ${host}:443 127.0.0.1:${port}, MAP ${host} 127.0.0.1, MAP media.example.test 127.0.0.1, MAP api.bilibili.com 127.0.0.1" ` +
+    `"--host-resolver-rules=MAP ${host}:443 127.0.0.1:${port}, MAP www.douyin.com:443 127.0.0.1:${port}, MAP ${host} 127.0.0.1, MAP media.example.test 127.0.0.1, MAP api.bilibili.com 127.0.0.1" ` +
     `--remote-debugging-port=0 "$@"\n`, {mode: 0o700})
   writeFileSync(join(root, 'yt-dlp'), ytdlp, {mode: 0o700})
   // Brokers started from this process by probe and login use the same Chrome.
@@ -506,6 +515,61 @@ test('a full playback passes only when the video really plays from start to end,
   assert.match(failed.problem, /跳过了内容或快放/)
   assert.deepEqual(readdirSync(games), [], '不建档')
   assert.equal(await settle(0), 0, '播完即关闭窗口')
+})
+
+// The material library never asks the page to seek, so a video that only fails to seek still comes in whole.
+test('the material library keeps a whole video as dated pictures and only what passed its checks', {skip}, async t => {
+  const store = openMaterials(join(root, 'materials')), log:string[] = []
+  const put = (input:string) => { store.save({id: idOf(input), input, addedAt: '2026-12-28T00:00:00Z', state: 'waiting', tries: [], left: 2}); return idOf(input) }
+  const read = (id:string) => store.list().find(m => m.id === id)!
+  const douyin = 'https://www.douyin.com/video/700000000000000000'
+  const good = [put(douyin + '1'), put(site + '/review/'), put(site + '/whole/loop/'), put(site + '/cross-video/')]
+  const saved = put(site + '/save/')
+  const moved = put(douyin + '3'), absent = put(douyin + '4'), skipping = put(site + '/whole/skip/'), black = put(site + '/black/')
+  assert.equal(good[0], 'douyin-7000000000000000001')
+  // Failed ones are due again in five minutes. Stop once every one has its first result.
+  const stop = new AbortController()
+  t.after(() => stop.abort())
+  const [, quick] = await Promise.all([
+    work(store, 12, stop.signal, line => { log.push(line); if (log.filter(l => !l.startsWith('开始')).length === 9) stop.abort() }, {profile}),
+    probeReview(douyin + '1', {profile}).then(() => '', e => e.message),
+  ])
+  assert.match(quick, /视频定位超时/, '同一条视频在现有的开工检查里会失败')
+  for (const id of good) {
+    const m = read(id), names = readdirSync(join(store.of(id), 'frames')).sort()
+    assert.equal(m.state, 'ready', m.problem)
+    assert.equal(m.duration, 12)
+    assert.equal(names.length, m.check!.frames)
+    assert.ok(names.length > 35, '每秒约五张：' + names.length)
+    assert.match(names[0], /^0000\d{4}\.jpg$/)
+    assert.ok(m.check!.last > 10.5 && m.check!.gap < 2, JSON.stringify(m.check))
+  }
+  assert.equal(read(good[0]).title, '跳不动的短视频')
+  // A site yt-dlp can read gives the video file itself, and the pictures come from that.
+  assert.deepEqual([read(saved).state, read(saved).title, read(saved).check!.frames], ['ready', '下载的测评', 60])
+  assert.equal(statSync(store.video(saved)!).size, statSync(join(import.meta.dirname, 'fixtures/review.mp4')).size)
+  assert.equal(store.video(good[1]), undefined, '下载不了的改为顺播，没有原片')
+  assert.equal(existsSync(join(root, 'ytdlp-video.json')), false, '抖音不试下载')
+  assert.deepEqual(read(good[1]).description, '一段用于验证的测评')
+  for (const [id, problem] of [[moved, /不是这条视频/], [skipping, /跳过了内容或快放/], [black, /大半是黑屏/]] as const) {
+    const m = read(id)
+    assert.equal(m.state, 'waiting')
+    assert.match(m.problem!, problem)
+    assert.equal(m.left, 1)
+    assert.ok(Math.abs(m.nextAt! - Date.now() - 5 * 60000) < 30000)
+    assert.equal(existsSync(join(store.of(id), 'frames')), false, '没通过的不留画面')
+  }
+  assert.equal(read(absent).state, 'failed', '网页说不存在的不再重试')
+  assert.equal(read(absent).problem, '网页提示：你要观看的视频不存在')
+  assert.ok(existsSync(join(store.of(skipping), 'failure.jpg')), '留下失败时的页面')
+  assert.equal(readdirSync(store.of(skipping)).some(name => name.startsWith('.work-')), false)
+  // The last automatic try is used up.
+  store.save({...read(skipping), left: 0})
+  for (const id of [moved, black]) store.save({...read(id), state: 'failed'})
+  await work(store, 4, new AbortController().signal, () => {}, {profile, now: true})
+  assert.equal(read(skipping).state, 'failed')
+  assert.equal(read(skipping).tries.length, 2)
+  assert.match(readFileSync(store.page, 'utf8'), /可用 5，准备中 0，拿不到 4/)
 })
 
 // The dispatcher's way round a review that will not play. Only the broker ever holds the cookies.

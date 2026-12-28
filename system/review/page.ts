@@ -142,10 +142,10 @@ function install(key:string) {
       if (el && !el.paused) native(el) ? pause.call(el) : el.pause()
       return status()
     },
-    grab(width:number, quality:number) {
+    grab(width:number, quality:number, height:number) {
       const el = pick()
       if (!native(el) || !(el instanceof HTMLVideoElement) || !el.videoWidth) return {error: 'unavailable'}
-      const scale = Math.min(1, width / el.videoWidth)
+      const scale = Math.min(1, width / el.videoWidth, height ? height / el.videoHeight : 1)
       const canvas = document.createElement('canvas')
       canvas.width = Math.max(1, Math.round(el.videoWidth * scale))
       canvas.height = Math.max(1, Math.round(el.videoHeight * scale))

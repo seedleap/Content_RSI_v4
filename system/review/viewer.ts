@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Chrome } from './cdp.ts'
 import type { Cookie } from './download.ts'
-import { videoLink } from './link.ts'
+import { videoKey, videoLink } from './link.ts'
 import { guardSource, hasPicture, pageKey, type Cue, type PageStatus } from './page.ts'
 
 export function reviewIdentity(raw:string) {
@@ -15,6 +15,8 @@ export function checkReviewUrl(raw:string) {
 }
 
 export type Frame = {time:number, data:string, width:number, height:number}
+// Seconds between kept pictures: five a second for a short clip, two for anything over two and a half minutes.
+export const spacing = (duration:number) => Math.min(0.5, Math.max(0.2, duration / 300))
 type Subtitle = {lan:string, name:string, url:string}
 // Play counts and watch history belong to real viewers. A review window answers Bilibili's
 // play report and watch heartbeat itself, so machine viewing is neither counted nor written
@@ -159,12 +161,12 @@ export class ReviewWindow {
     throw new Error('测评页面没有出现可播放的视频' + (typeof title === 'string' && title ? '：' + title.slice(0, 60) : ''))
   }
 
-  async frame(width:number, quality = 0.72):Promise<Frame> {
-    const got = await this.page<{data?:string, width:number, height:number, time:number}>('grab', width, quality)
+  async frame(width:number, quality = 0.72, height = 0):Promise<Frame> {
+    const got = await this.page<{data?:string, width:number, height:number, time:number}>('grab', width, quality, height)
     if (got?.data) return {time: got.time, data: got.data, width: got.width, height: got.height}
     const r = await this.page<{x:number, y:number, width:number, height:number, time:number}|null>('rect')
     if (!r || r.width < 2 || r.height < 2) throw new Error('页面没有可截取的视频画面')
-    const scale = Math.min(1, width / r.width)
+    const scale = Math.min(1, width / r.width, height ? height / r.height : 1)
     const shot = await this.chrome.send('Page.captureScreenshot', {format: 'jpeg', quality: Math.round(quality * 100),
       captureBeyondViewport: true, clip: {x: r.x, y: r.y, width: r.width, height: r.height, scale}}, this.session)
     return {time: r.time, data: shot.data, width: Math.round(r.width * scale), height: Math.round(r.height * scale)}
@@ -261,19 +263,69 @@ export class ReviewWindow {
   }
 
   // The probe command's look: the whole review at normal speed, from its first second to its end.
+  async playThrough() {
+    const count = 8, frames:Frame[] = []
+    const {duration} = await this.playOut({width: 320, poll: 200, keep: f => { frames.push(f) },
+      due: duration => frames.length < count ? duration * (frames.length + 0.5) / count : Infinity})
+    if (!frames.length) frames.push(await this.frame(320))
+    await this.assertPicture(frames)
+    return this.seen(duration, frames.length)
+  }
+
+  // The material library's look: the same full playback, keeping a dense run of pictures. It
+  // does not rely on the page to seek, which is what short-video sites most often fail at.
+  async capture(keep:(f:Frame)=>void) {
+    const asked = videoKey(this.url)
+    let last = -Infinity, every = 0
+    // The same minute ready() allows, unless the page itself says why there is no video. A login
+    // window often covers that line, so neither the title nor a screenshot shows it.
+    for (const end = Date.now() + 60000;;) {
+      try { await this.ready(5000); break } catch (e) {
+        const said = await this.notice()
+        if (said) throw new Error('网页提示：' + said)
+        if (this.gone || Date.now() >= end) throw e
+      }
+    }
+    const {duration} = await this.playOut({width: 1280, height: 1280, poll: 40,
+      keep: f => { if (f.time > last) { keep(f); last = f.time } },
+      due: duration => last + (every ||= spacing(duration))})
+    // A removed video can send its address on to something else that plays just as well.
+    const shown = this.identity && videoKey(this.identity)
+    if (asked && shown !== asked) throw new Error('页面打开的不是这条视频：' + (this.identity ?? '未知地址').slice(0, 120))
+    const {subtitles: _, ...info} = await this.info().catch(() => ({subtitles: []})) as Record<string, unknown>
+    return {info, duration, every, subtitles: (await this.cues(0, duration)).lines}
+  }
+
+  private async notice() {
+    const r = await this.chrome.send('Runtime.evaluate', {returnByValue: true, expression:
+      '(document.body?.innerText.match(/^(?:你要观看的视频不存在|目前无法观看视频|视频无法播放)$/m) ?? [])[0]'}, this.session, 5000).catch(() => null)
+    return r?.result?.value as string|undefined
+  }
+
+  // What the page looked like when a look failed, such as a login wall or a removed video.
+  async snapshot() {
+    const {data} = await this.chrome.send('Page.captureScreenshot', {format: 'jpeg', quality: 60}, this.session, 10000)
+    return Buffer.from(data, 'base64')
+  }
+
   // Only real playback counts. The video may fall behind the page's clock while it buffers, but
   // it never runs ahead of it. A short video on loop has reached its end when it starts over.
-  async playThrough() {
+  // due gives the time of the next picture to keep.
+  private async playOut(opts:{width:number, height?:number, poll:number, keep:(f:Frame)=>void, due:(duration:number)=>number}) {
     const since = this.mark()
-    const {duration} = await this.ready()
-    const frames:Frame[] = [], count = 8
+    const opened = await this.ready(), {duration} = opened
     const at = (t:number) => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0')
-    let before = await this.page<PageStatus>('seek', 0)
+    // The page may have played a moment before it was paused. That start is close enough.
+    let before = opened.paused && opened.time <= 0.5 ? await this.page<PageStatus>('status') : await this.page<PageStatus>('seek', 0)
     // How far the video is ahead of the clock. The lowest value so far is the baseline.
     const initial = before.time - before.clock
     let lowest = initial
     try {
-      let status:PageStatus|null = await this.page<PageStatus|null>('start')
+      // The site may pause just as playback starts. The guard resumes it, so only the promise was lost.
+      let status = await this.page<PageStatus|null>('start').catch(e => {
+        if (!/AbortError/.test(String(e?.message))) throw e
+        return this.page<PageStatus|null>('status')
+      })
       for (;;) {
         this.assertOnReview(since)
         if (!status) throw new Error('播放到 ' + at(before.time) + ' 时视频从页面消失')
@@ -289,18 +341,16 @@ export class ReviewWindow {
         }
         lowest = Math.min(lowest, ahead)
         if (initial - ahead > 30) throw new Error('视频没有连续播放：累计卡顿超过 30 秒，停在 ' + at(status.time))
-        if (frames.length < count && status.time >= duration * (frames.length + 0.5) / count) frames.push(await this.frame(320))
+        if (status.time >= opts.due(duration)) opts.keep(await this.frame(opts.width, 0.72, opts.height))
         before = status
-        await sleep(200)
+        await sleep(opts.poll)
         status = await this.page<PageStatus|null>('status')
       }
     } finally {
       if (!this.gone) await this.page('stop').catch(() => {})
     }
-    if (!frames.length) frames.push(await this.frame(320))
     this.assertOnReview(since)
-    await this.assertPicture(frames)
-    return this.seen(duration, frames.length)
+    return {duration}
   }
 
   private async assertPicture(frames:Frame[]) {

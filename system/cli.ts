@@ -22,6 +22,7 @@ import { noRevision, revise } from './revision.ts'
 import { recommend, recommendPublished } from './recommend/index.ts'
 import { autoTag, configureTag, queryTag, submitTag, tagOf, tagSettings } from './recommend/tag.ts'
 import { defaultPublish, queue } from './queue/index.ts'
+import { material } from './material/index.ts'
 import { settled, tidy } from './workshop/tidy.ts'
 import { browserDown, downloadReview, playReview, probeReview } from './review/client.ts'
 import { login, loginPage } from './review/login.ts'
@@ -75,6 +76,10 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        不建档，不制作。make 自带的快速试看不变
   download <公开 HTTPS 视频链接>
        沿用工坊浏览器的登录状态，只把这一条存成本地视频，返回文件路径。需要本机装有 yt-dlp。不建档，不制作
+  material add <链接或视频>... [--file 清单] | run [素材]... [--max 条数] [--now] | status [素材]... | retry <素材>...
+       素材库：把视频提前备成按时间排好的画面。能下载的存下原视频再抽取，抖音等下载不了的从头顺播边播边存，看全了才算可用。
+       run 做到每条都有结果，默认同时 4 条，没取到的隔 5、15 分钟各再试一次，--now 不等。run 和 status 可以只指定几条。
+       不建档，不制作，还没接到 make 和队列
   queue add <链接或视频>... [--file 清单] [--local-only | --staging-only] [--blind] [--iap | --no-iap] [--no-tag]
        放入批量队列。分享文案和几条连在一起的链接都行，清单按行读取，# 开头的行忽略。用不了的列在 rejected，
        其余照常加入。还没做完的相同视频不重复加入。选项对整批生效
@@ -606,6 +611,7 @@ async function main([command,value,...args]:string[]) {
     if (result) console.log(JSON.stringify(result,null,process.stdout.isTTY ? 2 : undefined))
     return
   }
+  if (command==='material') return console.log(JSON.stringify(await material(value ? [value,...args] : [],signal,log),null,process.stdout.isTTY ? 2 : undefined))
   if (!value || value.startsWith('-')) throw new Error(help)
   if (command==='make') return make(value,args)
   if (command==='probe') return probe(value,args)

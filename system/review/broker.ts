@@ -4,9 +4,9 @@
 // connection gets its own window: its first look at the review opens it, and it closes
 // with the connection. There is no limit on connections.
 // Chrome starts on demand, needs no approval, and closes when unused for a while.
-import { appendFileSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Chrome } from './cdp.ts'
 import { frameCount, frameInterval, prepareDir } from './client.ts'
@@ -113,6 +113,21 @@ class Broker {
     const about = async (view:ReviewWindow) => ({info: await view.info().catch(() => undefined)})
     if (req.op === 'probe') return view => view.probe()
     if (req.op === 'play') return view => view.playThrough()
+    if (req.op === 'capture') {
+      const dir = String(req.dir)
+      if (!isAbsolute(dir) || !statSync(dir, {throwIfNoEntry: false})?.isDirectory()) throw new Error('存放画面的目录无效')
+      // Pictures go straight to disk, named by their time in milliseconds. A look taken again starts a new folder.
+      return async view => {
+        const folder = mkdtempSync(join(dir, 'look-'))
+        try {
+          return {folder, ...await view.capture(f => writeFileSync(
+            join(folder, String(Math.round(f.time * 1000)).padStart(8, '0') + '.jpg'), Buffer.from(f.data, 'base64'), {mode: 0o600}))}
+        } catch (e) {
+          await view.snapshot().then(shot => writeFileSync(join(dir, 'failure.jpg'), shot, {mode: 0o600})).catch(() => {})
+          throw e
+        }
+      }
+    }
     if (req.op === 'watch') return async view => ({...await view.watch({
       start: optional(req.start) ?? 0,
       seconds: clamp(req.seconds, 1, 180, 60),
