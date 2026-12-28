@@ -75,7 +75,7 @@ const local:[RegExp,Unsent][] = [
   [/Fix the game, rebuild, then call deploy_colyseus again/,'room'],
 ]
 // 被时限终止的 deno 没有任何输出，断网时报依赖加载失败。其余都是作品自己的类型错误，重试没有意义。
-const unfinished=/type-check failed:\s*(?:Command failed: deno check|error: Failed loading [^\n]*\s+(?:\d+: )?error sending request)/
+export const unfinished=/type-check failed:\s*(?:Command failed: deno check|error: Failed loading [^\n]*\s+(?:\d+: )?error sending request)/
 // Creator 在本机起一个小服务，命令再向它请求。服务端的失败会先记一行 Tool call，命令自己等超时则没有这一行。
 const toolCall=/^Tool call \/tools\/(bootstrap|request|finish) failed: /m
 // 直传在发布命令之前。存储断线或暂时出错都说明命令还没有发出。

@@ -9,7 +9,6 @@ import { type Report, environmentFailure, safeLine } from './runtime.ts'
 import { reclaim, type Carried } from './processes.ts'
 import { openDraft } from './workspace.ts'
 import { keepSnapshot } from './snapshot.ts'
-import { RoomCheckError } from './roomCheck.ts'
 import { putBack, sceneOf, suspect } from './scene.ts'
 import { viewed } from '../review/record.ts'
 import { blindPlay, blindReport, readBlind, replyPrompt, saveBlind, type Launch } from '../blind/session.ts'
@@ -198,8 +197,9 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
       }
       g.run.repairs++
       // 先落盘摘录再记入返修，中断后重跑验收会覆盖它。
-      if(e instanceof RoomCheckError && e.detail){
-        writeFileSync(reportFile(dir,g,'repair-detail'),e.detail+'\n',{mode:0o600})
+      const detail=(e as {detail?:string}).detail
+      if(detail){
+        writeFileSync(reportFile(dir,g,'repair-detail'),detail+'\n',{mode:0o600})
         record('官方房间检查的报错摘录已随返修说明交给原会话')
       }else rmSync(reportFile(dir,g,'repair-detail'),{force:true})
       const kept=sceneOf(e)

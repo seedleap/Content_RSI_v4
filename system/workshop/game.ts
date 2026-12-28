@@ -5,12 +5,13 @@ import { assertDigest, copySource, digestSource, nextGameId, validGame, version 
 import { checkHash, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
 import { installBase, restorePinned } from './foundation.ts'
 import { foundationFor, keepFoundation } from './ownFoundation.ts'
-import { verify, verifyShare, verifyShop } from './check.ts'
+import { audit, verify, verifyShare, verifyShop } from './check.ts'
+import { verifyDock } from './dockCheck.ts'
 import { fillCopy } from './copy.ts'
-import { failures, keepScene, sceneDir } from './scene.ts'
+import { failures, keepScene, sceneDir, together } from './scene.ts'
 import { verifyPlay } from './touch.ts'
 import { heavy } from './heavy.ts'
-import { environmentFailure, isLate, late, safeLine, type Report } from './runtime.ts'
+import { environmentFailure, isLate, safeLine, type Report } from './runtime.ts'
 import { tidyQuietly } from './tidy.ts'
 import { checkLaunch, installLaunch, launchInstruction, registerLaunch } from '../trial.ts'
 import { discardDraft, workPath } from './workspace.ts'
@@ -249,22 +250,31 @@ export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,veri
       checkIap(g,temp)
       const examine=()=>heavy(dirname(dir),signal,log,async():Promise<Evidence>=>{
         if(verifier)return verifier(temp,signal,log)
-        await verify(temp,signal,log,own)
-        const played=await verifyPlay(temp,signal,log), core=played.core==='verified'
         // 几项没过时一起报，原会话一次修完。首个核心操作的问题只报一次。
         const failed:Error[]=[]
         const collect=(e:unknown)=>{
           if(signal.aborted || !(e instanceof Error) || environmentFailure(e))throw e
           failed.push(e)
         }
+        // 类型检查只看 backend/，不用等依赖和构建。没过也接着查后面的。
+        // 交付文件已经不合格时，本机没条件跑类型检查也照样派返修。
+        let incomplete=false
+        try{audit(temp,own)}catch(e){collect(e);incomplete=true}
+        const dock=await verifyDock(temp,signal,log).catch(e=>{
+          if(!incomplete || signal.aborted || !environmentFailure(e))collect(e)
+        })
+        if(incomplete)throw together(failed)
+        const play=async()=>{
+          await verify(temp,signal,log,own)
+          return verifyPlay(temp,signal,log)
+        }
+        const played=await play().catch(collect)
+        if(!played)throw together(failed)
+        const core=played.core==='verified'
         if(g.iap)await verifyShop(temp,signal,log).catch(collect)
         await verifyShare(temp,signal,log,{core}).catch(collect)
-        if(failed.length){
-          const problems=[...(core?[]:[played.problem]),...failed.map(e=>e.message)]
-          const all=failures(new Error(problems.join('；')),problems)
-          throw failed.some(isLate)?late(all):all
-        }
-        return {...played,share:'verified'}
+        if(failed.length)throw together(failed,core?undefined:played.problem)
+        return {...played,share:'verified',...(dock?{dock:'verified'}:{})}
       })
       evidence=await examine().catch(e=>{
         if(signal.aborted || !isLate(e))throw e
