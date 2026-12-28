@@ -94,6 +94,50 @@ test('无 staging 的单正式号作品走同一套 revise() 完成改版、发�
   assert.equal(digestSource(restore.work), base.digest)
 })
 
+test('仅测试号的作品可以改版和回退，只发测试号，不碰正式号也不接实验', async t => {
+  const { dir, cur, base, root, projectId } = setupSingleProd()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const file = join(dir, 'releases/staging.json'), saved = readJSON<Receipt>(join(dir, 'releases/prod.json'))
+  rmSync(join(dir, 'releases/prod.json'))
+  writeJSON(file, { ...saved, target: 'staging', coverDigest: 'a'.repeat(64) })
+  const stops: string[] = []
+  const deps = {
+    async verify(): Promise<Evidence> { return { core: 'verified', action: 'use', steps: 2 } },
+    async release(d: string, g: Game) {
+      const prev = latest(d, 'staging')!
+      if (!stops.length) { stops.push('lost'); throw Error('paused') }
+      if (prev.digest !== g.current!.digest) writeJSON(file, { ...prev, ...g.current!, baseTaskId: prev.taskId, taskId: prev.taskId + '1', releaseId: randomUUID() })
+      return { staging: latest(d, 'staging') }
+    },
+  }
+  const run = (...args: string[]) => revise(dir, args, new AbortController().signal, () => {}, deps)
+  // 没有写明仅测试号的，是正式号还没发完，照旧拒绝。
+  await assert.rejects(run('--plain'), /首发正式端尚未完成/)
+  const mark = (stagingOnly: boolean) => writeJSON(join(dir, 'game.json'), { ...readJSON<Game>(join(dir, 'game.json')), stagingOnly })
+  mark(true)
+  await assert.rejects(run('--card', join(dir, 'card.json')), /实验要在正式号上进行/)
+  const prep = await run('--plain')
+  assert.equal(prep.project, projectId)
+  assert.deepEqual(prep.releases.map(r => r.target), ['staging'])
+  const view = await run('--status')
+  assert.equal('releasePlan' in view && view.releasePlan?.mode, 'staging')
+  writeFileSync(join(prep.work, 'src/main.ts'), 'export const v = 2\n')
+  const v2 = digestSource(prep.work)
+  assert.equal((await run('--check')).phase, 'checked')
+  await assert.rejects(run('--publish'), /paused/)
+  assert.equal(digestSource(cur), base.digest)
+  const done = await run('--publish')
+  assert.equal(done.phase, 'done')
+  assert.equal(digestSource(cur), v2)
+  assert.equal(latest(dir, 'staging')?.projectId, projectId)
+  assert.equal(latest(dir, 'prod'), undefined)
+  const restore = await run('--restore')
+  assert.equal(digestSource(restore.work), base.digest)
+  // 改版途中转了正式号，基线已经不同，停下核对。
+  writeJSON(join(dir, 'releases/prod.json'), { ...saved, projectId: randomUUID() })
+  await assert.rejects(run('--check'), /请核对测试端项目和封面/)
+})
+
 test('单正式号作品不能通过删除原有检查入口切换为普通构建', async t => {
   const { dir, cur, root } = setupSingleProd()
   t.after(() => rmSync(root, { recursive: true, force: true }))

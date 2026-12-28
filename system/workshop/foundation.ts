@@ -37,25 +37,41 @@ const fingerprint = (dir:string, name:string) => {
 }
 const changedPinned = (dir:string, reference=base) => pinnedFiles.filter(name => fingerprint(dir,name) !== fingerprint(reference,name))
 const events='src/events.ts'
-// 已签收作品里仍在用的通用埋点旧版。基于这些作品新建改版时，只有这一个文件换成现行版。
 const priorEvents=[
   'a13a75b9834a5860ad160d05889be0dd386035ec3d487528cceda7b3179dfc4a',
   '9325b62e71ff8e28e15b9bf13900ec5a7563903dd076ef320535cebac01db88f',
   '77c075507ad9a0892ba2aaca535f3a012cf940cf47e8e911e5be025fa5116627',
+  '10e423d6d534aa701014f7a4dd455403401676a1e6b56d0aa4f12587a1c02851',
 ]
-const outdated=(dir:string,file=events)=>priorEvents.includes(fingerprint(dir,file)??'')
+// 已签收作品里仍在用的旧版。基于这些作品新建改版时换成现行版，其余固定文件不动。
+// 一组文件互相配合，全是登记过的旧版才整组换。购买页引用底座文案，更早的作品没有文案文件，换不了。
+const upgrades:{name:string,files:Record<string,readonly string[]>}[]=[
+  {name:'通用埋点',files:{[events]:priorEvents}},
+  {name:'购买',files:{
+    'src/commerce.ts':['90159472b2bfe8b13c4aa47c2f948b2997401aabbfd45c087d4675cc05aff5bb'],
+    'src/baseCopy.ts':['cb7d01b9a69dd8b5706e51f222fed064fc95a4cf425cd4c7876d9ae03bc8c67c'],
+  }},
+]
+const outdated=(dir:string)=>upgrades.filter(({files})=>
+  Object.entries(files).every(([file,prior])=>prior.includes(fingerprint(dir,file)??'')))
 export function upgradeEvents(work:string,file=events) {
-  if(!outdated(work,file))return false
+  if(!priorEvents.includes(fingerprint(work,file)??''))return false
   copyFileSync(join(base,events),join(work,file))
   return true
 }
+/** 返回换过的是哪几组。 */
+export function upgradeSigned(work:string) {
+  const due=outdated(work)
+  for(const {files} of due)for(const file of Object.keys(files))copyFileSync(join(base,file),join(work,file))
+  return due.map(group=>group.name)
+}
 // 固定文件整套与现行底座一致，或整套与 signed 一致，不能逐个文件混用。signed 是调用方已核对过的来源：
-// 新作是本作自存的底座，改版是已核对摘要和正式回执的签收快照。快照用的是埋点旧版时，候选可以换成现行版。
+// 新作是本作自存的底座，改版是已核对摘要和公开回执的签收快照。快照里登记过的旧版可以整组换成现行版。
 export function assertPinned(dir:string, signed?:string) {
   let changed=changedPinned(dir)
   if(signed && changed.length){
-    const upgraded=outdated(signed) && !changed.includes(events)
-    const rest=changedPinned(dir,signed).filter(name=>!(upgraded && name===events))
+    const upgraded=outdated(signed).map(group=>Object.keys(group.files)).filter(files=>!files.some(name=>changed.includes(name))).flat()
+    const rest=changedPinned(dir,signed).filter(name=>!upgraded.includes(name))
     if(rest.length<changed.length)changed=rest
   }
   // 现行后端入口会引用这些文件，缺了要到部署时才报错。沿用旧版整套的作品不引用。

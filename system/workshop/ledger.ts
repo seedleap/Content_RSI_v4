@@ -71,7 +71,9 @@ const sameFoundation:Record<string,readonly string[]>={
   // 玩家语言改由 src/locale.ts 判断后，旧副本自己的文案照旧，index.html 写死的语言要由作品自己删掉。
   // 用这一版底座装出的样例，补齐固定文件后已实测构建、双端回放和未登录分享页。
   // 8425 之后只加了 pace 自测和插值写法的说明，成品和验收标准不变。
-  'b562cdbaf14d4d531c3184c48fd7f26adc03a8278c5d05d5e882ed8565215c07':['93ec8560bafa57ac91e2ecb0266d00d919470487572591006c91b0dcd1221c09'],
+  // b562 之后改了购买结果上报、结果不明的核对、提示文案和内购自测，代码都在固定文件里，另有说明文字。
+  // 补齐后重测过构建、首个核心操作回放和内购。
+  'f82439fae9ed1c97e7e260a274308d7c398e642e490cc8bddf4a629bc4487085':['93ec8560bafa57ac91e2ecb0266d00d919470487572591006c91b0dcd1221c09'],
 }
 export const priorFoundations=()=>sameFoundation[foundationDigest()]??[]
 export const knownFoundation=(hash:string)=>hash===foundationDigest() || priorFoundations().includes(hash)

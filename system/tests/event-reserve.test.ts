@@ -115,3 +115,31 @@ test('每分钟预留十条，触顶后不积压或回放，窗口到期再收�
   assert.ok(g.track('action_result','new'))
   assert.equal(sent.includes('goal_state/full'),false)
 })
+
+test('收银台结果不受前后台、断线和结算限制，其余事件照旧拒绝',()=>{
+  const away={
+    hidden:{...live,active:false,mode:'blocked'},reconnect:{...live,mode:'blocked',connection:'reconnecting',roomId:undefined},
+    loading:{...live,mode:'practice'},ended:{...live,mode:'blocked',ended:true},
+  } as const
+  for(const [name,state] of Object.entries(away)){
+    const {events:g,sent,show}=scenario()
+    g.observe(state)
+    show(false)
+    assert.ok(g.track('gameplay_purchase_result','shop',{product:'coin_pouch',price:80,outcome:'cancelled'}),name)
+    assert.equal(sent.at(-1),'gameplay_purchase_result/shop')
+    assert.equal(g.track('gameplay_purchase_start','shop',{product:'coin_pouch',price:80}),false,name)
+    assert.equal(g.track('gameplay_shop_open','shop'),false,name)
+  }
+  const {events:g,fill}=scenario()
+  // 普通事件用满后结果仍有余量，总上限、字段校验和进游之前的拒绝不变。
+  fill()
+  assert.equal(g.track('gameplay_purchase_start','shop'),false)
+  assert.ok(g.track('gameplay_purchase_result','shop',{outcome:'unknown',code:'TIMEOUT'}))
+  assert.ok(g.track('gameplay_purchase_result','shop',{outcome:'delivered'}))
+  assert.equal(g.track('gameplay_purchase_result','shop',{outcome:'delivered'}),false)
+  assert.equal(g.trackError(),'rate')
+  const fresh=scenario().events
+  assert.equal(fresh.track('gameplay_purchase_result','shop',{token:'x'}),false)
+  assert.equal(fresh.trackError(),'invalid_or_sensitive')
+  assert.equal(createGameEvents(()=>true).track('gameplay_purchase_result','shop'),false)
+})

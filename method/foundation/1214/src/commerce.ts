@@ -25,7 +25,7 @@ export function selectTopUp(gap: number, packs: readonly { id: string; amount: n
   return sorted.find(p => p.amount >= gap) ?? sorted[sorted.length - 1]
 }
 
-/** 购买结果的提示。没有扣费的说法只用在确定没有提交的结果上。 */
+/** 购买结果的提示。玩家关掉收银台时 App 只回 closed，看不出充值或订单是否还在处理，所以不说有没有扣费。 */
 export const outcomeText = (outcome: Outcome) => baseText(`buy.${outcome}`)
 
 function parseStored(value: unknown): Stored {
@@ -81,6 +81,11 @@ const platform: Platform = {
 const closed = new Set(['COMMERCE_UNAVAILABLE', 'COMMERCE_BINDING_REQUIRED', 'NOT_AVAILABLE', 'NOT_SUPPORTED', 'UNKNOWN_MODULE',
   'UNKNOWN_ACTION', 'VERSION_MISMATCH', 'NO_BRIDGE_VERSION', 'PERMISSION_DENIED', 'AUTH_REQUIRED'])
 const codeOf = (error: unknown) => String((error as { code?: unknown })?.code ?? '')
+/** 记进埋点的错误代号。只认全大写的代号，不带报错原文。 */
+const problemOf = (error: unknown) => [codeOf(error), String((error as { message?: unknown })?.message ?? '')]
+  .find(text => /^[A-Z][A-Z0-9_]{2,63}$/.test(text)) ?? 'UNCODED'
+/** 结果不明的购买过这么久自动核对。App 里可能还在处理，不立刻放开，免得重复付款。 */
+const RECHECK_MS = 10_000
 
 /** 与 React 无关的商店状态机。平台会话一次只接受一个请求，这里排队执行。 */
 export function createShop(host: Platform = platform) {
@@ -92,6 +97,7 @@ export function createShop(host: Platform = platform) {
   let writable = false, disposed = false, buying = false
   let queue: Promise<unknown> = Promise.resolve()
   const listeners = new Set<() => void>()
+  const rechecks = new Map<string, ReturnType<typeof setTimeout>>()
   function set(next: Partial<State>) {
     if (disposed) return
     state = { ...state, ...next }
@@ -149,6 +155,21 @@ export function createShop(host: Platform = platform) {
       }
     })
   }
+  // 结果不明只锁到核对清楚为止：平台记录读到了仍没到账，就重新开放购买。读不到时隔久一点再读。
+  // 花费按钮常在商店外，玩家不会想到要重开商店，所以不等玩家刷新。
+  function recheck(id: string, wait = RECHECK_MS) {
+    clearTimeout(rechecks.get(id))
+    rechecks.set(id, setTimeout(() => void exclusive(async () => {
+      if (disposed || state.waiting[id]?.outcome !== 'unknown') return
+      try {
+        const session = await ensure()
+        if (!session) throw new Error('NO_SESSION')
+        await session.refresh()
+        await settle()
+        set({ waiting: keep(other => other !== id) })
+      } catch { if (!disposed) recheck(id, Math.min(60_000, wait * 2)) }
+    }), wait))
+  }
   let loading: Promise<unknown> | undefined
   const load = () => loading ??= host.catalog().then(products => { set({ products: products.filter(p => p.enabled) }) })
     .catch(() => { set({ status: 'error' }) }).finally(() => { loading = undefined })
@@ -156,7 +177,8 @@ export function createShop(host: Platform = platform) {
   async function open() {
     await Promise.all([load(), refresh()])
   }
-  async function buy(id: string): Promise<Outcome> {
+  /** onProblem 收到没买成的错误代号，只用于上报。 */
+  async function buy(id: string, onProblem?: (code: string) => void): Promise<Outcome> {
     if (buying) return 'busy'
     buying = true
     set({ status: 'buying' })
@@ -170,7 +192,7 @@ export function createShop(host: Platform = platform) {
         try {
           session = await ensure()
           if (session && !writable && !state.waiting[id]) await session.refresh()
-        } catch { return state.waiting[id]?.outcome ?? 'unavailable' }
+        } catch (error) { onProblem?.(problemOf(error)); return state.waiting[id]?.outcome ?? 'unavailable' }
         if (!session) return 'unavailable'
         if (lasting(product) && units(id)) return 'owned'
         if (state.waiting[id]) {
@@ -181,6 +203,7 @@ export function createShop(host: Platform = platform) {
         const held = units(id)
         const wait = (outcome: 'pending' | 'support' | 'unknown') => {
           set({ waiting: { ...state.waiting, [id]: { outcome, units: held } } })
+          if (outcome === 'unknown') recheck(id)
           return outcome
         }
         try {
@@ -194,11 +217,13 @@ export function createShop(host: Platform = platform) {
             : status === 'pending' ? wait('pending') : 'failed'
         } catch (error) {
           const code = codeOf(error)
+          onProblem?.(problemOf(error))
           // 重读平台记录，让会话恢复可用。读不到就等玩家刷新。
           await session.refresh().then(settle).catch(() => {})
           if (error instanceof DockClientError && code === 'PURCHASE_NOT_SUBMITTED') return 'failed'
-          if (closed.has(code)) return 'unavailable'
-          return units(id) > held ? 'delivered' : wait('unknown')
+          // 先看到没到账。App 发货后页面已换时，也会回一个普通的拒绝代号。
+          if (units(id) > held) return 'delivered'
+          return closed.has(code) ? 'unavailable' : wait('unknown')
         }
       })
     } finally {
@@ -213,6 +238,7 @@ export function createShop(host: Platform = platform) {
     destroy() {
       disposed = true
       listeners.clear()
+      for (const timer of rechecks.values()) clearTimeout(timer)
       link?.destroy()
       link = undefined
     },
@@ -281,8 +307,9 @@ export function useCommerce(game: Session, applied: Purchases | undefined) {
       if (!canAct) return 'busy'
       const price = shop.snapshot().products.find(p => p.product_id === id)?.price_platform_coins ?? null
       track('gameplay_purchase_start', 'shop', { product: id, price })
-      const outcome = await shop.buy(id)
-      track('gameplay_purchase_result', 'shop', { product: id, price, outcome })
+      let code: string | undefined
+      const outcome = await shop.buy(id, problem => { code = problem })
+      track('gameplay_purchase_result', 'shop', { product: id, price, outcome, ...(code ? { code } : {}) })
       return outcome
     },
     refresh: () => shop.refresh(),

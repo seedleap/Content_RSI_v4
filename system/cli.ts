@@ -20,6 +20,7 @@ import { nextStep } from './release/recovery.ts'
 import { allowProd, keepToStaging } from './release/scope.ts'
 import { launchPaths, refreshCatalog } from './trial.ts'
 import { noRevision, revise } from './revision.ts'
+import { shopPrices } from './workshop/shop.ts'
 import { recommend, recommendPublished } from './recommend/index.ts'
 import { autoTag, configureTag, queryTag, submitTag, tagOf, tagSettings } from './recommend/tag.ts'
 import { defaultPublish, queue } from './queue/index.ts'
@@ -171,7 +172,7 @@ function summary(dir:string, g:Game) {
   const {gameId,status,current,problem,threadId} = g
   const play = current ? 'npm run -s v4 -- play '+gameId : undefined
   const kept = snapshots(dir)
-  const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,stagingOnly:g.stagingOnly || undefined,iap:g.iap,merged:g.merged,videoKind:g.videoKind,
+  const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,stagingOnly:g.stagingOnly || undefined,iap:g.iap,shop:g.iap && current ? shopPrices(join(dir,'current')) : undefined,merged:g.merged,videoKind:g.videoKind,
     version:g.version?.commit.slice(0,7),problem,play,resume:hint(dir,g),snapshots:kept.length ? kept : undefined,acceptance:acceptance(dir,g),blind:blindOf(dir,g),tag:tagOf(dir,g),...launchPaths(dir,g)}
   try {
     const staging = latest(dir,'staging'), prod = latest(dir,'prod')
@@ -642,7 +643,7 @@ async function main([command,value,...args]:string[]) {
     const result=await withLock(dir,async()=>{
       recoverSwitch(dir)
       const row=await revise(dir,args,signal,log)
-      if(args[0]==='--publish' && row.phase==='done')await autoRecommend(dir)
+      if(args[0]==='--publish' && row.phase==='done' && !readGame(dir).stagingOnly)await autoRecommend(dir)
       return row
     })
     if(args[0]==='--publish' && result.phase==='done' && root===join(home,'games'))refreshCatalog(root,log)

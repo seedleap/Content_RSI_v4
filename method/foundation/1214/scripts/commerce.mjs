@@ -45,6 +45,21 @@ export function catalogProblems(catalog, bytes = 0) {
   return problems
 }
 
+/** 已上架商品的标价。整店合计是每件各买一次。没有上架的商品时没有结果。 */
+export function prices(catalog) {
+  const list = (catalog?.products ?? []).filter(p => p.enabled).map(p => p.price_platform_coins).sort((a, b) => a - b)
+  if (!list.length) return
+  return { products: list.length, lowest: list[0], median: list[Math.floor((list.length - 1) / 2)], highest: list.at(-1),
+    total: list.reduce((sum, price) => sum + price, 0) }
+}
+/** 充一次常见是 80 币。中位价远低于它时，多半把一个人的总消耗当成了全部商品的总价。只提醒，不拦。 */
+export function priceNote(catalog) {
+  const p = prices(catalog)
+  if (!p) return ''
+  return '标价 ' + p.lowest + ' 到 ' + p.highest + ' 币，中位 ' + p.median + ' 币，' + p.products + ' 件各买一次共 ' + p.total + ' 币' +
+    (p.median < 40 ? '。多数商品远低于充一次的 80 币，请核对定价，见 guides/commerce.md' : '')
+}
+
 /** extend.ts 里声明的消耗类资产。 */
 export const consumed = extend => extend.match(/consume:\s*\[([^\]]*)\]/)?.[1].match(/[a-z][a-z0-9_]*/g) ?? []
 
@@ -108,7 +123,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   else if (command === 'check') {
     const problems = check(root)
     for (const problem of problems) console.error(problem)
-    console.log(problems.length ? '内购检查未通过' : existsSync(join(root, 'public/commerce.json')) ? '内购检查通过' : '本作没有开启内购')
+    const sells = existsSync(join(root, 'public/commerce.json'))
+    console.log(problems.length ? '内购检查未通过' : sells ? '内购检查通过' : '本作没有开启内购')
+    if (sells && !problems.length) console.log(priceNote(JSON.parse(readFileSync(join(root, 'public/commerce.json'), 'utf8'))))
     if (problems.length) process.exitCode = 1
   } else { console.error('用法：node scripts/commerce.mjs init | check'); process.exitCode = 1 }
 }

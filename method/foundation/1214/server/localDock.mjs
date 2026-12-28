@@ -219,7 +219,19 @@ function host(bridge) {
     localStorage.setItem(key, uid)
     localStorage.setItem('colyseus-auth-token', 'local.' + uid)
   } catch { uid ??= '1' }
+  // 照安卓 App 的顺序来：收银台打开时网页变成不可见，结果先返回，面板收起后网页才恢复。
+  function background(hidden) {
+    if (hidden) {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    } else {
+      delete document.hidden
+      delete document.visibilityState
+    }
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
   function requestDockPurchase({ productId, productVersion }) {
+    background(true)
     return new Promise((resolve, reject) => {
       const panel = document.createElement('div')
       panel.dataset.localCheckout = productId
@@ -230,13 +242,14 @@ function host(bridge) {
       const row = document.createElement('div')
       row.style.cssText = 'display:flex;gap:8px'
       panel.append(row)
-      for (const [name, act] of [['Confirm', 'confirm'], ['Cancel', 'closed'], ['Decline', 'rejected']]) {
+      for (const [name, act] of [['Confirm', 'confirm'], ['Cancel', 'closed'], ['Decline', 'rejected'], ['Error', 'error']]) {
         const button = document.createElement('button')
         button.textContent = name
         button.dataset.localPay = act
         button.style.cssText = 'flex:1;padding:12px;border:0;border-radius:8px;font:inherit;color:#111;background:' + (act === 'confirm' ? '#7ee787' : '#d0d7de')
         button.onclick = async () => {
           panel.remove()
+          if (act === 'error') return reject(Object.assign(new Error('Local test error'), { code: 'LOCAL_TEST_ERROR' }))
           if (act !== 'confirm') return resolve({ status: act })
           try {
             const reply = await fetch(bridge + '/purchase', { method: 'POST', headers: { 'content-type': 'application/json' },
@@ -248,7 +261,7 @@ function host(bridge) {
         row.append(button)
       }
       document.body.append(panel)
-    })
+    }).finally(() => setTimeout(background, 300, false))
   }
   window.__LoopitRuntime__ = { exports: {
     leapBridgeAuth: { getAuthInfo: async () => ({ data: { userId: uid, token: 'local.' + uid } }) }, requestDockPurchase,

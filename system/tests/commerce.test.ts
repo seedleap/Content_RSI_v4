@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { assertPinned, installBase, pinnedFiles, restorePinned } from '../workshop/foundation.ts'
 import { base, load } from './commerce-kit.ts'
 import { enableCommerce, products } from './commerce.ts'
+import { shopPrices } from '../workshop/shop.ts'
 import { writeProbe } from './probe.ts'
 
 const {createStore, createHost, HttpError} = await load('server/localDock.mjs')
@@ -18,7 +19,7 @@ const {createShop, outcomeText, selectTopUp} = await load('src/commerce.ts')
 const {baseTexts} = await load('src/baseCopy.ts')
 const {purchasesOf} = await load('server/shared/purchases.ts')
 const {DockClientError} = await load('src/dock/index.ts')
-const {catalogProblems, check} = await import(pathToFileURL(join(base, 'scripts/commerce.mjs')).href)
+const {catalogProblems, check, prices, priceNote} = await import(pathToFileURL(join(base, 'scripts/commerce.mjs')).href)
 
 const declaration = {schema_version:2, assets:['gold_crown', 'coin_ticket'].map(asset_id => ({asset_id, type:'balance', name:asset_id})), products}
 const uid = '1001'
@@ -185,13 +186,13 @@ test('the page reads its own applied purchases and tolerates rows from games wit
 // 平台会话的替身：按给定结果应答，会话出错后要先 refresh 才能再写，与平台客户端一致。
 function shopWith(answers:unknown[], record = {rev:0, owned:{} as Record<string, number>, granted:{} as Record<string, number>}) {
   const calls:string[] = []
-  let writable = true, waiting:Record<string, number> = {}
+  let writable = true, down = false, waiting:Record<string, number> = {}
   const shop = createShop({
     catalog:async () => [...products, {...products[0], product_id:'hidden', enabled:false}],
     connect(on:{stored(value:unknown):void, ready():void, broken(error?:unknown):void}) {
       const push = (stale:boolean) => { on.stored({...structuredClone(record), consume:['coin_ticket'], stale}); writable = true; on.ready() }
       const session = {
-        async refresh() { calls.push('refresh'); push(Object.keys(waiting).length > 0) },
+        async refresh() { calls.push('refresh'); if (down) throw new Error('offline'); push(Object.keys(waiting).length > 0) },
         async command() {
           calls.push('settle')
           for (const [asset, n] of Object.entries(waiting)) {
@@ -216,7 +217,7 @@ function shopWith(answers:unknown[], record = {rev:0, owned:{} as Record<string,
     },
   })
   const deliver = (id:string) => { const {asset_id, amount} = products.find(p => p.product_id === id)!.reward.params; waiting[asset_id] = (waiting[asset_id] ?? 0) + amount }
-  return {shop, calls, deliver, buys:() => calls.filter(c => c.startsWith('buy')).length}
+  return {shop, calls, deliver, offline:(value:boolean) => { down = value }, buys:() => calls.filter(c => c.startsWith('buy')).length}
 }
 
 test('a purchase settles before it is reported, permanent goods sell once and consumables sell again', async () => {
@@ -280,6 +281,80 @@ test('an unresolved purchase never opens a second order for the same product', a
   assert.equal(buys(), 3)
 })
 
+test('an unknown result unlocks by itself once the platform record shows nothing arrived', async t => {
+  t.mock.timers.enable({apis:['setTimeout']})
+  const settled = async () => { for (let i = 0; i < 40; i++) await Promise.resolve() }
+  const {shop, calls, deliver, buys, offline} = shopWith([new Error('lost'), new Error('lost'), new Error('lost'), 'closed'])
+  await shop.open()
+  assert.equal(await shop.buy('coin_pouch'), 'unknown')
+  // The App may still be working on it, so an eager tap opens nothing.
+  t.mock.timers.tick(9_000)
+  await settled()
+  assert.equal(await shop.buy('coin_pouch'), 'unknown')
+  assert.equal(buys(), 1)
+  // An unreadable record proves nothing: stay locked and look again later.
+  offline(true)
+  t.mock.timers.tick(1_000)
+  await settled()
+  assert.equal(shop.snapshot().waiting.coin_pouch.outcome, 'unknown')
+  offline(false)
+  t.mock.timers.tick(20_000)
+  await settled()
+  assert.deepEqual(shop.snapshot().waiting, {})
+  assert.equal(shop.snapshot().status, 'ready')
+  assert.equal(await shop.buy('coin_pouch'), 'unknown')
+  assert.equal(buys(), 2)
+  // A unit that did arrive is counted, not sold twice.
+  deliver('coin_pouch')
+  t.mock.timers.tick(10_000)
+  await settled()
+  assert.deepEqual(shop.snapshot().waiting, {})
+  assert.deepEqual(shop.snapshot().stored.granted, {coin_ticket:1})
+  // Pending and support cases still wait for the platform.
+  assert.equal(await shop.buy('gold_crown'), 'unknown')
+  shop.destroy()
+  const before = calls.length
+  t.mock.timers.tick(60_000)
+  await settled()
+  assert.equal(calls.length, before)
+})
+
+test('a refusal that arrives after the goods still counts as delivered, and problems are named without raw text', async () => {
+  const seen:string[] = [], report = (code:string) => seen.push(code)
+  const {shop, deliver} = shopWith([new DockClientError('UNKNOWN_ACTION', 'Original commerce document is no longer active'),
+    new Error('SESSION_NOT_READY'), 'closed'])
+  await shop.open()
+  deliver('gold_crown')
+  assert.equal(await shop.buy('gold_crown', report), 'delivered')
+  assert.equal(await shop.buy('coin_pouch', report), 'unknown')
+  await shop.open()
+  assert.equal(await shop.buy('coin_pouch', report), 'cancelled')
+  assert.deepEqual(seen, ['UNKNOWN_ACTION', 'SESSION_NOT_READY'])
+  const lost = shopWith([new Error('Request to https://example.org/pay failed')])
+  await lost.shop.open()
+  await lost.shop.buy('coin_pouch', report)
+  assert.equal(seen.at(-1), 'UNCODED')
+  shop.destroy()
+  lost.shop.destroy()
+})
+
+test('prices are summed the same way for the maker and for status, and a shop priced far below one top-up is pointed out', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'Content_RSI_v4-prices-'))
+  t.after(() => rmSync(cwd, {recursive:true, force:true}))
+  mkdirSync(join(cwd, 'public'))
+  const list = (...values:number[]) => ({products:[...values.map(price => ({enabled:true, price_platform_coins:price})), {enabled:false, price_platform_coins:9999}]})
+  assert.equal(shopPrices(cwd), undefined)
+  for (const catalog of [list(1, 30, 9, 4), list(160), list(40, 320, 79), list()]) {
+    writeFileSync(join(cwd, 'public/commerce.json'), JSON.stringify(catalog))
+    assert.deepEqual(shopPrices(cwd), prices(catalog))
+  }
+  assert.deepEqual(prices(list(1, 30, 9, 4)), {products:4, lowest:1, median:4, highest:30, total:44})
+  assert.match(priceNote(list(1, 30, 9, 4)), /^标价 1 到 30 币，中位 4 币，4 件各买一次共 44 币。多数商品远低于充一次的 80 币/)
+  assert.doesNotMatch(priceNote(list(49, 79)), /请核对/)
+  assert.equal(priceNote(list(40, 320, 80)), '标价 40 到 320 币，中位 80 币，3 件各买一次共 440 币')
+  assert.equal(priceNote(list()), '')
+})
+
 test('an unknown result is not retried until the player refreshes, a refused one says so', async () => {
   const lost = new Error('Original commerce document is no longer active')
   const {shop, buys} = shopWith([lost, new DockClientError('VERSION_MISMATCH', 'old app'), new DockClientError('PURCHASE_NOT_SUBMITTED', 'dialog failed')])
@@ -295,13 +370,15 @@ test('an unknown result is not retried until the player refreshes, a refused one
   const [slow, second] = [shop.buy('coin_pouch'), shop.buy('coin_pouch')]
   assert.equal(await second, 'busy')
   await slow
+  shop.destroy()
 })
 
-test('every outcome has text in every language and only certain ones promise no charge', () => {
+test('every outcome has text in every language and none promises that nothing was charged', () => {
   for (const outcome of ['delivered', 'owned', 'cancelled', 'failed', 'refunded', 'pending', 'support', 'unavailable', 'unknown', 'busy']) {
     const texts = Object.values<Record<string, string>>(baseTexts).map(texts => texts['buy.' + outcome])
     assert.equal(texts.filter(Boolean).length, 15, outcome)
-    assert.equal(/没有扣费/.test(baseTexts['zh-CN']['buy.' + outcome]), outcome === 'cancelled', outcome)
+    assert.doesNotMatch(baseTexts['zh-CN']['buy.' + outcome], /扣费/, outcome)
+    assert.doesNotMatch(baseTexts['en-US']['buy.' + outcome], /charged/, outcome)
     assert.equal(outcomeText(outcome), baseTexts['en-US']['buy.' + outcome])
   }
 })
