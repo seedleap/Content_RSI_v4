@@ -1,10 +1,10 @@
 import { strict as assert } from 'node:assert'
-import { spawn, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { repo, writeJSON } from '../workshop/files.ts'
 import { bind, create, reviewLink } from '../workshop/game.ts'
@@ -13,6 +13,7 @@ import { openDraft } from '../workshop/workspace.ts'
 import { reviewSocket } from '../review/client.ts'
 import { fakeHub, split } from './fake-hub.ts'
 import { fakeReview, watchable } from './fake-review.ts'
+import { asked, putMaterial } from './material-kit.ts'
 
 const id='game_1217_0001'
 const url='https://example.org/review'
@@ -24,12 +25,14 @@ function sandbox(t:TestContext) {
   const games=join(home,'games'), game=join(games,id), room=join(home,'check-room.mjs')
   mkdirSync(games)
   writeFileSync(room,"console.log('TWO-PLAYER CHECK PASSED')")
-  // The workshop browser is a stand-in that answers make's probe. The fake sessions only pass the profile on.
+  // This link is already in the material library. For any other, a stand-in answers for the workshop browser.
+  const materials=join(home,'materials')
+  putMaterial(materials,url,{video:'clip'})
   const profile=join(home,'review-profile')
   const review=fakeReview(profile,join(home,'probe.json'))
   t.after(()=>review.stop())
   const env:Record<string,string>={HOME:home,PATH:home,TMPDIR:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
-    CONTENT_RSI_V4_REVIEW_PROFILE:profile}
+    CONTENT_RSI_V4_REVIEW_PROFILE:profile,CONTENT_RSI_V4_MATERIALS_DIR:materials}
   // Only the fixture executable is on PATH. No external model or platform can run.
   function cli(exit:number, ...args:string[]) {
     const result=spawnSync(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),...args],{
@@ -39,7 +42,7 @@ function sandbox(t:TestContext) {
     assert.equal(result.status,exit,result.stderr+' '+result.stdout)
     return result
   }
-  return {home,games,game,cli,env,review}
+  return {home,games,game,cli,env,review,materials}
 }
 
 test('the CLI exposes its operations and rejects unsupported options before creation',t=>{
@@ -173,36 +176,109 @@ test('make stops before any model call or new game when the official room check 
   assert.ok(!existsSync(join(home,'called')))
 })
 
-test('make falls back to a downloaded copy of a review it cannot watch, from pasted share text', {skip:process.platform==='win32'},t=>{
-  const {home,games,cli,review}=sandbox(t)
-  fakeHub(home,"fs.writeFileSync(home+'/called','yes');process.exit(3)")
-  const saved=join(home,'Site-1.mp4'), answer=(a:object)=>writeFileSync(join(home,'probe.json'),JSON.stringify(a))
-  writeFileSync(saved,'clip')
-  // A browser that did not start is the machine's problem, and a download would need it too.
-  answer({error:'工坊浏览器的资料目录正被另一个 Chrome 使用（可能是登录窗口），请关闭后重试',download:{file:saved}})
-  assert.match(cli(1,'make',url,'--local-only').stderr,/资料目录正被另一个 Chrome 使用/)
-  assert.equal(review.downloads(),0)
-  assert.deepEqual(readdirSync(games),[])
-  answer({error:'视频去哪了呢？',download:{file:saved,title:'下载的测评',duration:12}})
-  const {stderr}=cli(1,'make','看看这个小游戏 '+url+' 复制打开','--id',id,'--local-only')
-  assert.match(stderr,/测评无法观看：视频去哪了呢？。改为下载/)
-  assert.match(stderr,/已改用下载的视频：《下载的测评》，全长 0:12/)
-  const g=JSON.parse(readFileSync(join(games,id,'game.json'),'utf8'))
-  assert.deepEqual([g.video,g.url],['reference.mp4',''])
-  assert.equal(readFileSync(join(games,id,'reference.mp4'),'utf8'),'clip')
-  assert.ok(existsSync(join(home,'called')))
+const found=['ffmpeg','ffprobe'].map(name=>(process.env.PATH??'').split(delimiter).map(dir=>join(dir,name)).find(existsSync))
+const fetching={skip:(process.platform==='win32' || !found.every(Boolean)) && '需要 ffmpeg'}
+// The real ffmpeg reads the fixture clip. Nothing else joins the sandbox's PATH.
+const withTools=(home:string)=>['ffmpeg','ffprobe'].forEach((name,i)=>symlinkSync(found[i]!,join(home,name)))
+const clip=join(repo,'system/tests/fixtures/review.mp4')
+
+test('make turns a new link into a material first, then builds from its files and never fetches it twice',fetching,t=>{
+  const {home,games,cli,review}=sandbox(t), link='https://www.bilibili.com/video/BV1234567890/'
+  withTools(home)
+  fakeHub(home,"fs.appendFileSync(home+'/calls',JSON.stringify(prompt)+'\\n');process.exit(3)")
+  writeFileSync(join(home,'probe.json'),JSON.stringify({download:{file:clip,title:'下载的测评',description:'三分钟看完',duration:12}}))
+  const {stderr,stdout}=cli(1,'make','看看这个小游戏 '+link+'?share=one 复制打开','--id',id,'--local-only')
+  assert.match(stderr,/备素材：https:\/\/www\.bilibili\.com\/video\/BV1234567890\/。/)
+  assert.match(stderr,/素材可用：《下载的测评》，全长 0:12，原视频/)
+  assert.equal(JSON.parse(stdout).gameId,id)
+  const read=(gameId:string)=>JSON.parse(readFileSync(join(games,gameId,'game.json'),'utf8'))
+  assert.deepEqual([read(id).url,read(id).material],['',{id:'bilibili-BV1234567890',url:link,files:['reference.mp4','reference.json']}])
+  assert.equal(statSync(join(games,id,'reference.mp4')).size,statSync(clip).size)
+  assert.deepEqual(JSON.parse(readFileSync(join(games,id,'reference.json'),'utf8')),{title:'下载的测评',description:'三分钟看完',duration:12})
+  const before=readFileSync(join(games,id,'game.json'))
+  // The site is not asked again, whether by link or by the material's own number.
+  writeFileSync(join(home,'probe.json'),JSON.stringify({}))
+  const again=[link,'bilibili-BV1234567890'].map(value=>JSON.parse(cli(1,'make',value,'--local-only').stdout).gameId)
+  assert.equal(new Set([id,...again]).size,3)
+  assert.deepEqual([review.downloads(),review.captures(),review.probes()],[1,0,0])
+  assert.deepEqual(readFileSync(join(games,id,'game.json')),before)
+  assert.match(cli(1,'make',link,'--id',id,'--local-only').stderr,/编号已存在/)
+  const prompts=readFileSync(join(home,'calls'),'utf8').trim().split('\n').map(line=>JSON.parse(line))
+  assert.equal(prompts.length,3)
+  for(const prompt of prompts)assert.doesNotMatch(prompt,/https?:|三分钟看完/)
 })
 
-// The review is watched in the workshop's own browser. When a short look cannot play it,
-// nothing is created and no model is called, and an unfinished round one is not resumed.
-test('make and a first-round resume stop before any model call when the review cannot be watched', {skip:process.platform==='win32'},t=>{
+test('a Douyin link gives pictures only, and make says so',fetching,t=>{
+  const {home,games,cli,review}=sandbox(t), link='https://www.douyin.com/video/7687137164085206122'
+  withTools(home)
+  fakeHub(home,'process.exit(3)')
+  const frames=join(home,'frames')
+  mkdirSync(frames)
+  execFileSync(found[0]!,['-v','error','-i',clip,'-vf',"select='isnan(prev_selected_t)+gte(t-prev_selected_t,0.499)',settb=1/1000",
+    '-fps_mode','passthrough','-enc_time_base','1/1000','-frame_pts','1',join(frames,'%08d.jpg')])
+  writeFileSync(join(home,'probe.json'),JSON.stringify({capture:{frames,duration:12,info:{title:'小狗游泳',description:'第一次下水'}}}))
+  assert.match(cli(1,'make',link,'--id',id,'--local-only').stderr,/素材可用：《小狗游泳》，全长 0:12，画面 24 张，没有原视频和声音/)
+  assert.deepEqual([review.downloads(),review.captures()],[0,1])
+  assert.deepEqual(readdirSync(join(games,id,'reference')),readdirSync(frames))
+  assert.equal(JSON.parse(readFileSync(join(games,id,'reference.json'),'utf8')).title,'小狗游泳')
+})
+
+test('two callers after the same video share one fetch, and a material whose files are gone is fetched again',fetching,async t=>{
+  const {home,cli,env,review,materials}=sandbox(t), link='https://www.douyin.com/video/7687137164085206123'
+  withTools(home)
+  const frames=join(home,'frames')
+  mkdirSync(frames)
+  execFileSync(found[0]!,['-v','error','-i',clip,'-vf','fps=2','-start_number','0',join(frames,'%d.jpg')])
+  for(const name of readdirSync(frames))renameSync(join(frames,name),join(frames,String(parseInt(name)*500).padStart(8,'0')+'.jpg'))
+  writeFileSync(join(home,'probe.json'),JSON.stringify({capture:{frames,duration:12,delay:1500}}))
+  const get=(...args:string[])=>new Promise<{code:number|null,out:string}>(ok=>{
+    const child=spawn(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),'material',...args],{cwd:home,env,stdio:['ignore','pipe','ignore']})
+    let out=''
+    child.stdout.on('data',data=>{out+=data})
+    child.once('close',code=>ok({code,out}))
+  })
+  cli(0,'material','add',link)
+  // The queue, a person's own run and another get may all want it at once.
+  const all=await Promise.all([get('get',link),get('run'),get('get',link)])
+  assert.deepEqual(all.map(r=>r.code),[0,0,0],JSON.stringify(all))
+  assert.equal(review.captures(),1)
+  const {state,tries}=JSON.parse(all[0].out)
+  assert.deepEqual([state,tries],['ready',1])
+  rmSync(join(materials,'douyin-7687137164085206123/frames'),{recursive:true})
+  assert.equal(JSON.parse(cli(0,'material','get',link).stdout).state,'ready')
+  assert.equal(review.captures(),2)
+})
+
+// Nothing is created and no model is called without a material. A session never goes to look for itself.
+test('make stops before any model call when the material cannot be fetched',fetching,t=>{
+  const {home,games,cli,review}=sandbox(t), link='https://www.douyin.com/video/7000000000000000001'
+  withTools(home)
+  fakeHub(home,"fs.writeFileSync(home+'/called','yes')")
+  const answer=(capture:object)=>writeFileSync(join(home,'probe.json'),JSON.stringify({capture}))
+  const status=()=>JSON.parse(cli(0,'material','status').stdout).items.find((m:{id:string})=>m.id.startsWith('douyin-'))
+  // A browser that did not start is the machine's problem and does not count against the video.
+  answer({error:'工坊浏览器的资料目录正被另一个 Chrome 使用（可能是登录窗口），请关闭后重试'})
+  assert.match(cli(1,'make',link,'--local-only').stderr,/测评无法观看：工坊浏览器的资料目录正被另一个 Chrome 使用/)
+  assert.deepEqual([status().state,status().tries],['waiting',0])
+  answer({error:'测评页面没有出现可播放的视频：验证码中间页'})
+  assert.match(cli(1,'make',link,'--local-only').stderr,/测评无法观看：测评页面没有出现可播放的视频：验证码中间页/)
+  answer({error:'网页提示：你要观看的视频不存在'})
+  assert.match(cli(1,'make',link,'--local-only').stderr,/测评无法观看：网页提示：你要观看的视频不存在/)
+  assert.deepEqual([status().state,status().tries],['failed',2])
+  // The queue asks for one video at a time and gets the outcome on one line.
+  const one=JSON.parse(cli(1,'material','get',link).stdout)
+  assert.deepEqual([one.id,one.state,one.problem,one.tries],['douyin-7000000000000000001','failed','网页提示：你要观看的视频不存在',3])
+  assert.equal(JSON.parse(cli(0,'material','get',url).stdout).state,'ready')
+  assert.equal(review.captures(),4)
+  assert.deepEqual(readdirSync(games),[])
+  assert.ok(!existsSync(join(home,'called')))
+})
+
+// Games made before the two steps still hold a link. Their first round looks at the site again.
+test('an older first round is not resumed when its review cannot be watched', {skip:process.platform==='win32'},t=>{
   const {home,games,game,cli,review}=sandbox(t)
   fakeHub(home,"fs.writeFileSync(home+'/called','yes')")
   writeFileSync(join(home,'probe.json'),JSON.stringify({error:'测评页面没有出现可播放的视频：视频去哪了呢？'}))
-  assert.match(cli(1,'make',url,'--local-only').stderr,/测评无法观看：测评页面没有出现可播放的视频：视频去哪了呢？；下载也没成功：没有找到 yt-dlp/)
-  assert.deepEqual(readdirSync(games),[])
-  assert.equal(review.downloads(),1)
-  // An unfinished round one needs the review again. Its record is left as it was.
   const g=create(games,url,actor,{id,localOnly:true})
   // The draft lives under the CLI's own home, as make would have left it.
   process.env.CONTENT_RSI_V4_DRAFTS_DIR=join(home,'.v4-drafts')
@@ -216,71 +292,47 @@ test('make and a first-round resume stop before any model call when the review c
   assert.equal(stopped.resume,'npm run -s v4 -- resume '+id)
   assert.deepEqual(readFileSync(join(game,'game.json')),before)
   assert.ok(!existsSync(join(home,'called')))
-  assert.equal(review.probes(),2)
+  assert.equal(review.probes(),1)
+  // Once it can be watched again, a guest look at Bilibili is only a reminder.
+  writeFileSync(join(home,'probe.json'),JSON.stringify({...watchable,login:false}))
+  const {stderr}=cli(1,'resume',id)
+  assert.match(stderr,/测评可观看：《测试测评》，全长 1:00，抽查画面 4 张/)
+  assert.match(stderr,/B 站未登录.*npm run -s v4 -- login/)
+  assert.ok(existsSync(join(home,'called')))
 })
 
-test('Ctrl+C during a successful but slow probe leaves no game or draft', {skip:process.platform==='win32'}, async t=>{
-  const {home,games,env,review}=sandbox(t)
-  writeFileSync(join(home,'probe.json'),JSON.stringify({...watchable,delay:5000}))
-  const child=spawn(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),'make',url,'--local-only'],{
+test('Ctrl+C while a material is being fetched leaves no game or draft', {skip:process.platform==='win32'}, async t=>{
+  const {home,games,env,review,materials}=sandbox(t), link='https://www.douyin.com/video/7000000000000000002'
+  writeFileSync(join(home,'probe.json'),JSON.stringify({capture:{error:'太晚了',delay:5000}}))
+  const child=spawn(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),'make',link,'--local-only'],{
     cwd:home,env,stdio:'ignore',timeout:10000,killSignal:'SIGKILL',
   })
   t.after(()=>{if(child.exitCode===null && !child.signalCode)child.kill('SIGKILL')})
   const done=once(child,'exit')
-  for(let i=0;i<250 && !review.probes();i++)await sleep(20)
-  assert.equal(review.probes(),1)
+  for(let i=0;i<250 && !review.captures();i++)await sleep(20)
+  assert.equal(review.captures(),1)
   child.kill('SIGINT')
   const [code]=await done
   assert.equal(code,130)
   assert.deepEqual(readdirSync(games),[])
+  assert.deepEqual(readdirSync(join(materials,'douyin-7000000000000000002')),['material.json'],'不留锁和半成品')
 })
 
-// Without the stand-in, make starts the real broker, which cannot find Chrome.
+// Without the stand-in, the first step starts the real broker, which cannot find Chrome.
 test('make reports a missing Chrome before creating anything', {skip:process.platform==='win32'},t=>{
   const {home,games,cli,env}=sandbox(t)
   const profile=join(home,'other-profile')
   t.after(()=>rmSync(dirname(reviewSocket(profile)),{recursive:true,force:true}))
   Object.assign(env,{CONTENT_RSI_V4_REVIEW_PROFILE:profile,CONTENT_RSI_V4_REVIEW_CHROME:join(home,'no-chrome'),CONTENT_RSI_V4_REVIEW_LINGER_MS:'0'})
-  assert.match(cli(1,'make',url,'--local-only').stderr,/测评无法观看：未找到 Google Chrome.*CONTENT_RSI_V4_REVIEW_CHROME/)
+  assert.match(cli(1,'make',url+'/new','--local-only').stderr,/测评无法观看：未找到 Google Chrome.*CONTENT_RSI_V4_REVIEW_CHROME/)
   assert.deepEqual(readdirSync(games),[])
 })
 
-test('reusing a review starts a fresh game and preserves the previous one', {skip:process.platform==='win32'},t=>{
-  const {home,games,cli,review}=sandbox(t)
-  const calls=join(home,'calls')
-  fakeHub(home,`
-fs.appendFileSync(home+'/calls',JSON.stringify(prompt)+'\\n')
-const id=crypto.randomUUID()
-started(id)
-finished(id,'无法观看测评')
-`)
+test('one video has one link, whatever was shared',()=>{
   const bv='https://www.bilibili.com/video/BV1234567890/'
   assert.equal(reviewLink(bv+'?p=1&share=example'),reviewLink(bv))
   assert.notEqual(reviewLink(bv+'?p=2'),reviewLink(bv))
   assert.throws(()=>reviewLink(bv+'?token=private'),/凭据/)
-  // A guest look still works. make only says the workshop browser is not logged in to Bilibili.
-  writeFileSync(join(home,'probe.json'),JSON.stringify({title:'B 站测评',duration:754,frames:4,subtitles:['中文（自动生成）'],login:false}))
-  const look=cli(1,'make',bv+'?share=one&p=2','--local-only')
-  assert.match(look.stderr,/测评可观看：《B 站测评》，全长 12:34，抽查画面 4 张，字幕 中文（自动生成）/)
-  assert.match(look.stderr,/B 站未登录.*npm run -s v4 -- login/)
-  const make=()=>JSON.parse(cli(1,'make',bv+'?share=one&p=2','--local-only').stdout)
-  const first=JSON.parse(look.stdout)
-  const original=join(games,first.gameId,'game.json')
-  const before=readFileSync(original)
-  const second=make()
-  assert.equal(first.status,'blocked')
-  assert.equal(second.status,'blocked')
-  // The fake session never received a frame, so the review counts as unwatchable.
-  assert.match(first.problem,/测评无法观看：首轮没有拿到测评视频画面/)
-  assert.notEqual(first.gameId,second.gameId)
-  assert.ok(!('line' in first))
-  assert.ok(!existsSync(join(games,first.gameId,'releases')))
-  assert.match(cli(1,'make',bv,'--id',first.gameId,'--local-only').stderr,/编号已存在/)
-  assert.deepEqual(readFileSync(original),before)
-  const prompts=readFileSync(calls,'utf8').trim().split('\n')
-  assert.equal(prompts.length,2)
-  assert.equal(review.probes(),3,'每次 make 都先试看')
-  assert.ok(prompts.every(prompt=>prompt.includes(bv+'?p=2')))
 })
 
 test('make takes two rounds unless --merged, and resume keeps the recorded choice',t=>{
@@ -293,7 +345,7 @@ console.error(JSON.stringify({error:'fixture stopped'}))
 process.exitCode=1
 `)
   const turns=()=>readFileSync(calls,'utf8').trim().split('\n').map(line=>JSON.parse(line))
-  const request=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8').trim().replace('{{review_url}}',url)
+  const request=(name:string)=>asked(readFileSync(join(repo,'method/prompts',name+'.md'),'utf8').trim())
   const plain=JSON.parse(cli(1,'make',url,'--local-only','--no-tag').stdout)
   const merged=JSON.parse(cli(1,'make',url,'--local-only','--merged').stdout)
   assert.notEqual(plain.gameId,merged.gameId)
@@ -414,9 +466,9 @@ else finished('${thread}','done')
   assert.equal(first.args[0],'run')
   assert.deepEqual(second.args.slice(0,3),['reply','--session',thread])
   assert.equal(second.cwd,first.cwd)
-  const [asked,again]=[first,second].map(call=>split(call.prompt).request)
-  assert.ok(again!==asked && again.endsWith('\n\n'+asked))
-  assert.equal(asked,readFileSync(join(repo,'method/prompts/create.md'),'utf8').replace('{{review_url}}',url))
+  const [opening,again]=[first,second].map(call=>split(call.prompt).request)
+  assert.ok(again!==opening && again.endsWith('\n\n'+opening))
+  assert.equal(opening,asked(readFileSync(join(repo,'method/prompts/create.md'),'utf8')))
   // The fixture leaves no source file, so the seal reaches a verdict and stops here.
   assert.equal(resumed.status,'blocked')
   assert.match(resumed.problem,/没有可封存的源文件/)

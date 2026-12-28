@@ -34,8 +34,8 @@ function tool(cmd:'ffmpeg'|'ffprobe', args:string[], signal:AbortSignal, input?:
 // 抖音下载不了，直接顺播。其他网站先下载原视频，画面从原片抽，又快又清楚，声音也在，下载不了再顺播。
 export async function fromLink(url:string, dir:string, signal:AbortSignal, profile?:string):Promise<Shot> {
   if (!/(?:^|\.)(?:ies)?douyin\.com$/i.test(new URL(url).hostname)) try {
-    const {file,title} = await downloadReview(url,{signal,profile})
-    return {...await fromFile(file,dir,signal),title}
+    const {file,title,author,description} = await downloadReview(url,{signal,profile})
+    return {...await fromFile(file,dir,signal),title,author,description}
   } catch (e) {
     signal.throwIfAborted()
     if (environmentFailure(e) || browserDown((e as Error).message)) throw e

@@ -92,7 +92,7 @@ const kind = url.split('/')[3]
 fs.writeFileSync(${JSON.stringify(join(root, 'ytdlp-'))} + kind + '.json', JSON.stringify({args, jar, mode: fs.statSync(jar).mode & 0o777, cookies: fs.readFileSync(jar, 'utf8')}))
 if (kind === 'save') {
   fs.copyFileSync(${JSON.stringify(join(import.meta.dirname, 'fixtures/review.mp4'))}, 'Site-1.mp4')
-  console.log(JSON.stringify({title: '下载的测评', duration: 12, filepath: process.cwd() + '/Site-1.mp4'}))
+  console.log(JSON.stringify({title: '下载的测评', duration: 12, uploader: '某 UP 主', description: '第一行\\n第二行', filepath: process.cwd() + '/Site-1.mp4'}))
 } else if (kind === 'refuse') {
   console.error('ERROR: [Site] 1: Sign in to confirm; please report this issue on  https://example.org/issues')
   process.exitCode = 1
@@ -547,6 +547,7 @@ test('the material library keeps a whole video as dated pictures and only what p
   assert.equal(read(good[0]).title, '跳不动的短视频')
   // A site yt-dlp can read gives the video file itself, and the pictures come from that.
   assert.deepEqual([read(saved).state, read(saved).title, read(saved).check!.frames], ['ready', '下载的测评', 60])
+  assert.deepEqual([read(saved).author, read(saved).description], ['某 UP 主', '第一行\n第二行'], '下载的也带简介')
   assert.equal(statSync(store.video(saved)!).size, statSync(join(import.meta.dirname, 'fixtures/review.mp4')).size)
   assert.equal(store.video(good[1]), undefined, '下载不了的改为顺播，没有原片')
   assert.equal(existsSync(join(root, 'ytdlp-video.json')), false, '抖音不试下载')
@@ -588,7 +589,7 @@ test('download saves the review with the workshop browser\'s own cookies and lea
   const [saved, refused] = await Promise.all([cli('/save/'), cli('/refuse/')])
   assert.equal(saved.code, 0, saved.stderr)
   const file = join(root, 'downloads/Site-1.mp4')
-  assert.deepEqual(JSON.parse(saved.stdout), {downloaded: true, file, title: '下载的测评', duration: 12})
+  assert.deepEqual(JSON.parse(saved.stdout), {downloaded: true, file, title: '下载的测评', duration: 12, author: '某 UP 主', description: '第一行\n第二行'})
   assert.deepEqual(readFileSync(file), readFileSync(join(import.meta.dirname, 'fixtures/review.mp4')))
   const {args, jar, mode, cookies} = called('save')
   assert.deepEqual(args.slice(-2), ['--', 'https://' + host + '/save/'])

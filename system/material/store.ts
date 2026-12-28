@@ -1,10 +1,12 @@
 // 素材库在本机的样子：一条视频一个文件夹，里面是 material.json、frames/ 和能拿到时的原片，另有一页 素材库.html 供人看。
-// 只留本机，不进 Git。以后制作流程只从这里取可用的素材，不再打开视频网站。
+// 只留本机，不进 Git。制作只从这里取可用的素材，不再打开视频网站。
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { home, readJSON, sha, writeJSON } from '../workshop/files.ts'
 import { videoKey } from '../review/link.ts'
-import { original, type Checked } from './capture.ts'
+import type { Reference } from '../workshop/game.ts'
+import { original, pictures, type Checked, type Shot } from './capture.ts'
 import { page } from './page.ts'
 
 // waiting 准备中　ready 可用　failed 拿不到
@@ -16,6 +18,7 @@ export type Material = {
   // 每次取画面的结果。nextAt 之前不再试，left 是还能自动重试几次。
   tries:Try[], left:number, nextAt?:number, problem?:string,
   readyAt?:string, title?:string, author?:string, description?:string, duration?:number, every?:number, check?:Checked,
+  subtitles?:Shot['subtitles'],
 }
 
 export const materialsRoot = () => resolve(process.env.CONTENT_RSI_V4_MATERIALS_DIR || join(home,'.Content_RSI_v4/materials'))
@@ -27,6 +30,7 @@ export function openMaterials(dir = materialsRoot()) {
     .sort((a,b) => a.addedAt.localeCompare(b.addedAt) || a.id.localeCompare(b.id))
   return {
     dir, of, list,
+    get:(id:string) => existsSync(file(id)) ? readJSON<Material>(file(id)) : undefined,
     // 有原视频时给出路径。
     video(id:string) {
       const name = existsSync(of(id)) && readdirSync(of(id)).find(n => n.startsWith(original+'.'))
@@ -38,11 +42,19 @@ export function openMaterials(dir = materialsRoot()) {
     },
     // 给人看的一页，随状态更新。
     publish() {
-      const tmp = join(dir,'.页面.tmp')
+      const tmp = join(dir,'.页面-'+randomUUID())
       writeFileSync(tmp,page(dir,list()),{mode:0o600})
       renameSync(tmp,join(dir,'素材库.html'))
     },
     page:join(dir,'素材库.html'),
+    // 交给制作的东西。没有就是画面已被人移走，要重新取。
+    reference(m:Material):Reference|undefined {
+      const video = this.video(m.id), frames = join(of(m.id),'frames')
+      if (m.state!=='ready' || (!video && !(existsSync(frames) && pictures(frames).length))) return
+      const {title,author,description,duration,every,subtitles} = m
+      return {id:m.id,url:m.input.startsWith('https:') ? m.input : '',...(video ? {video} : {frames}),
+        about:{title,author,description,duration,...(video ? {} : {every}),...(subtitles?.length ? {subtitles} : {})}}
+    },
   }
 }
 export type Materials = ReturnType<typeof openMaterials>

@@ -1,4 +1,4 @@
-// 队列的运行循环。只通过现有命令 make、resume、cover、publish、status 办事，每款仍由自己的后台进程持有写锁，
+// 队列的运行循环。只通过现有命令 material get、make、resume、cover、publish、status 办事，每款仍由自己的后台进程持有写锁，
 // 队列进程退出不影响在途制作。重新启动后按条目文件和作品记录接着走，不会重做已建档的作品。
 import { spawn } from 'node:child_process'
 import { closeSync, existsSync, openSync, readFileSync } from 'node:fs'
@@ -21,6 +21,8 @@ import type { Closed, Config, Item, Memory, Outage, Pause, Store } from './store
 
 const minute = 60*1000
 const retries = 2, strikes = 3
+// 同时备几条素材。每条占一个浏览器窗口，不占制作名额。
+const fetching = 4
 // 封面没画成多半是绘制服务一时不通，隔几次再试。
 const coverWaits = [5,15,45]
 // 用量到顶后每 15 分钟、断网后每 5 分钟放一款试跑，会话跑满三分钟没再停就恢复。两种情况都会在一分钟内报错。
@@ -56,8 +58,8 @@ export const cutOff = (problem='') => offline.test(problem) ||
   /Terminal did not reach ready state|API Error: (?:Connection|Unable to connect)|UNEXPECTED_EOF_WHILE_READING|SSL_ERROR_SYSCALL|net::ERR_(?:INTERNET_DISCONNECTED|NETWORK_CHANGED|PROXY_CONNECTION_FAILED|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|TIMED_OUT|CONNECTION_\w+)/i.test(problem)
 // 只认会话自己的断线。验收报错里也会出现本机服务的 ECONNREFUSED，那是作品的问题。
 const severedTurn = (problem:string) => problem.startsWith('Claude 回合未完成') && cutOff(problem)
-// 这条视频自己的问题，换个时间也看不了。只看下载给出的原因，前半句里有视频标题。
-const itself = /；下载也没成功：.*(?:Unsupported URL|可能是直播或图文|Video unavailable|Private video|This video (?:is|has been) (?:private|unavailable|removed)|HTTP Error 404)/s
+// 这条视频自己的问题，换个时间也看不了。网页明说不存在的，和以前的版本下载时给出的原因，后者前半句里有视频标题。
+const itself = /^测评无法观看：网页提示：.*不存在|；下载也没成功：.*(?:Unsupported URL|可能是直播或图文|Video unavailable|Private video|This video (?:is|has been) (?:private|unavailable|removed)|HTTP Error 404)/s
 // 链接属于哪个网站，短链算进原网站。本地视频没有。
 const homes:Record<string,string> = {'b23.tv':'bilibili.com','youtu.be':'youtube.com','iesdouyin.com':'douyin.com'}
 export function siteOf(input:string) {
@@ -145,6 +147,8 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     if (ramp.level!==from) deps.log(stamp()+' 同时制作上限 '+from+' → '+ramp.level+'：'+ramp.history.at(-1)?.why)
     return result
   }
+  // 链接要先备成素材再制作。本地视频已经是素材，已经建档的作品也不用再备，包括更新前按链接建的。
+  const bare = (item:Item) => !item.material && siteOf(item.input)!==undefined && !ours(item)
   const busy = () => [...items.values()].filter(i => i.state==='starting' || i.state==='making')
   // 制作记录里的超时次数只增不减，比上次多就是刚出现的。
   function overran(item:Item, late:number) {
@@ -243,7 +247,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     return down
   }
 
-  // make 已经试过观看和下载。视频自己的问题直接列给人。同一网站连着三条都看不了，多半是登录、验证或限流，
+  // 素材没有取到。视频自己的问题直接列给人。同一网站连着三条都看不了，多半是登录、验证或限流，
   // 只暂缓这个网站，前面因此失败的也放回来，隔一阵试一条，看得了就接着做。
   function unseen(item:Item, problem:string) {
     const site = siteOf(item.input), closed = site ? memory.sites?.[site] : undefined, probing = closed?.probe===item.id
@@ -287,13 +291,14 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     tell(site+' 又能看了，接着做它的条目')
   }
   const closedFor = (item:Item):Closed|undefined => {
-    const site = item.state==='waiting' && memory.sites ? siteOf(item.input) : undefined
+    const site = item.state==='waiting' && bare(item) && memory.sites ? siteOf(item.input) : undefined
     return site ? memory.sites![site] : undefined
   }
 
   function again(item:Item, reason:string|undefined, free=false) {
     const problem = safeLine(reason || '制作没有完成'), state = ours(item) ? 'retry' : 'waiting'
-    if (unwatchable(problem) && !ours(item)) return unseen(item,problem)
+    // 素材已经备好，以前版本的 make 仍说看不了的，按平常的中断计次。
+    if (unwatchable(problem) && bare(item)) return unseen(item,problem)
     if (limited(problem) && !unwatchable(problem)) {
       pause('limit','模型用量到顶：'+problem)
       return save(item,{state,problem,nextAt:undefined})
@@ -320,6 +325,25 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     if (!unwatchable(problem)) strike(problem)
   }
 
+  // 第一步，备素材。不用模型，也不占制作名额。什么时候再试、要不要暂缓整个网站，都由队列定。
+  async function prepare(item:Item) {
+    save(item,{state:'preparing',nextAt:undefined,problem:undefined})
+    note(item,'开始备素材')
+    const closed = memory.sites?.[siteOf(item.input)!]
+    if (closed) { closed.probe = item.id; keep() }
+    const reply = await deps.call(['material','get',item.input],item.id+'-material')
+    if (reply.stopped) return
+    const {id,state} = (reply.out ?? {}) as {id?:string,state?:string}
+    if (state!=='ready' || !id) return again(item,state ? '测评无法观看：'+(reply.problem ?? '素材没有取到') : reply.problem)
+    note(item,'素材已备好')
+    watched(item)
+    save(item,{state:'waiting',material:id})
+    // 网站连上了，就不是断网。
+    const held = store.paused()
+    if (held?.kind==='network' && held.probe?.item===item.id) lift('network',name(item)+' 试跑连上了')
+  }
+
+  // 第二步，拿备好的素材制作。
   async function start(item:Item) {
     const resuming = ours(item)
     // 先把编号写进条目再派发。中途崩溃后沿用同一编号，最多只会建出一款。
@@ -327,8 +351,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       item.gameId = nextGameId(library,new Date(deps.now()),[...items.values()].flatMap(i => i.gameId ?? []))
     save(item,{state:'starting',startedAt:deps.now(),nextAt:undefined,problem:undefined})
     note(item,resuming ? '续办' : '开始制作')
-    const closed = resuming ? undefined : memory.sites?.[siteOf(item.input) ?? '']
-    if (closed) { closed.probe = item.id; keep() }
+    // 传给 make 的还是原链接，它从素材库里找到备好的那份。固定用以前版本的条目不认识素材编号，也能照旧做。
     // 内购的选择在加入队列时已定，两种都写明，不随 make 的默认值改变。
     const {localOnly,blind,iap,noTag} = item.options
     const reply = await deps.call(resuming ? ['resume',item.gameId!,...scope(item,true),'--detach'] :
@@ -336,10 +359,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
         ...(localOnly ? ['--local-only'] : []),...scope(item,false),...(blind ? ['--blind'] : []),iap ? '--iap' : '--no-iap',...(noTag ? ['--no-tag'] : [])],item.id+'-start',
       !resuming && item.version ? {[versionKey]:item.version} : undefined)
     if (reply.stopped) return
-    if (ours(item)) {
-      if (!resuming) watched(item)
-      return save(item,{state:'making'})
-    }
+    if (ours(item)) return save(item,{state:'making'})
     if (existsSync(dirOf(item))) {
       // 编号刚被手动制作占用，换一个重来。
       item.gameId = undefined
@@ -537,24 +557,25 @@ export function createRunner(library:string, store:Store, deps:Deps) {
         const state = !ours(item) ? 'waiting' : needsDecision(dirOf(item),readGame(dirOf(item))) ? 'retry' : 'making'
         const closed = state==='waiting' && memory.sites?.[siteOf(item.input) ?? '']
         if (closed) closed.nextAt = deps.now()
-        save(item,{state,retries:0,nextAt:undefined,problem:undefined,cover:undefined,cuts:undefined,unseen:undefined,
+        save(item,{state,...(state==='waiting' ? {material:undefined} : {}),retries:0,nextAt:undefined,problem:undefined,cover:undefined,cuts:undefined,unseen:undefined,
           publish:item.publish && {...item.publish,since:deps.now(),tries:0,stuck:undefined,fails:undefined,failedAt:undefined}})
       }
     }
   }
 
+  function lift(kind:'network'|'limit', why:string) {
+    store.unpause()
+    if (kind==='network') { memory.breaks = undefined; tell('队列恢复：'+why) }
+    else deps.log(stamp()+' 队列恢复：'+why)
+  }
   // 到时间放一款试跑，没有再停就解除暂停。因别的原因没跑成的说明不了额度或网络，换一款再试。
   function probe(p:Pause, next:Item|undefined, open:boolean) {
     const now = deps.now(), item = p.probe && items.get(p.probe.item)
     const kind = p.kind==='network' ? 'network' : 'limit'
-    const resume = (why:string) => {
-      store.unpause()
-      if (kind==='network') { memory.breaks = undefined; tell('队列恢复：'+why) }
-      else deps.log(stamp()+' 队列恢复：'+why)
-    }
+    const resume = (why:string) => lift(kind,why)
     if (item) {
-      const running = item.state==='starting' || item.state==='making'
-      // 新作要先看片再开会话，从会话开始算起。
+      const running = item.state==='preparing' || item.state==='starting' || item.state==='making'
+      // 命令还没返回，从它返回算起。
       if (running && jobs.has(item.id)) return store.pause({...p,probe:{item:item.id,at:stamp()}})
       if (running && now-Date.parse(p.probe!.at)<probeFor) return
       if (running || ['signed','covering','publishing','live','staged','done','held'].includes(item.state))
@@ -562,11 +583,11 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     }
     if (now<(p.nextAt ? Date.parse(p.nextAt) : Date.parse(p.at)+probeEvery[kind])) return
     // 没有要制作的了，剩下的是发布，直接放开，再到顶会重新暂停。
-    if (![...items.values()].some(i => i.state==='retry' || (i.state==='waiting' && !closedFor(i)))) return resume('没有等待制作的作品')
+    if (![...items.values()].some(i => i.state==='retry' || i.state==='preparing' || (i.state==='waiting' && !closedFor(i)))) return resume('没有等待制作的作品')
     if (!next || !open) return
     store.pause({...p,probe:{item:next.id,at:stamp()}})
     note(next,'试跑，看'+(kind==='network' ? '网络' : '模型用量')+'是否恢复')
-    job(next,() => start(next))
+    job(next,() => bare(next) ? prepare(next) : start(next))
   }
 
   function tick() {
@@ -576,6 +597,8 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     for (const item of all) {
       if (jobs.has(item.id)) continue
       if (item.state==='starting') save(item,{state:ours(item) ? 'making' : 'waiting'})
+      // 上一个队列进程留下的取素材命令可能还在跑，再要一次会等它的结果。
+      if (item.state==='preparing') save(item,{state:'waiting'})
       if (item.state==='making' && writer(dirOf(item))===undefined) job(item,() => settle(item))
       else if (item.state==='covering' && writer(dirOf(item))===undefined) job(item,() => settleCover(item))
       else if (item.state==='publishing' && writer(dirOf(item))===undefined) job(item,() => settlePublish(item))
@@ -605,24 +628,31 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     for (const [site,closed] of Object.entries(memory.sites ?? {})) {
       // 崩溃前没试完的重新选一条。没有条目在等这个网站了，就不用再记着。
       if (closed.probe && !jobs.has(closed.probe)) closed.probe = undefined
-      if (!all.some(i => (i.state==='waiting' || i.state==='starting') && siteOf(i.input)===site)) { delete memory.sites![site]; delete memory.misses?.[site] }
+      if (!all.some(i => (i.state==='waiting' || i.state==='preparing') && bare(i) && siteOf(i.input)===site)) { delete memory.sites![site]; delete memory.misses?.[site] }
     }
     // 续办优先。暂缓的网站到时间放一条，试得最少的先来，其余等它看成。
-    const queued = due('waiting')
-    const trial = queued.filter(i => { const c = closedFor(i); return c && !c.probe && now>=c.nextAt })
+    const queued = due('waiting'), links = queued.filter(bare)
+    const trial = links.filter(i => { const c = closedFor(i); return c && !c.probe && now>=c.nextAt })
       .sort((a,b) => (a.unseen ?? 0)-(b.unseen ?? 0))[0]
-    const next = due('retry')[0] ?? trial ?? queued.find(i => !closedFor(i))
+    const sources = [...(trial ? [trial] : []),...links.filter(i => !closedFor(i))]
+    const next = due('retry')[0] ?? queued.find(i => !bare(i))
     const g = deps.gauge(), strain = strainOf(g,config), {ramp} = memory
     const each = perGame(making.flatMap(i => using.get(i.id) ?? []))
     const room = roomFor(g.freeGB,config.memory,each,making.map(i => using.get(i.id) ?? 0))
     const waiting = !!next && !store.paused()
     const full = shift(() => observe(ramp,{strain,load:Math.max(g.load,g.lately),limit:config.load,running:making.length,waiting,room,max:config.max,now}))
-    if (!all.some(i => ['waiting','retry','starting','making'].includes(i.state) && !closedFor(i))) shift(() => rested(ramp,config.max,now))
-    memory.hold = !waiting ? undefined : full ?? (room ? undefined
+    if (!all.some(i => ['waiting','preparing','retry','starting','making'].includes(i.state) && !closedFor(i))) shift(() => rested(ramp,config.max,now))
+    const fetched = all.filter(i => i.state==='preparing').length
+    memory.hold = !waiting ? (fetched && !store.paused() ? '没有备好的素材可做，正在备 '+fetched+' 条' : undefined) : full ?? (room ? undefined
       : '可用内存 '+Math.round(g.freeGB)+' GB，留出底线和在途作品的预留后，不够再开一款（按 '+each.toFixed(1)+' GB）')
 
     const held = store.paused()
-    if (held?.kind==='limit' || held?.kind==='network') probe(held,next,!strain && room>0)
+    if (held?.kind==='limit' || held?.kind==='network') probe(held,next ?? (held.kind==='network' ? sources[0] : undefined),!strain && room>0)
+    // 模型用量到顶不影响备素材，趁这时候先备好。断网和人工暂停时不取。
+    if (!strain && (!store.paused() || store.paused()?.kind==='limit')) {
+      const open = fetching-all.filter(i => i.state==='preparing').length
+      for (const item of sources.slice(0,Math.max(0,open))) job(item,() => prepare(item))
+    }
     if (!store.paused()) {
       // 试跑成功或人工恢复后，款数一次加回。
       if (ramp.drained) shift(() => refilled(ramp,config.max,now))

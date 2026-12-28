@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { logState, readMethod, type Game } from './ledger.ts'
+import { logState, readMethod, references, type Game } from './ledger.ts'
 import { invoke, supported } from './opus.ts'
 import { untouchedFoundation } from './game.ts'
 import { foundationFor } from './ownFoundation.ts'
@@ -36,7 +36,7 @@ export function resumePoint(dir:string, g:Game) {
     // workPath refuses a missing or relocated draft. Never open a replacement.
     if (!g.prototype && g.draft) {
       const work = workPath(dir,g)
-      const touched = () => readdirSync(work).some(name=>name!==g.video && name!=='.tmp' &&
+      const touched = () => readdirSync(work).some(name=>!references(g).includes(name) && name!=='.tmp' &&
         !(g.merged && name==='loopit' && untouchedFoundation(dir,g,work)))
       if (!g.threadId && touched()) throw new Error('首轮工作区已有文件但没有会话记录，无法按原会话续作')
     }

@@ -1,6 +1,6 @@
-// Stands in for the workshop browser's broker, so make and resume can probe the review
-// without Chrome or a network. It runs in its own process, because the CLI tests call the
-// CLI synchronously, and answers each probe from a JSON file the test may rewrite.
+// Stands in for the workshop browser's broker, so make can fetch a material and an older game
+// can probe its review without Chrome or a network. It runs in its own process, because the CLI
+// tests call the CLI synchronously, and answers from a JSON file the test may rewrite.
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -37,6 +37,18 @@ net.createServer(c=>{
         const d=JSON.parse(fs.readFileSync(answer,'utf8')).download??{error:'没有找到 yt-dlp'}
         reply=d.error?{id:req.id,ok:false,error:d.error}:{id:req.id,ok:true,result:d}
       }
+      // Playing through a video leaves its pictures in a folder of the caller's.
+      if(req.op==='capture'){
+        fs.appendFileSync(answer+'.log',req.op+'\\n')
+        const {frames,delay,...a}=JSON.parse(fs.readFileSync(answer,'utf8')).capture??{error:'测评页面没有出现可播放的视频'}
+        reply={id:req.id,ok:false,error:a.error}
+        if(frames){
+          const folder=path.join(req.dir,'look-1')
+          fs.cpSync(frames,folder,{recursive:true})
+          reply={id:req.id,ok:true,result:{folder,every:0.2,subtitles:[],info:{},...a}}
+        }
+        if(delay){setTimeout(()=>c.write(JSON.stringify(reply)+'\\n'),delay);continue}
+      }
       c.write(JSON.stringify(reply)+'\\n')
     }
   })
@@ -46,7 +58,7 @@ process.stdin.on('end',()=>process.exit(0))
 `
 
 // answer is the file holding the next probe's result, or {error} for a review that cannot be watched.
-// Its download field answers make's attempt to save that review instead, which fails when left out.
+// Its download and capture fields answer the two ways to fetch a material. Both fail when left out.
 export function fakeReview(profile:string, answer:string) {
   const socket = reviewSocket(profile)
   // Windows named pipes are not filesystem entries. A file in the test's temp folder
@@ -63,6 +75,7 @@ export function fakeReview(profile:string, answer:string) {
     socket,
     probes: () => count('probe'),
     downloads: () => count('download'),
+    captures: () => count('capture'),
     stop() { child.kill(); if(process.platform!=='win32') rmSync(dirname(socket), {recursive: true, force: true}) },
   }
 }

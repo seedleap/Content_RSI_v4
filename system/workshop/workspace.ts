@@ -1,8 +1,8 @@
-import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, rmdirSync, rmSync } from 'node:fs'
+import { constants, cpSync, existsSync, lstatSync, mkdirSync, realpathSync, rmdirSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { assertDigest, home, sha } from './files.ts'
-import { logState, type Game } from './ledger.ts'
+import { logState, references, type Game } from './ledger.ts'
 
 // 草稿放在用户目录，重启和系统清理临时文件都不会带走它。目录名不透露作品和底座。
 const drafts=()=>process.env.CONTENT_RSI_V4_DRAFTS_DIR || join(process.env.HOME||homedir(),'.v4-drafts')
@@ -29,7 +29,7 @@ export function openDraft(dir:string,g:Game,prepare?:(work:string)=>void){
   mkdirSync(dirname(work),{mode:0o700})
   try {
     mkdirSync(work,{mode:0o700})
-    if(g.video)copyFileSync(join(dir,g.video),join(work,g.video),constants.COPYFILE_FICLONE)
+    for(const name of references(g))cpSync(join(dir,name),join(work,name),{recursive:true,mode:constants.COPYFILE_FICLONE})
     prepare?.(work)
   } catch(e) {
     rmSync(dirname(work),{recursive:true,force:true})

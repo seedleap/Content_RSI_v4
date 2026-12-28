@@ -6,15 +6,17 @@ import { join } from 'node:path'
 import { readJSON, writeJSON } from '../workshop/files.ts'
 import type { Ramp } from './ramp.ts'
 
-// waiting 待制作　starting 正在派发　making 制作中　retry 待续办　signed 已签收，待画封面或待发布
+// waiting 待备素材或待制作　preparing 正在备素材　starting 正在派发　making 制作中　retry 待续办　signed 已签收，待画封面或待发布
 // covering 封面绘制中　publishing 发布中　live 已双号公开　staged 仅测试号，已公开　done 仅本地，已完成　held 要人工处理　failed 制作失败　dropped 已移出队列
-export type State = 'waiting'|'starting'|'making'|'retry'|'signed'|'covering'|'publishing'|'live'|'staged'|'done'|'held'|'failed'|'dropped'
+export type State = 'waiting'|'preparing'|'starting'|'making'|'retry'|'signed'|'covering'|'publishing'|'live'|'staged'|'done'|'held'|'failed'|'dropped'
 export type Options = {localOnly?:true, stagingOnly?:true, blind?:true, iap?:true, noTag?:true}
 export type Item = {
   id:string, input:string, options:Options, addedAt:string,
   // 加入时选定的工坊版本，写作“版本:提交”。同一次加入的整批相同，开工再晚也不变。
   version?:string,
   state:State, gameId?:string, problem?:string,
+  // 链接在素材库里备好后的编号，有了才派发制作。本地视频不用备。
+  material?:string,
   // retries 已自动续办的次数，nextAt 之前不再派发。
   retries:number, nextAt?:number, startedAt?:number, signedAt?:number,
   // cuts 是还没认定断网时连着断线的次数，断线不占续办次数。unseen 是这条视频没看成的次数，满 3 次就不再试。
@@ -48,7 +50,7 @@ export type Memory = {ramp:Ramp, fails:{make:number}, hold?:string, coverAt?:num
   // 正在运行的调度器启动时的工坊版本。和主目录现行的不同，说明要重启才能用上新的调度。
   version?:string}
 
-export const unfinished = (item:Item) => ['waiting','starting','making','retry','signed','covering','publishing'].includes(item.state)
+export const unfinished = (item:Item) => ['waiting','preparing','starting','making','retry','signed','covering','publishing'].includes(item.state)
 
 export function openStore(library:string, defaults:Config) {
   const dir = join(library,'.queue'), items = join(dir,'items'), requests = join(dir,'requests')

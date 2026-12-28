@@ -5,6 +5,7 @@ import { availableParallelism } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
+import { inputOf } from '../material/index.ts'
 import { recoverLock, withLock } from '../workshop/files.ts'
 import { localVideo, reviewLink, reviewLinks } from '../workshop/game.ts'
 import { latest } from '../release/index.ts'
@@ -56,8 +57,8 @@ function add(store:Store, args:string[]) {
   const from = process.env.INIT_CWD || process.cwd()
   const listed = values.file===undefined ? [] : readFileSync(resolve(from,values.file),'utf8').split(/\r?\n/)
     .map(line => line.trim()).filter(line => line && !line.startsWith('#'))
-  const inputs = [...positionals,...listed]
-  if (!inputs.length) throw new Error('请给出测评链接或本地视频，或用 --file 指定每行一条的清单')
+  const inputs = [...positionals,...listed].map(raw => inputOf(raw))
+  if (!inputs.length) throw new Error('请给出测评链接、素材编号或本地视频，或用 --file 指定每行一条的清单')
   const rejected:{input:string, problem:string}[] = []
   const ready = inputs.flatMap(raw => {
     const {links,wrong} = reviewLinks(raw)
@@ -99,7 +100,7 @@ function report(library:string, store:Store) {
   })
   // 连着看不了而暂缓的网站，waiting 是在等它的条目数，failed 是暂缓后又没看成的次数。
   const sites = Object.entries(memory?.sites ?? {}).map(([site,{reason,failed,nextAt}]) =>
-    ({site,reason,failed,nextAt:new Date(nextAt).toISOString(),waiting:of('waiting','starting').filter(i => siteOf(i.input)===site).length}))
+    ({site,reason,failed,nextAt:new Date(nextAt).toISOString(),waiting:of('waiting','preparing').filter(i => !i.material && siteOf(i.input)===site).length}))
   const counts:Record<string,number> = {}
   for (const i of items) counts[i.state] = (counts[i.state] ?? 0)+1
   return {
@@ -109,6 +110,8 @@ function report(library:string, store:Store) {
     ...(memory?.coverAt && memory.coverAt>now ? {coverAt:new Date(memory.coverAt).toISOString()} : {}),
     level:memory?.ramp.level,...(pid && !store.paused() && memory?.hold ? {hold:memory.hold} : {}),config,machine:{freeGB:Math.round(g.freeGB),load:Math.round(g.load*10)/10},
     counts,submittedToday:items.filter(i => i.publish?.day===day(now)).length,
+    // 正在备素材的，备好后才占制作名额。
+    ...(of('preparing').length ? {preparing:of('preparing').map(i => ({item:i.id,input:i.input}))} : {}),
     making:of('starting','making').map(i => ({item:i.id,gameId:i.gameId,pid:i.gameId && writer(join(library,i.gameId)) || undefined,minutes:Math.round((now-(i.startedAt ?? now))/60000),usage:i.usage})),
     // 编号在派发前就写进条目，没有建成的不列。
     attention:of('held','failed').map(i => ({item:i.id,gameId:i.gameId && existsSync(join(library,i.gameId)) ? i.gameId : undefined,state:i.state,problem:i.problem,input:i.input,
@@ -172,7 +175,7 @@ async function ask(library:string, store:Store, op:'drop'|'retry', args:string[]
   const known = new Map(store.list().map(i => [i.id,i]))
   if (!ids.length) throw new Error('请给出队列条目号，用 queue status 查看')
   for (const id of ids) if (!known.has(id)) throw new Error('队列里没有条目 '+id)
-  const allowed = op==='drop' ? ['waiting','starting','making','retry','signed','covering','held','failed'] : ['held','failed','dropped']
+  const allowed = op==='drop' ? ['waiting','preparing','starting','making','retry','signed','covering','held','failed'] : ['held','failed','dropped']
   for (const id of ids) if (!allowed.includes(known.get(id)!.state)) throw new Error('条目 '+id+' 当前是 '+known.get(id)!.state+'，不能'+(op==='drop' ? '移出' : '重试'))
   if (stagingOnly) {
     ensureStagingOnly(store)
