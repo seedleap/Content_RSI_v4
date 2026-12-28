@@ -21,7 +21,7 @@ import { launchPaths, refreshCatalog } from './trial.ts'
 import { noRevision, revise } from './revision.ts'
 import { recommend } from './recommend/index.ts'
 import { autoTag, configureTag, queryTag, submitTag, tagOf, tagSettings } from './recommend/tag.ts'
-import { queue } from './queue/index.ts'
+import { defaultPublish, queue } from './queue/index.ts'
 import { settled, tidy } from './workshop/tidy.ts'
 import { browserDown, downloadReview, playReview, probeReview } from './review/client.ts'
 import { login, loginPage } from './review/login.ts'
@@ -79,7 +79,7 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        其余照常加入。还没做完的相同视频不重复加入。选项对整批生效
   queue run [--detach] [--max 款数] [--publish 款数] [--draw 款数] [--daily 款数|none] [--memory GB] [--load 负载]
        运行队列，也用来解除暂停和在重启后接着跑。每批先开 15 款，跑满三分钟仍有余量就加 3 款，吃紧就减，最多 30 款。
-       --publish 同时发布的款数，默认 3，最多 20。--draw 同时画封面的款数，默认 6，最多 20。--daily 每天最多发布的款数，
+       --publish 同时发布的款数，默认 ${defaultPublish}，最多 20。--draw 同时画封面的款数，默认 6，最多 20。--daily 每天最多发布的款数，
        默认不限，设过后用 none 取消。可用内存低于 --memory（默认 32）或负载超过 --load（默认核数）时
        不派新作，内存不够时封面和发布还各退回 2 款，负载高时发布减半。模型用量到顶时每 15 分钟、
        断网时每 5 分钟试跑一款，自动恢复。同一网站连续 3 条视频看不了时只暂缓这个网站，处理后再运行本命令会马上再试。

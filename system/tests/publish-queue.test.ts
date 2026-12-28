@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { queue } from '../queue/index.ts'
+import { defaultPublish, queue } from '../queue/index.ts'
 import { notify } from '../queue/notify.ts'
 import { createRunner, probeGap, type Deps } from '../queue/run.ts'
 import { openStore, type Config } from '../queue/store.ts'
@@ -29,7 +29,7 @@ type Way = 'live'|'bumpy'|'review'|'cut'|'stalled'|'game'|'held'|'dark'|'taken'
 function setup(t:TestContext, config:Partial<Config> = {}, ends:Target[] = ['staging','prod']) {
   const library = realpathSync(mkdtempSync(join(tmpdir(),'v4-publish-queue-')))
   t.after(() => rmSync(library,{recursive:true,force:true}))
-  const store = openStore(library,{max:30,publish:3,draw:6,daily:null,memory:32,load:18,...config})
+  const store = openStore(library,{max:30,publish:defaultPublish,draw:6,daily:null,memory:32,load:18,...config})
   store.ready()
   let now = Date.now(), count = 0, fresh = 0
   const calls:string[][] = [], told:string[] = [], log:string[] = [], at:number[] = []
@@ -135,23 +135,27 @@ async function down(f:Fixture, way:Way='cut') {
 
 for (const [end,way] of [['staging','cut'],['prod','stalled']] as const)
   test('one '+end+' failure slows publishing to one at a time, and every game that goes out adds one back',async t => {
-    const f = setup(t), ids = f.signed(8)
+    const f = setup(t), ids = f.signed(11)
+    const sending = () => f.states().filter(s => s==='publishing').length
     f.end = end
     f.gate = []
     await f.round()
-    assert.equal(f.sent().length,3,'平时同时发三款')
+    assert.equal(f.sent().length,5,'默认同时发五款')
     f.plan.set(ids[0],[way])
     await f.open(1)
     await f.round()
-    // 已在发的两款不打断，也不再加新的。
-    assert.deepEqual([f.sent().length,f.memory.send,f.states().filter(s => s==='publishing').length],[3,1,2])
+    // 已在发的四款不打断，直到在发数低于恢复中的上限才补位。
+    assert.deepEqual([f.sent().length,f.memory.send,sending()],[5,1,4])
     await f.open(1)
     await f.round()
-    assert.deepEqual([f.sent().length,f.memory.send],[4,2],'发成一款加一款')
+    assert.deepEqual([f.sent().length,f.memory.send,sending()],[5,2,3])
+    await f.open(1)
+    await f.round()
+    assert.deepEqual([f.sent().length,f.memory.send,sending()],[6,3,3])
     await f.open()
     await f.round()
     assert.equal(f.memory.send,undefined)
-    assert.equal(f.states().filter(s => s==='publishing').length,3,'回到三款')
+    assert.equal(sending(),5,'回到五款')
     assert.equal(f.memory.outage,undefined)
     // 当场救回来的断线同样先降速。
     f.plan.set(f.sent().at(-1)!,['bumpy'])
