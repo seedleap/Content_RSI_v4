@@ -16,10 +16,11 @@ import { logState, readGame, readMethod } from '../workshop/ledger.ts'
 import { openDraft } from '../workshop/workspace.ts'
 import { fakeHub, split } from './fake-hub.ts'
 import { fakeReview } from './fake-review.ts'
+import { putMaterial } from './material-kit.ts'
 
 const A='aa000000-0000-4000-8000-00000000000a'
 const id='game_1217_0001'
-const review='https://example.org/review/resume'
+const review='https://example.org/review/resume', link='https://example.org/review/prepared'
 const actor={model:'claude-fixture',effort:'high'}
 const html='<button>0</button><script>document.querySelector("button").onclick=e=>e.target.innerText++</script>'
 const foundation=/loopit|1214|底座|INTEGRATION|接入/i
@@ -67,6 +68,8 @@ if(step.interrupt){
   // A stand-in for the workshop browser answers the probe before round one.
   const profile=join(home,'review-profile')
   const review=fakeReview(profile,join(home,'probe.json'))
+  // make works from this material. Games built in this process keep a link of their own, as older ones do.
+  putMaterial(join(home,'materials'),link)
   const original=process.env.TMPDIR
   process.env.TMPDIR=temp
   // Drafts opened in this process land where the CLI looks for them, never in the real home.
@@ -82,7 +85,7 @@ if(step.interrupt){
     const result=spawnSync(process.execPath,['--experimental-strip-types',join(repo,'system/cli.ts'),...args],{
       cwd:home,encoding:'utf8',timeout:30000,
       env:{HOME:home,PATH:bin,TMPDIR:temp,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
-        CONTENT_RSI_V4_REVIEW_PROFILE:profile},
+        CONTENT_RSI_V4_REVIEW_PROFILE:profile,CONTENT_RSI_V4_MATERIALS_DIR:join(home,'materials')},
     })
     assert.ifError(result.error)
     return result
@@ -127,9 +130,9 @@ async function integrating(games:string) {
 for(const interrupt of ['sigint','kill'] as const){
   test('resume continues a first round stopped by '+(interrupt==='sigint'?'Ctrl+C':'a crash')+' in the same session and draft',posix,t=>{
     const f=sandbox(t)
-    f.queue([{write:{'notes.md':'half'},interrupt}])
+    f.queue([{read:['reference.json'],write:{'notes.md':'half'},interrupt}])
     const blind=interrupt==='sigint'
-    const stopped=f.run('make',review,'--id',id,'--local-only',...(blind?['--blind']:[]))
+    const stopped=f.run('make',link,'--id',id,'--local-only',...(blind?['--blind']:[]))
     if(interrupt==='kill')assert.equal(stopped.signal,'SIGKILL',stopped.stderr)
     else {
       assert.equal(stopped.status,130,stopped.stderr+stopped.stdout)
@@ -151,7 +154,7 @@ for(const interrupt of ['sigint','kill'] as const){
 
     // The resumed turn hands in the reserved loopit/, so the seal reaches a verdict
     // before integration. Everything up to that point is the production path.
-    f.queue([{read:['notes.md'],write:{'loopit/early.md':'early'},message:'继续'}])
+    f.queue([{read:['notes.md','reference/00000500.jpg'],write:{'loopit/early.md':'early'},message:'继续'}])
     const resumed=f.cli(1,'resume',id)
     assert.equal(f.pending(),0)
     const [first,next]=f.calls()
@@ -165,7 +168,13 @@ for(const interrupt of ['sigint','kill'] as const){
     for(const root of [repo,f.games])assert.ok(!inside(next.cwd,root))
     // Resuming must not leak round two into round one.
     assert.equal(developer(next),developer(first))
-    for(const call of [first,next])assert.equal(call.review?.CONTENT_RSI_V4_REVIEW_URL,review)
+    // The same draft still holds the prepared files, and no turn opens the site.
+    assert.match(first.files['reference.json']!,/测试测评/)
+    assert.equal(next.files['reference/00000500.jpg'],'frame 500')
+    for(const call of [first,next]){
+      assert.equal(call.review,undefined)
+      assert.doesNotMatch(call.prompt,/https?:/)
+    }
     assert.doesNotMatch(next.prompt,foundation)
     // Ctrl+C also closes the interactive session, which outlives its launcher otherwise.
     if(interrupt==='sigint')assert.equal(readFileSync(join(f.home,'stopped'),'utf8'),'test:'+A+'\n')

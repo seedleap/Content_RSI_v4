@@ -84,6 +84,7 @@ function setup(t:TestContext, config:Partial<Config> = {}, ends:Target[] = ['sta
         rmSync(join(dir(id),'.writer'),{force:true})
         return send(id)
       }
+      if (verb==='material') return {code:0,out:{id:'link-new',state:'ready'}}
       if (verb==='make') {
         create(library,args[1],{model:'claude-test',effort:'high'},{id:args[args.indexOf('--id')+1],queue:args[args.indexOf('--queue')+1]})
         writeJSON(join(dir(args[args.indexOf('--id')+1]),'.writer'),{pid:process.pid,token:'make'})

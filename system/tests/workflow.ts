@@ -8,7 +8,7 @@ import { checkNicknames, checkSharedScene } from './presence.ts'
 import { checkQa } from './qa.ts'
 import { repo, digestSource } from '../workshop/files.ts'
 import { cleanEnv } from '../workshop/runtime.ts'
-import { fakeReview } from './fake-review.ts'
+import { putMaterial } from './material-kit.ts'
 import { blindReport } from './probe.ts'
 
 const root=realpathSync(mkdtempSync(join(tmpdir(),'Content_RSI_v4-workflow-')))
@@ -22,8 +22,9 @@ const env={
   CONTENT_RSI_V4_EXPLORE_TOOL:join(root,'missing.py'),
   CONTENT_RSI_V4_STAGING_HOME:testHome, CONTENT_RSI_V4_PROD_HOME:officialHome, CONTENT_RSI_V4_REVIEW_WAIT_MS:'0',
   CONTENT_RSI_V4_ROOM_CHECK:join(root,'check-room.cjs'), CONTENT_RSI_V4_DOCK_CHECK:join(root,'local-publisher.mjs'),
-  // The mock sessions stand in for the viewer and only check its binding. A stand-in broker answers make's probe.
-  CONTENT_RSI_V4_REVIEW_PROFILE:join(root,'review-profile'),
+  // The link is already a material, as the first step leaves it. Nothing may start a browser after that.
+  CONTENT_RSI_V4_REVIEW_CHROME:join(root,'no-chrome'),
+  CONTENT_RSI_V4_MATERIALS_DIR:join(root,'materials'),
   CONTENT_RSI_V4_QUEUE_TICK_MS:'300',
 }
 function installMocks(){
@@ -226,8 +227,10 @@ async function single(){
   assert.ok(game.acceptance.tool.includes('未登录分享页的启动、同房、互见和操作'))
   assert.ok(game.acceptance.tool.includes('双端独立进入同一房间'))
   const events=readFileSync(join(home,'runs',ledger(gameId).run.runId,'events.jsonl'),'utf8')
-  // Frames seen before the crash count toward round one's viewing record.
-  assert.match(events,/首轮看到测评画面 2 张，连续播放 0:00 \/ 全长 0:12/)
+  // Round one worked from the prepared pictures and nothing went back to the site.
+  assert.doesNotMatch(events,/看到测评画面/)
+  assert.ok(!existsSync(join(home,'runs',ledger(gameId).run.runId,'review.jsonl')))
+  assert.deepEqual(ledger(gameId).material.files,['reference','reference.json'])
   assert.match(events,/盲玩报告已保存，交给原会话处理/)
   assert.match(events,/原会话按盲玩反馈改动了作品，接着验收/)
   assert.equal(game.blind.status,'played')
@@ -357,16 +360,14 @@ function merged(){
 
 // 不带参数时三段依次运行，也可以只跑 single、merged 或 queue。
 const only=process.argv[2]
-let viewer:{stop:()=>void}|undefined
 try{
   assert.ok([undefined,'single','merged','queue'].includes(only))
   mkdirSync(games)
   installMocks()
-  viewer=fakeReview(env.CONTENT_RSI_V4_REVIEW_PROFILE,join(root,'probe.json'))
+  putMaterial(join(root,'materials'),review)
   if(!only || only==='single')await single()
   if(!only || only==='merged')merged()
   if(!only || only==='queue')await queued()
 }finally{
-  viewer?.stop()
   rmSync(root,{recursive:true,force:true})
 }

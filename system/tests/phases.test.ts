@@ -2,16 +2,18 @@
 // launcher. A fake hub in a temporary home is the only thing that can run. It records
 // what each round can observe: arguments, environment, prompt and workspace.
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { test, type TestContext } from 'node:test'
+import { openMaterials } from '../material/store.ts'
 import { digestSource, gamePath, repo } from '../workshop/files.ts'
 import { create } from '../workshop/game.ts'
 import { readGame, readMethod } from '../workshop/ledger.ts'
 import { invoke } from '../workshop/opus.ts'
 import { runTurns } from '../workshop/produce.ts'
 import { boundary, fakeHub, split } from './fake-hub.ts'
+import { putMaterial } from './material-kit.ts'
 
 const A='aa000000-0000-4000-8000-000000000001'
 const B='bb000000-0000-4000-8000-000000000002'
@@ -170,6 +172,37 @@ test('round one sees only the review, round two only the prototype and foundatio
   assert.equal(readFileSync(join(dir,'current','NOTES.md'),'utf8'),'repaired')
   assert.equal(readGame(dir).draft,undefined)
   assert.ok(!existsSync(dirname(first.cwd)))
+})
+
+// Douyin gives pictures only. They stand in for the link in round one and stay out of the game.
+test('a prepared material sits in the first workspace as files and never reaches the prototype',posix,async t=>{
+  const f=fixture(t), link='https://www.douyin.com/video/7687137164085206122'
+  const materials=join(f.root,'materials'), store=openMaterials(materials)
+  putMaterial(materials,link,{title:'小狗游泳',description:'第一次下水'})
+  const from=store.reference(store.list()[0])!
+  const g=create(f.games,from,actor,{id:'game_1217_0001'}), dir=gamePath(f.games,g.gameId)
+  assert.deepEqual([g.url,g.material],['',{id:'douyin-7687137164085206122',url:link,files:['reference','reference.json']}])
+  // 作品自己存了一份，素材库清掉也能接着做。
+  rmSync(materials,{recursive:true})
+  f.queue([
+    {thread:A,write:{'index.html':html('甲')},read:['reference/00000500.jpg','reference.json']},
+    {write:{'loopit/NOTES.md':'integrated'}},
+  ])
+  await runTurns(dir,g,signal,()=>{},invoke,async()=>verified)
+  const [first,second]=f.calls()
+  for(const call of [first,second])common(call,[g.gameId,f.games,link])
+  assert.deepEqual(first.tree,['reference.json','reference/00000000.jpg','reference/00000500.jpg','reference/00001000.jpg'])
+  assert.equal(first.files['reference/00000500.jpg'],'frame 500')
+  assert.deepEqual(JSON.parse(first.files['reference.json']),{title:'小狗游泳',description:'第一次下水',duration:1.2,every:0.5})
+  assert.equal(request(first),template('create').replace(/^.*\{\{review_url\}\}.*$/m,
+    '参考当前目录下 reference/ 里的视频画面，它们从头到尾按时间排好，文件名是毫秒，没有声音。标题和简介在 reference.json。'))
+  for(const call of [first,second])assert.equal(call.review,undefined,'不给网页观看命令')
+  assert.ok(!second.tree.some(file=>file.startsWith('reference')))
+  assert.deepEqual(readdirSync(join(dir,'prototype')),['index.html'])
+  assert.ok(existsSync(join(dir,'reference/00001000.jpg')))
+  const file=join(dir,'game.json'), saved=JSON.parse(readFileSync(file,'utf8'))
+  writeFileSync(file,JSON.stringify({...saved,material:{...saved.material,files:['../reference']}}))
+  assert.throws(()=>readGame(dir),/素材档案不匹配/)
 })
 
 test('a merged production builds on the foundation in one isolated round, then only checks and repairs',posix,async t=>{

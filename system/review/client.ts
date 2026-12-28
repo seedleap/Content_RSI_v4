@@ -120,7 +120,10 @@ type LookOptions = {profile?:string, signal?:AbortSignal}
 async function look<T>(op:'probe'|'play'|'download'|'capture', url:string, timeout:number, opts:LookOptions, extra:object = {}) {
   const profile = opts.profile ?? reviewProfile()
   const client = await ensureBroker(reviewSocket(profile), profile, opts.signal)
-  try { return await client.request<T>(op, {url, ...extra}, timeout) } finally { client.close() }
+  try { return await client.request<T>(op, {url, ...extra}, timeout) } catch (e) {
+    // Every workshop version shares one broker, and a newer look may meet one that started earlier.
+    throw (e as Error).message === '未知操作' ? new Error('工坊浏览器后台还是更新前启动的，等没有制作在观看、空闲 5 分钟后再试') : e
+  } finally { client.close() }
 }
 
 // login needs the profile to itself: an idle broker closes its Chrome and exits, a busy one refuses.

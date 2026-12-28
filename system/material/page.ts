@@ -10,7 +10,7 @@ const clock = (t:number) => Math.floor(t/60)+':'+String(Math.floor(t%60)).padSta
 export const spread = <T>(all:T[], n:number) => all.length<=n ? all : Array.from({length:n},(_,i) => all[Math.round(i*(all.length-1)/(n-1))])
 
 function row(dir:string, m:Material) {
-  const frames = join(dir,m.id,'frames'), shots = m.state==='ready' ? spread(pictures(frames),12) : []
+  const frames = join(dir,m.id,'frames'), shots = m.state==='ready' && existsSync(frames) ? spread(pictures(frames),12) : []
   const image = (src:string, note:string) => `<a href="${src}"><img loading="lazy" src="${src}" alt="${note}"><span>${note}</span></a>`
   const film = m.state==='ready' && readdirSync(join(dir,m.id)).find(name => name.startsWith(original+'.'))
   const link = m.input.startsWith('https:') ? `<a href="${safe(m.input)}">来源网页</a>` : safe(m.input)

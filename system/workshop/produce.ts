@@ -109,7 +109,7 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
     if(label===resumed&&!g.threadId)throw new Error('缺少原会话，无法续作')
     const request=override??prompt
     const response=await engine({cwd:work,actor,phase,thread:g.threadId,resumed:label===resumed,merged:g.merged,
-      review:g.video ? undefined : {url:g.url,record:viewing},
+      review:g.url ? {url:g.url,record:viewing} : undefined,sourced:!!g.material,
       prompt:label===resumed?continuation(request):request,
       signal,log:record,onThread:id=>{
         bind(g,id)
@@ -165,11 +165,11 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
       if(!g.prototype){
         if(!g.draft)openDraft(dir,g,g.merged?work=>addFoundation(dir,g,work):undefined)
         if(!finished(dir,g,'create')){
-          if(!g.video)appendFileSync(viewing,'',{mode:0o600})
+          if(g.url)appendFileSync(viewing,'',{mode:0o600})
           await turn('create')
         }
         // Judge the stored record, so a stop right after the turn cannot skip the verdict.
-        if(!g.video)sawReview(viewing,record)
+        if(g.url)sawReview(viewing,record)
         savePrototype(dir,g)
       }
       integrate(dir,g)

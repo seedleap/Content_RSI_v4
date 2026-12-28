@@ -20,7 +20,10 @@ export type Evidence = ({core:'verified', action:string, steps:number} | {core:'
 // 精简前签收的证据另带双指结果，原样保留，status 按当时的范围列出。
 type Legacy = {touch?:'combo'|'single'}
 export type Game = {
-  schemaVersion:1, gameId:string, title:string, url:string, video?:string,
+  schemaVersion:1, gameId:string, title:string,
+  // 三种来源只有一种。material 是链接在素材库里备好的那份，files 是随作品存下、放进首轮工作区的文件，url 只作记录。
+  // video 是直接给的本地视频。url 不为空的是以前按链接制作的，会话自己打开网页观看，续作照旧。
+  url:string, video?:string, material?:{id:string,url:string,files:string[]},
   createdAt:string, updatedAt:string, threadId?:string, draft?:string, localOnly?:boolean,
   // true 只发测试号，由 --staging-only 写入。false 表示用户已用 publish --prod 明确转正式号。没有这个字段的照旧双号发布。
   stagingOnly?:boolean,
@@ -48,6 +51,8 @@ export type Game = {
   queue?:string,
   blind?:BlindRecord
 }
+// 首轮工作区里由工坊放入的参考文件，不算作品，封存前移走。
+export const references = (g:Game)=>g.material?.files ?? (g.video ? [g.video] : [])
 export const now = ()=>new Date().toISOString()
 // 只记录建档时用的是哪一版验收，便于追溯。验收更新后，在途作品照常续作，按当前验收核对。
 export function checkHash(){
@@ -97,6 +102,9 @@ export function readGame(dir:string) {
     typeof g.run?.runId!=='string' || !/^[a-z0-9][a-z0-9_-]{0,127}$/i.test(g.run.runId)) throw new Error('游戏档案不匹配')
   if(g.video!==undefined && (g.url!=='' || !/^reference\.(mov|mp4|webm|m4v|mkv|avi)$/.test(g.video)))
     throw new Error('本地视频档案不匹配')
+  if(g.material!==undefined && (g.url!=='' || g.video!==undefined || !Array.isArray(g.material.files) || !g.material.files.length ||
+    g.material.files.some(name=>!/^reference(\.(mov|mp4|webm|m4v|mkv|avi|json))?$/.test(name))))
+    throw new Error('素材档案不匹配')
   return g
 }
 

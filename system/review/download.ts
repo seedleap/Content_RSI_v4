@@ -8,7 +8,7 @@ import { run } from '../workshop/runtime.ts'
 import { reviewBrowserEnv } from './cdp.ts'
 
 export type Cookie = {name:string, value:string, domain:string, path:string, secure:boolean, httpOnly:boolean, expires:number}
-export type Download = {file:string, title?:string, duration?:number}
+export type Download = {file:string, title?:string, duration?:number, author?:string, description?:string}
 
 // Netscape format, the one yt-dlp reads. A session cookie has expiry 0.
 export const cookieFile = (cookies:Cookie[]) => '# Netscape HTTP Cookie File\n' + cookies
@@ -27,13 +27,14 @@ export async function download(url:string, cookies:Cookie[], dir:string, signal:
       // YouTube needs a JavaScript runtime, and the one running the workshop is always there.
       '--js-runtimes', 'node:' + process.execPath, '--socket-timeout', '20', '--match-filters', '!is_live',
       '-f', 'bv*+ba/b/bv*', '-S', 'res:1080,vcodec:h264', '--merge-output-format', 'mp4', '--remux-video', 'mp4',
-      '--restrict-filenames', '-o', '%(extractor)s-%(id)s.%(ext)s', '--print', 'after_move:%(.{title,duration,filepath})j', '--', url],
+      '--restrict-filenames', '-o', '%(extractor)s-%(id)s.%(ext)s', '--print', 'after_move:%(.{title,duration,uploader,description,filepath})j', '--', url],
     dir, signal, line => { if (line.startsWith('{')) last = line }, {env: reviewBrowserEnv(), error: () => {}, timeout: 55 * 60 * 1000})
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('没有找到 yt-dlp，请先按 README 的「看不了时改用下载」安装')
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('没有找到 yt-dlp，请先按 README 的「下载原视频」安装')
     throw new Error((e as Error).message.replace(/[;,.]?\s*please report this issue[\s\S]*$/i, ''))
   } finally { rmSync(temp, {recursive: true, force: true}) }
   if (!last) throw new Error('没有下载到视频，可能是直播或图文')
-  const {title, duration, filepath} = JSON.parse(last)
-  return {file: filepath, title: title ?? undefined, duration: duration ?? undefined}
+  const {title, duration, uploader, description, filepath} = JSON.parse(last)
+  return {file: filepath, title: title ?? undefined, duration: duration ?? undefined,
+    ...(uploader ? {author: uploader} : {}), ...(description ? {description: String(description).slice(0, 3000)} : {})}
 }

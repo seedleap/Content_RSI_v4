@@ -1,8 +1,8 @@
-import { constants, copyFileSync, realpathSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs'
+import { constants, copyFileSync, cpSync, realpathSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { assertDigest, copySource, digestSource, nextGameId, validGame, version } from './files.ts'
-import { checkHash, beginRun, logState, now, readMethod, accept, type Actor, type Evidence, type Game } from './ledger.ts'
+import { dirname, extname, join } from 'node:path'
+import { assertDigest, copySource, digestSource, nextGameId, validGame, version, writeJSON } from './files.ts'
+import { checkHash, beginRun, logState, now, readMethod, references, accept, type Actor, type Evidence, type Game } from './ledger.ts'
 import { installBase, restorePinned } from './foundation.ts'
 import { foundationFor, keepFoundation } from './ownFoundation.ts'
 import { audit, verify, verifyShare, verifyShop } from './check.ts'
@@ -60,9 +60,13 @@ export function bind(g:Game, id?:string){
   g.threadId=id
 }
 
+// 素材库备好的一条。能下载的给原视频，抖音这类只能顺播的给按时间排好的画面。about 是标题、简介这些网页上的信息。
+export type Reference = {id:string, url:string, video?:string, frames?:string, about:object}
+
 // blind 在接入后盲玩一次，仅 make --blind 开启。选择和提示词都随方法记录固定，后台制作与续作照此执行。
-export function create(root:string,link:string,actor:Actor,opts:{id?:string,localOnly?:boolean,stagingOnly?:boolean,card?:string,blind?:boolean,iap?:boolean,queue?:string,merged?:boolean,noTag?:boolean}={}){
-  const video=localVideo(link), url=video?'':reviewLink(link)
+export function create(root:string,from:string|Reference,actor:Actor,opts:{id?:string,localOnly?:boolean,stagingOnly?:boolean,card?:string,blind?:boolean,iap?:boolean,queue?:string,merged?:boolean,noTag?:boolean}={}){
+  const link=typeof from==='string'?from:undefined, material=typeof from==='string'?undefined:from
+  const video=link===undefined?undefined:localVideo(link), url=link===undefined||video?'':reviewLink(link)
   mkdirSync(root,{recursive:true})
   const at=now(), gameId=opts.id??nextGameId(root,new Date(at))
   if(!validGame.test(gameId))throw new Error('无效的游戏编号')
@@ -73,8 +77,15 @@ export function create(root:string,link:string,actor:Actor,opts:{id?:string,loca
     const g:Game={schemaVersion:1,gameId,title:gameId,url,localOnly:opts.localOnly,createdAt:at,updatedAt:at,status:'creating',
       run:beginRun(temp,actor,{blind:opts.blind,merged:opts.merged})}
     if(video){
-      copyFileSync(link,join(temp,video),constants.COPYFILE_FICLONE)
+      copyFileSync(link!,join(temp,video),constants.COPYFILE_FICLONE)
       g.video=video
+    }
+    // 作品自己存一份，之后不再依赖素材库和网站。
+    if(material){
+      const name=material.video ? 'reference'+extname(material.video).toLowerCase() : 'reference'
+      cpSync(material.video??material.frames!,join(temp,name),{recursive:true,mode:constants.COPYFILE_FICLONE})
+      writeJSON(join(temp,'reference.json'),material.about)
+      g.material={id:material.id,url:material.url,files:[name,'reference.json']}
     }
     if(opts.localOnly===true)g.pendingLocalMake=g.run.runId
     if(opts.stagingOnly)g.stagingOnly=true
@@ -105,8 +116,11 @@ export function instructions(dir:string,g:Game){
     if(g.prototype || g.current)throw new Error('原型已封存，首轮不能重开')
     if(method.create.split('{{review_url}}').length!==2)
       throw new Error('首轮提示词必须且只能包含一个测评链接占位符')
-    const prompt=g.video
-      ? method.create.replace(/^.*\{\{review_url\}\}.*$/m,'参考当前目录下的 '+g.video+' 视频。')
+    const files=references(g)
+    const prompt=files.length
+      ? method.create.replace(/^.*\{\{review_url\}\}.*$/m,files[0]==='reference'
+        ? '参考当前目录下 reference/ 里的视频画面，它们从头到尾按时间排好，文件名是毫秒，没有声音。标题和简介在 reference.json。'
+        : '参考当前目录下的 '+files[0]+' 视频'+(files[1] ? '，标题和简介在 '+files[1] : '')+'。')
       : method.create.replace('{{review_url}}',()=>g.url)
     return {phase,work:workPath(dir,g),prompt:g.merged?prompt+extra():prompt,actor}
   }
@@ -151,7 +165,7 @@ export function savePrototype(dir:string,g:Game) {
   try{
     const draft=workPath(dir,g)
     // The input copy in the draft is not a prototype asset. The private original is outside the source tree.
-    if(g.video)rmSync(join(draft,g.video),{force:true})
+    for(const name of references(g))rmSync(join(draft,name),{recursive:true,force:true})
     copySource(draft,tmp)
     checkPrototype(tmp,g.merged)
     const digest=digestSource(tmp)

@@ -9,7 +9,7 @@ import { test, type TestContext } from 'node:test'
 import { repo } from '../workshop/files.ts'
 import { progress, writer } from '../workshop/progress.ts'
 import { fakeHub } from './fake-hub.ts'
-import { fakeReview } from './fake-review.ts'
+import { putMaterial } from './material-kit.ts'
 
 // make/resume --detach 和 wait。会话是替身：每个回合停在闸门前，测试放行后才结束，
 // 以此模拟长时间的制作。盲玩需要 pnpm，沙盒里没有，开启盲玩的作品续作会在那里按本机环境问题停下。
@@ -22,10 +22,9 @@ function sandbox(t:TestContext) {
   const games=join(home,'games'), game=join(games,id), room=join(home,'check-room.mjs')
   mkdirSync(games)
   writeFileSync(room,"console.log('TWO-PLAYER CHECK PASSED')")
-  const profile=join(home,'review-profile')
-  const review=fakeReview(profile,join(home,'probe.json'))
+  putMaterial(join(home,'materials'),url)
   const env:Record<string,string>={HOME:home,PATH:home,TMPDIR:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
-    CONTENT_RSI_V4_REVIEW_PROFILE:profile}
+    CONTENT_RSI_V4_MATERIALS_DIR:join(home,'materials')}
   fakeHub(home,`
 fs.appendFileSync(home+'/calls',args[0]+'\\n')
 const turn = fs.readFileSync(home+'/calls','utf8').trim().split('\\n').length
@@ -43,7 +42,6 @@ const gate = home+'/go-'+turn
   const pids:number[]=[]
   t.after(()=>{
     for (const pid of pids) try { process.kill(pid,'SIGKILL') } catch { /* 已退出 */ }
-    review.stop()
     rmSync(home,{recursive:true,force:true})
   })
   const node=(args:string[])=>['--experimental-strip-types',cliFile,...args]

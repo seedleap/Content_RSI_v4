@@ -12,12 +12,13 @@ import type { Gauge } from '../queue/gauge.ts'
 import { defaultPublish, queue } from '../queue/index.ts'
 import { createRunner, cutOff, day, lanes, limited, siteOf, timings, type Deps } from '../queue/run.ts'
 import { openStore, type Config } from '../queue/store.ts'
+import { idOf } from '../material/store.ts'
 import { nextGameId, readJSON, repo, writeJSON } from '../workshop/files.ts'
 import { create } from '../workshop/game.ts'
 import { logState, readGame } from '../workshop/ledger.ts'
 import { writer } from '../workshop/progress.ts'
 import { fakeHub } from './fake-hub.ts'
-import { fakeReview } from './fake-review.ts'
+import { putMaterial } from './material-kit.ts'
 
 const minute = 60*1000
 const link = (n:number) => 'https://example.org/review/'+n
@@ -36,8 +37,10 @@ function setup(t:TestContext, config:Partial<Config> = {}) {
   // 每款作品下一次 status 的结果，由用例设定。
   const status = new Map<string,object>()
   // 替身命令。用例可以换掉某一步的行为。
-  type Done = {code:number,problem?:string,stopped?:true}
+  type Done = {code:number,problem?:string,stopped?:true,out?:object}
   const act = {
+    // 第一步，备素材。
+    material(args:string[]):Done|Promise<Done> { return {code:0,out:{id:'link-'+args[2].split('/').at(-1),state:'ready'}} },
     make(args:string[]):{code:number,problem?:string} {
       const at = (name:string) => args[args.indexOf(name)+1]
       create(library,args[1],actor,{id:at('--id'),queue:at('--queue'),localOnly:args.includes('--local-only'),stagingOnly:args.includes('--staging-only')})
@@ -67,7 +70,13 @@ function setup(t:TestContext, config:Partial<Config> = {}) {
     library,store,machine,calls,log,told,env,act,status,dir,busy,deps,
     get runner() { return runner },
     get now() { return now },
-    add:(count:number, options={}) => { for (let n=0; n<count; n++) store.add(link(store.list().length+1),options,new Date().toISOString()) },
+    // 素材已经备好的条目，只看第二步的调度。
+    add:(count:number, options={}) => { for (let n=0; n<count; n++) {
+      const item = store.add(link(store.list().length+1),options,new Date().toISOString())
+      store.save({...item,material:'link-'+item.id})
+    } },
+    // 刚加入的链接，要先备素材。
+    links:(...inputs:string[]) => inputs.map(input => store.add(input,{},new Date().toISOString()).id),
     // 走一轮并等派出的命令返回。
     async tick(ms=15000) { now += ms; runner.tick(); await runner.idle() },
     async ticks(count:number, ms?:number) { for (let n=0; n<count; n++) await f.tick(ms) },
@@ -271,23 +280,91 @@ test('a usage limit pauses the queue without spending retries, and a reboot does
   assert.equal(f.did('resume').length,2)
 })
 
-test('videos that can neither be watched nor downloaded are listed at once while the rest go on',async t => {
+const missing = {code:1,problem:'网页提示：你要观看的视频不存在',out:{id:'x',state:'failed'}}
+test('links are turned into materials first, four at a time, without taking a place from games',async t => {
+  const f = setup(t,{max:2})
+  f.links(...[1,2,3,4,5,6].map(link))
+  const waiting:(() => void)[] = []
+  f.act.material = args => new Promise(done => waiting.push(() => done({code:0,out:{id:args[2],state:'ready'}})))
+  const step = async () => { f.runner.tick(); await sleep(0) }
+  await step(); await step()
+  assert.deepEqual(f.states(),['preparing','preparing','preparing','preparing','waiting','waiting'])
+  assert.deepEqual(f.did('material')[0],['material','get',link(1)])
+  assert.match(f.runner.memory.hold!,/没有备好的素材可做，正在备 4 条/)
+  assert.equal(f.did('make').length,0,'没备好的不做')
+  // 备好一条就能开工，make 拿到的还是原链接。空出来的位置接着备下一条。
+  waiting[1](); await sleep(0)
+  await step()
+  assert.deepEqual(f.states(),['preparing','making','preparing','preparing','preparing','waiting'])
+  assert.equal(f.did('make')[0][1],link(2))
+  const status = await queue(f.library,['status'],new AbortController().signal,() => {}) as any
+  assert.deepEqual(status.preparing.map((p:any) => p.item),['0001','0003','0004','0005'])
+  // 队列重启后再要一次，由 material get 等上一次的结果。
+  f.restart()
+  f.act.material = args => ({code:0,out:{id:args[2],state:'ready'}})
+  await f.ticks(3)
+  assert.deepEqual(new Set(f.states()),new Set(['making','waiting']))
+  assert.ok(f.store.list().every(i => i.material),'两款在做时，其余素材也提前备好')
+  assert.equal(f.did('make').length,2)
+})
+
+test('materials are still prepared while the model is used up, not while a person has paused the queue',async t => {
   const f = setup(t)
-  f.add(5)
-  const make = f.act.make
-  const problem = '测评无法观看：视频不见了；下载也没成功：yt-dlp 退出 1 ERROR: [youtube] x: Video unavailable'
-  f.act.make = args => args[1]===link(5) ? make(args) : {code:1,problem}
+  f.links(link(1),link(2))
+  f.store.pause({at:new Date().toISOString(),kind:'user',reason:'人工暂停'})
+  await f.ticks(2)
+  assert.equal(f.calls.length,0)
+  f.store.pause({at:new Date(f.now).toISOString(),kind:'limit',reason:'用量',nextAt:new Date(f.now+60*minute).toISOString()})
+  await f.ticks(2)
+  assert.deepEqual([f.did('material').length,f.did('make').length],[2,0])
+  assert.equal(f.store.paused()?.kind,'limit')
+})
+
+test('a workshop version that still opens the link itself is not asked for ever',async t => {
+  const f = setup(t)
+  f.links(link(1))
+  f.act.make = () => ({code:1,problem:cookies})
+  await f.ticks(30,11*minute)
+  assert.deepEqual([f.item(1).state,f.did('material').length,f.did('make').length],['failed',1,3])
+  // 人工重试时重新备一次。
+  f.store.request({op:'retry',item:'0001'})
+  await f.tick()
+  assert.equal(f.did('material').length,2)
+})
+
+test('games made from a link before the update go on as they were, without a material',async t => {
+  const f = setup(t)
+  f.add(2)
+  await f.ticks(2)
+  // 更新前的条目没有素材编号。
+  for (const n of [1,2]) { const {material:_,...old} = f.item(n); f.store.save(old) }
+  f.restart()
+  f.end(1,stopped('测评无法观看：测评页面没有出现可播放的视频'))
+  f.end(2,stopped(offline))
+  await f.tick()
+  assert.deepEqual([f.states(),f.item(1).retries],[['retry','retry'],1])
+  await f.ticks(2,6*minute)
+  assert.deepEqual(f.states(),['making','making'])
+  assert.deepEqual([f.did('resume').length,f.did('material').length,f.did('make').length],[2,0,2])
+})
+
+test('videos that do not exist are listed at once while the rest go on',async t => {
+  const f = setup(t)
+  f.links(...[1,2,3,4,5].map(link))
+  const {material} = f.act
+  f.act.material = args => args[2]===link(5) ? material(args) : missing
   await f.ticks(8,3*minute)
   assert.deepEqual(f.states(),['failed','failed','failed','failed','making'])
-  assert.equal(f.did('make').length,5,'不反复访问网站')
-  assert.equal(f.item(1).problem,problem)
+  assert.deepEqual([f.did('material').length,f.did('make').length],[5,1],'不反复访问网站，也不新建作品')
+  assert.equal(f.item(1).problem,'测评无法观看：网页提示：你要观看的视频不存在')
   assert.equal(f.store.paused(),undefined,'不算连续失败')
-  assert.deepEqual(f.runner.memory.sites,undefined,'视频自己的问题，不怪网站')
+  assert.equal(f.runner.memory.sites,undefined,'视频自己的问题，不怪网站')
 })
 
 const offline = 'Claude 回合未完成 Terminal did not reach ready state'
 const reset = 'Claude 回合未完成 API Error: Connection dropped (ECONNRESET). Check the proxy set in https_proxy, then try again.'
 const ssl = (site:string) => '测评无法观看：测评页面没有出现可播放的视频：'+site+'；下载也没成功：yt-dlp 退出 1 ERROR: [youtube] x: Unable to download API page: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol'
+const down = 'Chrome: net::ERR_CONNECTION_RESET'
 const cookies = '测评无法观看：测评页面没有出现可播放的视频：直播回放 - 抖音；下载也没成功：yt-dlp 退出 1 ERROR: [Douyin] 77: Fresh cookies (not necessarily logged in) are needed'
 
 test('a broken connection is told apart from a game or video of its own fault, and links are grouped by site',() => {
@@ -379,29 +456,31 @@ test('the last game of a batch waits out a dead network as well',async t => {
 })
 
 test('videos from two sites that cannot be reached mean the network is down, and none of them is given up',async t => {
-  const f = setup(t), make = f.act.make
-  for (const input of ['https://www.youtube.com/watch?v=1','https://www.youtube.com/watch?v=2','https://www.tiktok.com/@a/video/3','https://www.youtube.com/watch?v=4']) f.store.add(input,{},new Date().toISOString())
-  f.act.make = () => ({code:1,problem:ssl('x')})
+  const f = setup(t), {material} = f.act
+  f.links('https://www.youtube.com/watch?v=1','https://www.youtube.com/watch?v=2','https://www.tiktok.com/@a/video/3','https://www.youtube.com/watch?v=4')
+  f.act.material = () => ({code:1,problem:down,out:{id:'x',state:'waiting'}})
   await f.ticks(3)
   assert.equal(f.store.paused()?.kind,'network')
   assert.deepEqual(new Set(f.states()),new Set(['waiting']))
   await f.ticks(4,5*minute)
   assert.equal(f.store.paused()?.kind,'network')
-  f.act.make = make
+  f.act.material = material
   await f.ticks(3,5*minute)
   await f.ticks(8)
   assert.deepEqual([f.store.paused(),f.states()],[undefined,['making','making','making','making']])
 })
 
-test('three videos in a row from one site hold only that site, which is tried again until one can be watched',async t => {
-  const f = setup(t), make = f.act.make
-  for (let n=1; n<=6; n++) f.store.add('https://www.douyin.com/video/'+n,{},new Date().toISOString())
-  f.add(2)
+const wall = {code:1,problem:'测评页面没有出现可播放的视频：验证码中间页',out:{id:'x',state:'waiting'}}
+test('three videos in a row from one site hold only that site, which is tried again until one can be fetched',async t => {
+  const f = setup(t), {material} = f.act, douyin = (n:number) => 'https://www.douyin.com/video/'+n
+  f.links(...[1,2,3,4,5,6].map(douyin),link(7),link(8))
+  // 同一网站已经备好素材的，暂缓时照常做。
+  f.store.save({...f.store.add(douyin(9),{},new Date().toISOString()),material:'douyin-9'})
   let blocked = true
-  f.act.make = args => blocked && args[1].includes('douyin') ? {code:1,problem:cookies} : make(args)
+  f.act.material = args => blocked && args[2].includes('douyin') ? wall : material(args)
   await f.ticks(5)
-  assert.deepEqual(f.states(),['waiting','waiting','waiting','waiting','waiting','waiting','making','making'],'其他网站照常，先失败的也放回来')
-  assert.equal(f.did('make').length,5)
+  assert.deepEqual(f.states(),['waiting','waiting','waiting','waiting','waiting','waiting','making','making','making'],'其他网站照常，先失败的也放回来')
+  assert.deepEqual([f.did('material').length,f.did('make').length],[6,3],'第一轮四条一起取，之后不再碰这个网站')
   assert.equal(f.told.length,1)
   assert.match(f.told[0],/^douyin\.com 连续 3 条视频看不了/)
   assert.equal(f.store.paused(),undefined)
@@ -410,47 +489,47 @@ test('three videos in a row from one site hold only that site, which is tried ag
   assert.deepEqual((await status()).attention,[])
   // 到时间只试一条，挑试得最少的。
   await f.ticks(4,3*minute)
-  assert.equal(f.did('make').length,5)
+  assert.equal(f.did('material').length,6)
   await f.ticks(3,2*minute)
-  assert.equal(f.did('make').length,6)
-  assert.equal(f.did('make').at(-1)![1],'https://www.douyin.com/video/4')
+  assert.equal(f.did('material').length,7)
+  assert.equal(f.did('material').at(-1)![2],douyin(5))
   assert.equal(f.runner.memory.sites!['douyin.com'].failed,1)
-  // 重启后接着等。登录后 queue run 会发来 probe，马上再试，看成一条就全部接着做。
+  // 重启后接着等。登录后 queue run 会发来 probe，马上再试，取到一条就全部接着做。
   f.restart()
   await f.tick(minute)
-  assert.equal(f.did('make').length,6)
+  assert.equal(f.did('material').length,7)
   blocked = false
   f.store.request({op:'probe'})
   await f.tick()
-  assert.equal(f.did('make').length,7)
+  assert.equal(f.did('material').length,8)
   assert.deepEqual([f.runner.memory.sites,f.told.at(-1)],[{},'douyin.com 又能看了，接着做它的条目'])
   await f.tick(16*minute)
-  await f.ticks(6)
+  await f.ticks(8)
   assert.deepEqual(new Set(f.states()),new Set(['making']))
   assert.equal((await status()).sites,undefined)
 })
 
-test('a video that cannot be watched three times is given up, and a held site leaves nothing behind',async t => {
+test('a video that cannot be fetched three times is given up, and a held site leaves nothing behind',async t => {
   const f = setup(t)
-  for (let n=1; n<=3; n++) f.store.add('https://www.douyin.com/video/'+n,{},new Date().toISOString())
-  f.act.make = () => ({code:1,problem:cookies})
+  f.links(...[1,2,3].map(n => 'https://www.douyin.com/video/'+n))
+  f.act.material = () => wall
   await f.ticks(60,20*minute)
-  assert.deepEqual([f.states(),f.did('make').length],[['failed','failed','failed'],9])
+  assert.deepEqual([f.states(),f.did('material').length,f.did('make').length],[['failed','failed','failed'],9,0])
   assert.deepEqual([f.runner.memory.sites,f.store.paused()],[{},undefined])
   // 下一批重新数，不因为上一批失败过就马上暂缓。
-  f.store.add('https://www.douyin.com/video/4',{},new Date().toISOString())
+  f.links('https://www.douyin.com/video/4')
   await f.ticks(2)
   assert.deepEqual([f.item(4).state,f.runner.memory.sites],['failed',{}])
 })
 
 test('a browser that does not start is tried again later and then given up without leaving a game',async t => {
   const f = setup(t)
-  f.add(1)
-  const problem = '测评无法观看：工坊浏览器的资料目录正被另一个 Chrome 使用'
-  f.act.make = () => ({code:1,problem})
+  f.links(link(1))
+  // 浏览器没起来时命令没有结果，只有原因。
+  const problem = '工坊浏览器的资料目录正被另一个 Chrome 使用'
+  f.act.material = () => ({code:1,problem})
   await f.ticks(12,3*minute)
-  assert.equal(f.did('make').length,3)
-  assert.equal(new Set(f.did('make').map(c => c[3])).size,1)
+  assert.deepEqual([f.did('material').length,f.did('make').length],[3,0])
   assert.deepEqual([f.item(1).state,f.item(1).problem],['failed',problem])
   assert.deepEqual(readdirSync(f.library),['.queue'])
 })
@@ -951,10 +1030,10 @@ test('turn lengths, timeouts and the peak use of each game are kept, and memory 
 const posix = {skip:process.platform==='win32' && '替身会话需要 POSIX'}
 test('the real commands: a queue stopped midway leaves its games running and picks them up again',posix,async t => {
   const home = realpathSync(mkdtempSync(join(tmpdir(),'v4-queue-cli-')))
-  const games = join(home,'games'), profile = join(home,'review-profile'), room = join(home,'check-room.mjs')
+  const games = join(home,'games'), materials = join(home,'materials'), room = join(home,'check-room.mjs')
   mkdirSync(games)
   writeFileSync(room,"console.log('TWO-PLAYER CHECK PASSED')")
-  const review = fakeReview(profile,join(home,'probe.json'))
+  for (const n of [1,2]) putMaterial(materials,link(n))
   // 首轮停在闸门前。接入交回空白底座，缺少交付文件，返修一次后以失败结束。
   fakeHub(home,`
 fs.appendFileSync(home+'/calls',args[0]+' '+cwd+'\\n')
@@ -968,7 +1047,7 @@ look(3)
 })()
 `)
   const env = {HOME:home,PATH:home,TMPDIR:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
-    CONTENT_RSI_V4_REVIEW_PROFILE:profile,CONTENT_RSI_V4_QUEUE_TICK_MS:'150'}
+    CONTENT_RSI_V4_MATERIALS_DIR:materials,CONTENT_RSI_V4_QUEUE_TICK_MS:'150'}
   const node = (args:string[]) => ['--experimental-strip-types',join(repo,'system/cli.ts'),...args]
   const cli = (exit:number, ...args:string[]) => {
     const r = spawnSync(process.execPath,node(args),{cwd:home,env,encoding:'utf8',timeout:40000})
@@ -980,7 +1059,6 @@ look(3)
   t.after(() => {
     writeFileSync(join(home,'go'),'')
     for (const pid of [...pids,...making()]) if (pid>1) try { process.kill(pid,'SIGKILL') } catch { /* 已退出 */ }
-    review.stop()
     rmSync(home,{recursive:true,force:true})
   })
   const until = async (what:string, done:() => boolean) => {
@@ -991,7 +1069,8 @@ look(3)
   assert.ok(!existsSync(join(games,'.queue')))
   // 清单里用不了的单独列出，其余照常加入。
   writeFileSync(join(home,'list.txt'),'# 今天的\n看看这个 '+link(1)+' 复制打开\n\nhttp://127.0.0.1/x\n'+link(2)+'\n')
-  const added = cli(0,'queue','add',link(2),'--file','list.txt','--local-only')
+  // 素材编号等同于它的链接。
+  const added = cli(0,'queue','add',idOf(link(2)),'--file','list.txt','--local-only')
   assert.deepEqual([added.added,added.skipped,added.running],[2,[link(2)],false])
   assert.deepEqual(added.rejected.map((r:{input:string}) => r.input),['http://127.0.0.1/x'])
   assert.equal(added.next,'npm run -s v4 -- queue run --detach')
@@ -1033,6 +1112,7 @@ look(3)
   await ended
   const ids = readdirSync(games).filter(id => id.startsWith('game_'))
   assert.equal(ids.length,2,'没有重做')
+  assert.deepEqual(ids.map(id => readGame(join(games,id)).material?.url).sort(),[link(1),link(2)],'做的是备好的素材')
   assert.deepEqual(ids.map(id => readGame(join(games,id)).queue).sort(),['0001','0002'])
   assert.equal(readFileSync(join(home,'calls'),'utf8').split('\n').filter(line => line.startsWith('run ')).length,2)
   assert.ok(ids.every(id => readGame(join(games,id)).localOnly && readGame(join(games,id)).iap))

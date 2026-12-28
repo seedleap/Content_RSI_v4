@@ -14,6 +14,7 @@ import { spellTitle } from '../release/cover.ts'
 import { writeProbe } from '../samples/game.ts'
 import { testPng } from '../samples/png.ts'
 import { enableCommerce } from '../samples/shop.ts'
+import { asked } from './material-kit.ts'
 
 export { writeProbe }
 
@@ -102,9 +103,10 @@ export function mockOpus(review:string,root:string) {
   const firstRound = !instructions.includes('封存')
   // --merged 的首轮直接在底座上做，之后只有返修。
   const merged = firstRound ? instructions.includes('loopit/') : readFileSync(join(root, 'prompt-create'), 'utf8').includes('1214')
-  const viewer=instructions.match(/node (\.tmp\/[^ ]+review.mjs)/)?.[1]
-  assert.ok(viewer && existsSync(viewer),'制作回合应能观看测评')
-  if(firstRound)execFileSync(process.execPath,[viewer,'frame','2','1'])
+  // The link was prepared beforehand. Every turn works from files, never from the site.
+  assert.ok(!input.includes(review) && !/review\.mjs/.test(instructions),'制作期间不再打开网页')
+  if(firstRound)assert.equal(readFileSync('reference/00000500.jpg','utf8'),'frame 500')
+  else assert.ok(!existsSync('reference'),'参考素材不进工作副本')
   // Only a repair quotes the failed check, also when it is resumed.
   const phase = firstRound ? 'create' : prompt.includes('在原接入范围内修复以下验收问题') ? 'repair'
     : prompt.includes('试玩会话 ID：') ? 'reply' : 'integrate'
@@ -130,7 +132,7 @@ export function mockOpus(review:string,root:string) {
   // make opens a shop by default. The request for one follows the prompt of the round that builds on the foundation.
   const build = (name:string) => {
     const [base, shop] = prompt.split('\n\n本作开启内购。')
-    assert.equal(base, template(name).trim().replace('{{review_url}}', review))
+    assert.equal(base, asked(template(name).trim(), ['reference']))
     writeProbe(project)
     if (shop) enableCommerce(project)
   }
@@ -143,7 +145,7 @@ export function mockOpus(review:string,root:string) {
     if (resumed) assert.ok(existsSync(join(project, 'server/probe.test.ts')), '续作应保留中断前的改动')
     else {
       assert.ok(resume < 0)
-      assert.deepEqual(readdirSync(work).sort(), ['.tmp', 'loopit'])
+      assert.deepEqual(readdirSync(work).sort(), ['.tmp', 'loopit', 'reference', 'reference.json'])
       build('merged')
     }
     flawed()
@@ -155,8 +157,8 @@ export function mockOpus(review:string,root:string) {
       assert.equal(readFileSync('index.html', 'utf8'), '<p>draft</p>')
     } else {
       assert.ok(resume < 0)
-      assert.deepEqual(readdirSync(work), ['.tmp'])
-      assert.equal(prompt, template('create').replace('{{review_url}}', review))
+      assert.deepEqual(readdirSync(work).sort(), ['reference', 'reference.json'])
+      assert.equal(prompt, asked(template('create'), ['reference']))
     }
     writeFileSync('index.html', stop ? '<p>draft</p>' :
       '<button>0</button><script>document.querySelector("button").onclick=e=>e.target.innerText++</script>')
@@ -164,7 +166,6 @@ export function mockOpus(review:string,root:string) {
     if (!stop) writeFileSync('lan.mjs', 'export {}')
   } else {
     assert.equal(args[resume + 1], thread)
-    assert.ok(!prompt.includes(review))
     assert.match(instructions, /封存/)
     assert.ok(existsSync(join(project, 'INTEGRATION.md')))
     if (!merged) assert.ok(existsSync('index.html') && existsSync('lan.mjs'))

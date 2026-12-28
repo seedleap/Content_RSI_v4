@@ -4,7 +4,7 @@ import { basename, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { gamePath, home, newGameId, recoverLock, withLock } from './workshop/files.ts'
-import { create, localVideo, reviewLink } from './workshop/game.ts'
+import { create, localVideo, reviewLink, type Reference } from './workshop/game.ts'
 import { endLocalMake, evidenceOf, heldReason, logState, readGame, recoverSwitch, type Game } from './workshop/ledger.ts'
 import { finished, productionActor, resumeCheck, runTurns } from './workshop/produce.ts'
 import { background, forgetBackground, noteBackground, progress, stopping, writer, type Background } from './workshop/progress.ts'
@@ -22,7 +22,8 @@ import { noRevision, revise } from './revision.ts'
 import { recommend, recommendPublished } from './recommend/index.ts'
 import { autoTag, configureTag, queryTag, submitTag, tagOf, tagSettings } from './recommend/tag.ts'
 import { defaultPublish, queue } from './queue/index.ts'
-import { material } from './material/index.ts'
+import { inputOf, material, obtain } from './material/index.ts'
+import { openMaterials } from './material/store.ts'
 import { settled, tidy } from './workshop/tidy.ts'
 import { browserDown, downloadReview, playReview, probeReview } from './review/client.ts'
 import { login, loginPage } from './review/login.ts'
@@ -31,8 +32,9 @@ process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(home, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   正式号确认公开后自动申请 500 VV 推荐，含批量发布和改版。仅测试号不申请。
-  make <公开测评链接或本地视频路径> [--local-only | --staging-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap | --no-iap] [--merged] [--no-tag] [--detach]
-       链接可以直接粘贴手机分享文案。工坊浏览器看不了时自动下载成本地视频再做，需要本机装有 yt-dlp。
+  make <公开测评链接、素材编号或本地视频路径> [--local-only | --staging-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap | --no-iap] [--merged] [--no-tag] [--detach]
+       做游戏分两步：先把链接备成素材，再拿备好的视频制作，制作期间不再打开视频网站。已备好的直接用，
+       没备好的先取一次，没取到就停下，不新建作品。抖音只有画面，没有原视频和声音。链接可以直接粘贴手机分享文案。
        有首发实验时传 --card，接入轮（--merged 时为首轮）才注入对应实验配置。
        默认开启内购，同一轮要求做商店，商品随正式发布真实上架。--no-iap 不接内购，--iap 与默认相同。
        默认分两轮：先做原型，封存后接入底座。--merged 一步到位，首轮直接在底座上做完，不再单独接入。
@@ -73,16 +75,16 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        --ensure 只在还没有封面时画一张并固定，不联系平台，批量队列在发布前用它
   probe <公开 HTTPS 视频链接>
        只测这一条能否观看：从头连续播放到结尾，抽查画面有效才通过，耗时约等于视频全长。
-       不建档，不制作。make 自带的快速试看不变
+       不建档，不制作，不存素材
   download <公开 HTTPS 视频链接>
        沿用工坊浏览器的登录状态，只把这一条存成本地视频，返回文件路径。需要本机装有 yt-dlp。不建档，不制作
   material add <链接或视频>... [--file 清单] | run [素材]... [--max 条数] [--now] | status [素材]... | retry <素材>...
-       素材库：把视频提前备成按时间排好的画面。能下载的存下原视频再抽取，抖音等下载不了的从头顺播边播边存，看全了才算可用。
+       做游戏的第一步，也可以单独用：把视频提前备成按时间排好的画面。能下载的存下原视频再抽取，抖音等下载不了的从头顺播边播边存，看全了才算可用。
        run 做到每条都有结果，默认同时 4 条，没取到的隔 5、15 分钟各再试一次，--now 不等。run 和 status 可以只指定几条。
-       不建档，不制作，还没接到 make 和队列
-  queue add <链接或视频>... [--file 清单] [--local-only | --staging-only] [--blind] [--iap | --no-iap] [--no-tag]
+       不建档，不制作。备好的链接再 make 或加入队列时直接使用
+  queue add <链接、素材编号或视频>... [--file 清单] [--local-only | --staging-only] [--blind] [--iap | --no-iap] [--no-tag]
        放入批量队列。分享文案和几条连在一起的链接都行，清单按行读取，# 开头的行忽略。用不了的列在 rejected，
-       其余照常加入。还没做完的相同视频不重复加入。选项对整批生效
+       其余照常加入。还没做完的相同视频不重复加入。选项对整批生效。链接由队列先备成素材再制作，不占制作名额
   queue run [--detach] [--max 款数] [--publish 款数] [--draw 款数] [--daily 款数|none] [--memory GB] [--load 负载]
        运行队列，也用来解除暂停和在重启后接着跑。每批先开 15 款，跑满三分钟仍有余量就加 3 款，吃紧就减，最多 30 款。
        --publish 同时发布的款数，默认 ${defaultPublish}，最多 20。--draw 同时画封面的款数，默认 6，最多 20。--daily 每天最多发布的款数，
@@ -270,8 +272,8 @@ function finish(dir:string, g:Game) {
 }
 
 const clock = (t:number) => Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0')
-// 测评在工坊自己的浏览器里观看。调用模型之前先试看：页面能连续播放，抽查的画面不是全黑。
-// 看不了就不新建作品、不续作，并给出原因。B 站未登录只提醒，游客也能观看。
+// 只用于以前按链接制作的作品：首轮续作前先在工坊浏览器里试看，页面能连续播放，抽查的画面不是全黑。
+// 看不了就不续作，并给出原因。B 站未登录只提醒，游客也能观看。
 async function watchable(url:string) {
   log('试看测评')
   const seen = await probeReview(url,{signal}).catch(e => {
@@ -289,20 +291,20 @@ async function save(url:string) {
   if (!localVideo(saved.file)) throw new Error('下载到的文件不是可用的视频')
   return saved
 }
-// 新作的来源：看得了就用链接，看不了就下载成本地视频。两样都不行才停下，两个原因一起给出。
-// 工坊浏览器自己没起来时，下载同样要用它，直接报告。
-async function source(url:string) {
-  try { await watchable(url); return url } catch (e) {
-    const problem = message(e)
-    if (signal.aborted || browserDown(problem)) throw e
-    log(problem+'。改为下载')
-    const saved = await save(url).catch(e => {
-      if (signal.aborted) throw new Error('已取消下载')
-      throw new Error(problem+'；下载也没成功：'+message(e))
-    })
-    log('已改用下载的视频：'+[saved.title && '《'+saved.title+'》',saved.duration && '全长 '+clock(saved.duration),saved.file].filter(Boolean).join('，'))
-    return saved.file
-  }
+// 做游戏的第一步：链接先备成素材，制作只用备好的文件。素材库里有就直接用，没有就现在取一次。
+// 没取到就停在这里，不新建作品，也不让会话自己去网站上看。
+async function prepared(url:string):Promise<Reference> {
+  const store = openMaterials()
+  log('备素材：'+url+'。素材库里没有时，抖音等下载不了的要从头播一遍，耗时约等于视频全长')
+  const m = await obtain(store,url,signal).catch(e => {
+    if (signal.aborted) throw new Error('已取消备素材')
+    throw browserDown(message(e)) ? new Error('测评无法观看：'+message(e)) : e
+  })
+  signal.throwIfAborted()
+  const reference = store.reference(m)
+  if (!reference) throw new Error('测评无法观看：'+m.problem)
+  log('素材可用：'+[m.title && '《'+m.title+'》',m.duration && '全长 '+clock(m.duration),reference.video ? '原视频' : '画面 '+m.check?.frames+' 张，没有原视频和声音'].filter(Boolean).join('，'))
+  return reference
 }
 
 // 只测一条链接，不建档，不调用制作。通过和失败都输出一行结果，失败时退出码为 1。
@@ -349,7 +351,7 @@ async function make(value:string, args:string[]) {
     // 只由批量队列传入，记下这款属于哪个条目。
     queue:{type:'string'},
   }})
-  if (positionals.length) throw new Error('make 只接受一条公开测评链接或一个本地视频文件')
+  if (positionals.length) throw new Error('make 只接受一条公开测评链接、一个素材编号或一个本地视频文件')
   if (values.blind && values['no-blind']) throw new Error('--blind 与 --no-blind 只能选一个')
   if (values.iap && values['no-iap']) throw new Error('--iap 与 --no-iap 只能选一个')
   if (values['local-only'] && values['staging-only']) throw new Error('--local-only 与 --staging-only 只能选一个')
@@ -358,11 +360,11 @@ async function make(value:string, args:string[]) {
   if (id!==undefined && !newGameId.test(id))
     throw new Error('--id 格式为 game_MMDD_0001 至 game_MMDD_9999')
   if (values.queue!==undefined && !/^\d{4,}$/.test(values.queue)) throw new Error(help)
-  // 验收工具缺失，或测评看不了也下载不了时，在调用模型之前停止，不新建作品。
-  const url = localVideo(value) ? undefined : reviewLink(value)
+  // 验收工具缺失，或素材没有取到时，在调用模型之前停止，不新建作品。
+  const input = inputOf(value), url = localVideo(input) ? undefined : reviewLink(input)
   installedRoomCheck()
   if(values.card!==undefined && !values.card.trim())throw new Error('缺少实验草稿路径')
-  const g = create(root,url ? await source(url) : value,productionActor,{id,localOnly:values['local-only']===true,stagingOnly:values['staging-only'],card:values.card,iap:!values['no-iap'],blind:values.blind===true,merged:values.merged,noTag:values['no-tag'],queue:values.queue})
+  const g = create(root,url ? await prepared(url) : input,productionActor,{id,localOnly:values['local-only']===true,stagingOnly:values['staging-only'],card:values.card,iap:!values['no-iap'],blind:values.blind===true,merged:values.merged,noTag:values['no-tag'],queue:values.queue})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
   if (values.detach) return detach(dir,'make')
@@ -472,7 +474,8 @@ async function resume(dir:string) {
         resumePoint(dir,g)
         installedRoomCheck()
         // 首轮必须看到测评。之后的回看可选，测评看不了时不拦。
-        if (!g.video && g.run.phase==='create' && !g.prototype && !finished(dir,g,'create')) await watchable(g.url)
+        // 以前按链接制作、首轮没做完的，照旧先试看。
+        if (g.url && g.run.phase==='create' && !g.prototype && !finished(dir,g,'create')) await watchable(g.url)
       }
       print(await finish(dir,g.current ? g : await resumeTurns(dir,g,signal,log)))
     } catch (e) {
