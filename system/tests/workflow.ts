@@ -14,14 +14,14 @@ import { blindReport } from './probe.ts'
 const root=realpathSync(mkdtempSync(join(tmpdir(),'Content_RSI_v4-workflow-')))
 const games=join(root,'games'), review='https://example.org/review'
 const testHome=join(root,'stage-account'), officialHome=join(root,'prod-account')
-const calls=join(root,'calls.log'), turns=join(root,'turns.log'), rooms=join(root,'room-checks.log')
+const calls=join(root,'calls.log'), turns=join(root,'turns.log'), rooms=join(root,'room-checks.log'), docks=join(root,'dock-checks.log')
 const env={
   PATH:root+':/usr/bin:/bin', HOME:join(root,'home'), TMPDIR:join(root,'tmp'), CODEX_HOME:join(root,'home'),
   LANG:process.env.LANG, CONTENT_RSI_V4_BROWSER:process.env.CONTENT_RSI_V4_BROWSER,
   CONTENT_RSI_V4_GAMES_DIR:games, CONTENT_RSI_V4_LOOPIT_BIN:join(root,'loopit'),
   CONTENT_RSI_V4_EXPLORE_TOOL:join(root,'missing.py'),
   CONTENT_RSI_V4_STAGING_HOME:testHome, CONTENT_RSI_V4_PROD_HOME:officialHome, CONTENT_RSI_V4_REVIEW_WAIT_MS:'0',
-  CONTENT_RSI_V4_ROOM_CHECK:join(root,'check-room.cjs'),
+  CONTENT_RSI_V4_ROOM_CHECK:join(root,'check-room.cjs'), CONTENT_RSI_V4_DOCK_CHECK:join(root,'local-publisher.mjs'),
   // The mock sessions stand in for the viewer and only check its binding. A stand-in broker answers make's probe.
   CONTENT_RSI_V4_REVIEW_PROFILE:join(root,'review-profile'),
   CONTENT_RSI_V4_QUEUE_TICK_MS:'300',
@@ -60,6 +60,21 @@ for(const part of ['server/node_modules','dist/index.html','server/game.ts'])ass
 fs.appendFileSync(__dirname+'/room-checks.log',args[1]+'\\n')
 console.log('TWO-PLAYER CHECK PASSED')
 `)
+  // Stands in for Creator's type check of backend/. The first game's first check finds a wrong type.
+  writeFileSync(join(root,'deno'),'#!/bin/sh\nexit 0\n',{mode:0o700})
+  writeFileSync(env.CONTENT_RSI_V4_DOCK_CHECK,`import assert from 'node:assert/strict'
+import {execFileSync} from 'node:child_process'
+import {appendFileSync,existsSync,readFileSync} from 'node:fs'
+export async function deployDock(dir,env,request){
+  assert.ok(existsSync(dir+'/backend/src/handler.ts') && !existsSync(dir+'/node_modules'))
+  execFileSync('deno',['check'])
+  const log=${JSON.stringify(docks)}
+  appendFileSync(log,dir+'\\n')
+  if(readFileSync(log,'utf8').trim().split('\\n').length===1)
+    throw new Error("Dock backend type-check failed:\\nTS2322 [ERROR]: Type 'string' is not assignable to type 'number'.\\n    at file:///tmp/stage/demo/src/extend.ts:6:1")
+  await request(env.SUPABASE_DEPLOY_URL)
+}
+`)
   writeFileSync(env.CONTENT_RSI_V4_LOOPIT_BIN,`#!${process.execPath}
 const fs=require('node:fs'),assert=require('node:assert/strict')
 const [cmd,...args]=process.argv.slice(2)
@@ -88,6 +103,7 @@ if(cmd==='link'){
   write(delivery,{task_id:task})
   console.log(JSON.stringify({schemaVersion:1,kind:'game.colyseus',status:'registered',projectId,deployment:{deployed:true,projectId,taskId:task}}))
 }else if(cmd==='deploy-dock'){
+  require('node:child_process').execFileSync('deno',['check'])
   const deployment={deployed:true,projectId,taskId:task,provider:'supabase',
     functionUrl:'https://example.org/functions/v1/'+projectId,healthFingerprint:'fixture-'+task}
   write(dock,{result:deployment})
@@ -177,6 +193,9 @@ async function single(){
     assert.ok(existsSync(join(home,'work/loopit/.screenshots/failed-1',file)),file)
   }
   assert.match(readFileSync(join(scene,'summary.md'),'utf8'),/首个核心操作回放未通过/)
+  // 后端类型错误不拦后面的检查，和回放的问题一起交给同一次返修。
+  assert.match(readFileSync(join(scene,'summary.md'),'utf8'),/backend\/src\/extend\.ts:6 TS2322 /)
+  assert.ok(existsSync(join(home,'work/loopit/.screenshots/failed-1/dock.log')))
   assert.match(readFileSync(join(scene,'play.log'),'utf8'),/手机 2 \{"live":true/)
   // The copy the repair started from is still there, before the action was fixed.
   assert.deepEqual(game.snapshots,['repair-1'])
@@ -200,8 +219,10 @@ async function single(){
   // Both full checks pass the room check and seat two clients in one room. Only the repaired
   // build records the first core action after a real touch on the marked button.
   assert.equal(readFileSync(rooms,'utf8').trim().split('\n').length,2)
-  assert.deepEqual(game.acceptance.evidence,{core:'verified',action:'tap',steps:1,share:'verified'})
+  assert.deepEqual(game.acceptance.evidence,{core:'verified',action:'tap',steps:1,share:'verified',dock:'verified'})
+  assert.equal(readFileSync(docks,'utf8').trim().split('\n').length,2)
   assert.ok(game.acceptance.tool.includes('首个核心操作'))
+  assert.ok(game.acceptance.tool.includes('云存档类型检查'))
   assert.ok(game.acceptance.tool.includes('未登录分享页的启动、同房、互见和操作'))
   assert.ok(game.acceptance.tool.includes('双端独立进入同一房间'))
   const events=readFileSync(join(home,'runs',ledger(gameId).run.runId,'events.jsonl'),'utf8')
@@ -323,7 +344,7 @@ function merged(){
   const game=cli(0,'resume',dropped.gameId), home=join(games,game.gameId)
   assert.deepEqual([game.status,game.merged,game.iap,game.repairs,game.publication],['ready',true,true,1,'local-only'])
   assert.deepEqual(game.snapshots,['repair-1'])
-  assert.deepEqual(game.acceptance.evidence,{core:'verified',action:'tap',steps:1,share:'verified'})
+  assert.deepEqual(game.acceptance.evidence,{core:'verified',action:'tap',steps:1,share:'verified',dock:'verified'})
   assert.ok(game.acceptance.tool.includes('双端独立进入同一房间'))
   assert.deepEqual(readFileSync(turns,'utf8').trim().split('\n'),['create drop','create','repair'])
   assert.equal(readFileSync(rooms,'utf8').trim().split('\n').length,2)

@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import type { Actor } from './ledger.ts'
+import { installedDockCheck } from './dockCheck.ts'
 import { installedRoomCheck } from './roomCheck.ts'
 import { type Report, run, safeLine, SetupError } from './runtime.ts'
 import { reviewProfile } from '../review/cdp.ts'
@@ -31,7 +32,7 @@ export type Request={
 // same session then integrates a copy of the sealed prototype, and the foundation arrives
 // with that prompt. Every writing turn over a review link has the viewer, and how much to
 // watch is the session's call. A merged round one starts with the foundation in its draft
-// and hands in the finished game, so it also gets the room check. The boundary sentence is
+// and hands in the finished game, so it also gets the room and backend type checks. The boundary sentence is
 // the only limit on what they read.
 // Round one over a local video, merged or not, gets that sentence and nothing else.
 // The blind tester is a new session in an empty folder. It gets the address of a running
@@ -99,8 +100,11 @@ export async function invoke(req:Request){
   let note=brief(req)
   const review=req.review && req.phase!=='blind' ? reviewEnv(req.review) : undefined
   // make、resume 和 check 在派发前已确认工具包可用。找不到时这一回合不提自检，验收仍会拦下。
-  let room:string|undefined
-  if(req.phase==='integrate' || (req.phase==='create' && req.merged))try{room=installedRoomCheck()}catch{}
+  let room:string|undefined, dock:string|undefined
+  if(req.phase==='integrate' || (req.phase==='create' && req.merged)){
+    try{room=installedRoomCheck()}catch{}
+    try{dock=installedDockCheck()}catch{}
+  }
   req.signal.throwIfAborted()
   const {phase}=req
   const launcher=hub()
@@ -109,7 +113,7 @@ export async function invoke(req:Request){
   const args=[launcher,...(req.thread?['reply','--session',req.thread]:['run']),
     '--owner','codex','--cwd',req.cwd,'--model',req.actor.model,'--effort',req.actor.effort,
     '--title','V4 '+phase,'--timeout-sec',String(Math.ceil(timeout/1000)),'--text','-']
-  const tmp=room||review ? toolsIn(req.cwd) : undefined
+  const tmp=room||dock||review ? toolsIn(req.cwd) : undefined
   let id='',term='',output='',problem=''
   try{
     if(review){
@@ -120,6 +124,11 @@ export async function invoke(req:Request){
     if(room){
       const check=tool(tmp!,req.cwd,'room',room,['--workspace',join(req.cwd,'loopit')],{CI:'true'})
       if(!boundaryOnly(req))note+='装好依赖后在工作目录运行 '+check+'，确认 TWO-PLAYER CHECK PASSED 后交付。'
+    }
+    if(dock && !boundaryOnly(req)){
+      const check=tool(tmp!,req.cwd,'dock','--experimental-strip-types',
+        [join(import.meta.dirname,'dockCheck.ts'),'--workspace',join(req.cwd,'loopit')],{CI:'true',CONTENT_RSI_V4_DOCK_CHECK:dock})
+      note+='改过 loopit/backend/ 时，交付前再运行 '+check+' 检查类型，确认 DOCK CHECK PASSED。'
     }
     if(phase!=='blind' && !boundaryOnly(req))note+='仅创作原创游戏。'
     const input=(note+boundary+'\n\n'+req.prompt).replaceAll('127.0.0.1','localhost')

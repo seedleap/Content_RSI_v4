@@ -16,7 +16,7 @@ export type BlindRecord = {runId:string, status:'played'|'skipped', thread?:stri
 export type Snapshot = {runId:string, methodId:string, digest:string}
 // 工坊自己测到的玩法证据。core 为 verified 才表示真实触控后底座在正式局记录了首个核心操作。
 // share 为 verified 表示两位未登录玩家从分享页打开、同房、互见和操作都通过，没有它不能公开。
-export type Evidence = ({core:'verified', action:string, steps:number} | {core:'unverified', problem:string}) & {share?:'verified'}
+export type Evidence = ({core:'verified', action:string, steps:number} | {core:'unverified', problem:string}) & {share?:'verified', dock?:'verified'}
 // 精简前签收的证据另带双指结果，原样保留，status 按当时的范围列出。
 type Legacy = {touch?:'combo'|'single'}
 export type Game = {
@@ -51,7 +51,7 @@ export type Game = {
 export const now = ()=>new Date().toISOString()
 // 只记录建档时用的是哪一版验收，便于追溯。验收更新后，在途作品照常续作，按当前验收核对。
 export function checkHash(){
-  return sha(['check.ts','foundation.ts','runtime.ts','touch.ts','roomCheck.ts'].map(f=>sha(readFileSync(join(import.meta.dirname,f)))).join('/'))
+  return sha(['check.ts','foundation.ts','runtime.ts','touch.ts','roomCheck.ts','dockCheck.ts','dockProbe.ts'].map(f=>sha(readFileSync(join(import.meta.dirname,f)))).join('/'))
 }
 // 只给没有自存底座的旧作用，自存了的作品不看这张表。
 // 底座更新只影响本机自测、不改变成品内容和验收标准时，在新摘要下登记仍可续作的旧摘要。

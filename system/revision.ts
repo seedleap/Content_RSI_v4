@@ -12,6 +12,7 @@ import { readListing } from './release/listing.ts'
 import { publicationRev, releaseTags, type ReleaseTags } from './release/revs.ts'
 import { checkTrialMarker, hasTrialMarker } from './trial-marker.ts'
 import { verify, verifyShare } from './workshop/check.ts'
+import { verifyDock } from './workshop/dockCheck.ts'
 import { assertDigest, copySource, digestSource, readJSON, sha, writeJSON } from './workshop/files.ts'
 import { logState, readGame, type Evidence, type Game, type Snapshot } from './workshop/ledger.ts'
 import { cleanEnv, environmentFailure, run, safeLine, type Report } from './workshop/runtime.ts'
@@ -124,11 +125,12 @@ async function validateLegacyBuild(path:string,signal:AbortSignal,log:Report,tag
   return {core:'verified',action:'legacy-build',steps:steps.length}
 }
 async function validate(path:string,signal:AbortSignal,log:Report,signed:string):Promise<Evidence>{
+  const dock=await verifyDock(path,signal,log)
   await verify(path,signal,log,signed)
   const played=await verifyPlay(path,signal,log)
   // 旧作多半没写 together 钩子，回退也不能为它改动内容，所以改版只提示不强制。
   await verifyShare(path,signal,log,{hook:false,core:played.core==='verified'})
-  return {...played,share:'verified'}
+  return {...played,share:'verified',...(dock?{dock:'verified'}:{})}
 }
 
 // 由调用方持有作品写锁。线上中断只续办原交付，本地换目录中断只完成签收。
