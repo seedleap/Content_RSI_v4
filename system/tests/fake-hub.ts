@@ -23,6 +23,18 @@ const look=(frames=2)=>{if(review)fs.appendFileSync(review.CONTENT_RSI_V4_REVIEW
   JSON.stringify({tool:'review_watch',frames,from:0,to:20,duration:60})+'\\n')}
 const started=sessionId=>console.error(JSON.stringify({event:'started',sessionId,termId:'test:'+sessionId}))
 const finished=(sessionId,result='ok',tokens)=>console.log(JSON.stringify({ok:true,status:'completed',sessionId,result,tokens},null,2))
+// Before a game exists, make asks a session of its own what kind of video this is. It is answered
+// here, so body only ever sees the making. Tests put another answer in kind-reply.
+if(phase==='kind'){
+  const files=fs.readdirSync(cwd,{recursive:true}).sort()
+  fs.appendFileSync(home+'/kinds',JSON.stringify({args,prompt,cwd,files,about:files.includes('about.json')?JSON.parse(fs.readFileSync('about.json','utf8')):null})+'\\n')
+  const reply=fs.existsSync(home+'/kind-reply')?fs.readFileSync(home+'/kind-reply','utf8'):'{"kind":"game","reason":"画面是游戏录屏"}'
+  started('99999999-9999-4999-8999-999999999999')
+  if(reply==='hang'){setTimeout(()=>process.exit(3),20000);await new Promise(()=>{})}
+  if(reply.startsWith('error:')){console.error(JSON.stringify({error:reply.slice(6)}));process.exit(1)}
+  finished('99999999-9999-4999-8999-999999999999',reply)
+  process.exit(0)
+}
 `
 
 // Tests that start the CLI give it this home in its own environment. A test that dispatches

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { chromium, type Browser } from 'playwright'
 import { openGame } from '../workshop/check.ts'
 import { coverActor, draw } from '../workshop/codex.ts'
-import { assertDigest, copySource, repo, sha } from '../workshop/files.ts'
+import { assertDigest, copySource, lastJSON, repo, sha } from '../workshop/files.ts'
 import { cleanEnv, run, safeLine, type Report } from '../workshop/runtime.ts'
 import { check } from './loopit.ts'
 
@@ -210,12 +210,7 @@ const words = (text:string) => text.normalize('NFKC').toLowerCase()
 // reported word must be English and the exact title must be there. This is a
 // self-check by the model, not OCR.
 export function checkReport(result:string, title:string) {
-  let reply:{ok?:unknown,file?:unknown,text?:unknown}|undefined
-  for (const line of result.trim().split(/\r?\n/).reverse()) {
-    const candidate = line.trim().replace(/^`+(?:json)?|`+$/g,'')
-    if (!candidate.startsWith('{')) continue
-    try { reply = JSON.parse(candidate); break } catch { /* keep looking */ }
-  }
+  const reply = lastJSON<{ok?:unknown,file?:unknown,text?:unknown}>(result)
   if (reply?.ok!==true || reply.file!==output || typeof reply.text!=='string' || !reply.text.trim())
     throw new CoverRejected('未按要求回报画面上的全部文字')
   const text = reply.text

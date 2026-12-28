@@ -42,7 +42,7 @@ function workshop(t:TestContext) {
   const room = join(root,'room.mjs'), video = join(root,'demo.mp4')
   writeFileSync(room,"console.log('TWO-PLAYER CHECK PASSED')")
   writeFileSync(video,'video')
-  // 没有可用的制作会话，建档后马上受阻，正好留下一款可以续办的作品。
+  // 没有可用的制作会话，建档后马上受阻，正好留下一款可以续办的作品。视频类型直接指定，不用先派会话判断。
   const env = {HOME:root,PATH:process.env.PATH!,TMPDIR:root,CONTENT_RSI_V4_ROOM_CHECK:room,CONTENT_RSI_V4_QUEUE_TICK_MS:'100'} as Record<string,string>
   const argv = ['--experimental-strip-types','--no-warnings',join(main,'system/v4.ts')]
   const v4 = (...args:string[]) => {
@@ -52,7 +52,7 @@ function workshop(t:TestContext) {
   }
   const game = (id:string) => JSON.parse(readFileSync(join(games,id,'game.json'),'utf8'))
   return {root,main,games,first,commit,v4,game,video,argv,env,
-    make:(id:string) => v4('make',video,'--local-only','--id',id),
+    make:(id:string) => v4('make',video,'--local-only','--kind','game','--id',id),
     ran:() => existsSync(join(main,'samples.log')) ? readFileSync(join(main,'samples.log'),'utf8').trim().split('\n').length : 0,
     versions:join(main,'.Content_RSI_v4/versions')}
 }
@@ -218,7 +218,7 @@ test('a queued batch starts on the version it was added with, however late',{ski
   const {root,first,commit,v4,game,games,video,argv,main,env} = workshop(t)
   const other = join(root,'other.mp4')
   writeFileSync(other,'video')
-  const added = v4('queue','add',video,other,'--local-only').row
+  const added = v4('queue','add',video,other,'--local-only','--kind','game').row
   assert.deepEqual([added.added,added.version],[2,first.slice(0,7)])
   const next = commit(second)
   const run = spawn(process.execPath,[...argv,'queue','run','--load','1024','--memory','4'],{cwd:main,env,stdio:'ignore'})
@@ -246,7 +246,7 @@ else { console.log(JSON.stringify([command,...rest,process.env.CONTENT_RSI_V4_VE
 `})
   const made = make(one)
   assert.equal(made.code,7)
-  assert.deepEqual(made.row.slice(2),['--local-only','--id',one,null])
+  assert.deepEqual(made.row.slice(2),['--local-only','--kind','game','--id',one,null])
   mkdirSync(join(main,'games',one))
   const version = JSON.parse(readFileSync(join(main,'.Content_RSI_v4/versions',readdirSync(join(main,'.Content_RSI_v4/versions')).find(n => /^[a-f0-9]{12}$/.test(n))!,'version.json'),'utf8'))
   writeFileSync(join(main,'games',one,'game.json'),JSON.stringify({gameId:one,version:{id:version.id,commit:version.commit}}))

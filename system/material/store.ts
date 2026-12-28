@@ -49,10 +49,10 @@ export function openMaterials(dir = materialsRoot()) {
     page:join(dir,'素材库.html'),
     // 交给制作的东西。没有就是画面已被人移走，要重新取。
     reference(m:Material):Reference|undefined {
-      const video = this.video(m.id), frames = join(of(m.id),'frames')
-      if (m.state!=='ready' || (!video && !(existsSync(frames) && pictures(frames).length))) return
+      const video = this.video(m.id), folder = join(of(m.id),'frames'), frames = existsSync(folder) && pictures(folder).length ? folder : undefined
+      if (m.state!=='ready' || (!video && !frames)) return
       const {title,author,description,duration,every,subtitles} = m
-      return {id:m.id,url:m.input.startsWith('https:') ? m.input : '',...(video ? {video} : {frames}),
+      return {id:m.id,url:m.input.startsWith('https:') ? m.input : '',...(video ? {video} : {}),...(frames ? {frames} : {}),
         about:{title,author,description,duration,...(video ? {} : {every}),...(subtitles?.length ? {subtitles} : {})}}
     },
   }

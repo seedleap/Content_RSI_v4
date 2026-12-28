@@ -120,7 +120,7 @@ test('the make-game skill routes dispatch through real commands and keeps AGENTS
   const options=spans.filter(s=>!s.startsWith('python3 ')).flatMap(s=>s.match(/--[a-z][a-z-]*/g)??[])
   assert.ok(options.includes('--local-only') && options.includes('--card') && options.includes('--no-iap'))
   // Dispatch runs in the background and the skill waits milestone by milestone.
-  for (const option of ['--detach','--after','--timeout','--blind','--no-blind','--merged','--no-tag']) assert.ok(options.includes(option),option)
+  for (const option of ['--detach','--after','--timeout','--blind','--no-blind','--merged','--no-tag','--kind']) assert.ok(options.includes(option),option)
   assert.ok(commands.some(s=>/^npm run -s v4 -- make .* --detach$/.test(s)) && commands.some(s=>/^npm run -s v4 -- resume <编号> --detach$/.test(s)))
   assert.ok(commands.includes('npm run -s v4 -- wait <编号> --after <序号>'))
   for (const option of options) assert.ok(usage.includes(option),option)
@@ -128,7 +128,7 @@ test('the make-game skill routes dispatch through real commands and keeps AGENTS
   assert.ok(preflight && text('system/feedback.py').includes("'--first'"))
   // Fields the report relies on are the ones status prints.
   const cli_=text('system/cli.ts')
-  for (const field of ['publication','releases','acceptance','play','resume','problem','blind','seq','milestones','running','result','background','tag'])
+  for (const field of ['publication','releases','acceptance','play','resume','problem','blind','seq','milestones','running','result','background','tag','videoKind'])
     assert.ok(skill.includes('`'+field) && cli_.includes(field),field)
 })
 
@@ -173,7 +173,7 @@ test('make stops before any model call or new game when the official room check 
   env.CONTENT_RSI_V4_ROOM_CHECK='relative/check-room.mjs'
   cli(1,'make',url)
   assert.deepEqual(readdirSync(games),[])
-  assert.ok(!existsSync(join(home,'called')))
+  for(const file of ['called','kinds'])assert.ok(!existsSync(join(home,file)),file)
 })
 
 const found=['ffmpeg','ffprobe'].map(name=>(process.env.PATH??'').split(delimiter).map(dir=>join(dir,name)).find(existsSync))
@@ -271,7 +271,7 @@ test('make stops before any model call when the material cannot be fetched',fetc
   assert.equal(JSON.parse(cli(0,'material','get',url).stdout).state,'ready')
   assert.equal(review.captures(),4)
   assert.deepEqual(readdirSync(games),[])
-  assert.ok(!existsSync(join(home,'called')))
+  for(const file of ['called','kinds'])assert.ok(!existsSync(join(home,file)),file)
 })
 
 // Games made before the two steps still hold a link. Their first round looks at the site again.

@@ -113,7 +113,7 @@ export function timings(dir:string) {
 export function createRunner(library:string, store:Store, deps:Deps) {
   const items = new Map<string,Item>(), jobs = new Map<string,Promise<void>>()
   const before = store.memory()
-  const memory:Memory = {stagingOnly:true,fails:{make:before?.fails?.make ?? 0},waits:before?.waits,trial:before?.trial,notice:before?.notice,
+  const memory:Memory = {stagingOnly:true,kind:true,fails:{make:before?.fails?.make ?? 0},waits:before?.waits,trial:before?.trial,notice:before?.notice,
     cover:before?.cover ?? (before?.coverAt ? {kind:'limit',at:before.coverAt-coverRest,reason:troubles.limit,failed:0,nextAt:before.coverAt,tried:{}} : undefined),
     outage:before?.outage,send:before?.send,cuts:before?.cuts,sentAt:before?.sentAt,
     sites:before?.sites,misses:before?.misses,breaks:before?.breaks,ramp:restore(before?.ramp,store.config().max,deps.now())}
@@ -428,10 +428,10 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     note(item,resuming ? '续办' : '开始制作')
     // 传给 make 的还是原链接，它从素材库里找到备好的那份。固定用以前版本的条目不认识素材编号，也能照旧做。
     // 内购的选择在加入队列时已定，两种都写明，不随 make 的默认值改变。
-    const {localOnly,blind,iap,noTag} = item.options
+    const {localOnly,blind,iap,noTag,kind} = item.options
     const reply = await deps.call(resuming ? ['resume',item.gameId!,...scope(item,true),'--detach'] :
       ['make',item.input,'--id',item.gameId!,'--queue',item.id,'--detach',
-        ...(localOnly ? ['--local-only'] : []),...scope(item,false),...(blind ? ['--blind'] : []),iap ? '--iap' : '--no-iap',...(noTag ? ['--no-tag'] : [])],item.id+'-start',
+        ...(localOnly ? ['--local-only'] : []),...scope(item,false),...(blind ? ['--blind'] : []),iap ? '--iap' : '--no-iap',...(noTag ? ['--no-tag'] : []),...(kind ? ['--kind',kind] : [])],item.id+'-start',
       !resuming && item.version ? {[versionKey]:item.version} : undefined)
     if (reply.stopped) return
     if (ours(item)) return save(item,{state:'making'})

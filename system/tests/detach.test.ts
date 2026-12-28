@@ -86,7 +86,7 @@ test('make --detach hands the production to a background process that outlives i
   assert.ok(Date.now()-started<15000,'--detach 应立即返回')
   const first=JSON.parse(printed)
   const pid=track(first.pid)
-  assert.deepEqual({...first,pid:0,seq:0},{gameId:id,detached:true,running:true,pid:0,seq:0,log:join(game,'detached.log'),
+  assert.deepEqual({...first,pid:0,seq:0},{gameId:id,detached:true,running:true,videoKind:{kind:'game',by:'agent',reason:'画面是游戏录屏'},pid:0,seq:0,log:join(game,'detached.log'),
     wait:'npm run -s v4 -- wait '+id+' --after '+first.seq})
   // Ending the caller's whole group does not reach the worker: it leads a session of its own.
   assert.throws(()=>process.kill(-caller.pid!,'SIGKILL'),/ESRCH/)

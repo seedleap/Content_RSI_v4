@@ -93,6 +93,17 @@ export function mockOpus(review:string,root:string) {
   assert.equal(args[args.indexOf('--effort')+1],'xhigh')
   assert.equal(args[0],resume>=0?'reply':'run')
   assert.ok(instructions.endsWith('请不要查看当前工作目录以外的文件。'))
+  // Asked once per game, before it exists. The workflow leaves the answer in `kind`.
+  const kind=readFileSync(join(root,'kind'),'utf8')
+  if(args[args.indexOf('--title')+1]==='V4 kind'){
+    assert.equal(args[0],'run')
+    assert.equal(prompt,readFileSync(join(repo,'method/prompts/kind.md'),'utf8').trim())
+    assert.deepEqual(readdirSync('.').sort(),['about.json','frames'])
+    assert.deepEqual(readdirSync('frames'),['00000000.jpg','00000500.jpg','00001000.jpg'])
+    appendFileSync(join(root,'turns.log'),'kind\n')
+    started('44444444-4444-4444-4444-444444444444')
+    return completeTurn(JSON.stringify({kind,reason:'fixture'}),'44444444-4444-4444-4444-444444444444')
+  }
   const game=instructions.match(/试玩地址 (http:\/\/localhost:\d+\/)/)?.[1]
   if(game)return mockBlind(args,prompt,game,join(root,'turns.log'))
   const template = (phase:string) => readFileSync(join(repo, 'method/prompts', phase + '.md'), 'utf8')
@@ -158,7 +169,7 @@ export function mockOpus(review:string,root:string) {
     } else {
       assert.ok(resume < 0)
       assert.deepEqual(readdirSync(work).sort(), ['reference', 'reference.json'])
-      assert.equal(prompt, asked(template('create'), ['reference']))
+      assert.equal(prompt, asked(template(kind === 'non-game' ? 'create-non-game' : 'create'), ['reference']))
     }
     writeFileSync('index.html', stop ? '<p>draft</p>' :
       '<button>0</button><script>document.querySelector("button").onclick=e=>e.target.innerText++</script>')
