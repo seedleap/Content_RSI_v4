@@ -126,7 +126,8 @@ function turns(t:TestContext){
   mkdirSync(join(cwd,'loopit'),{recursive:true})
   writeFileSync(room,"import {writeFileSync} from 'node:fs'\nwriteFileSync('checked',process.argv.slice(2).join(' ')+' '+process.env.CI)")
   const original=process.env
-  process.env={PATH:home,HOME:home,TMPDIR:home,CONTENT_RSI_V4_ROOM_CHECK:room,CONTENT_RSI_V4_REVIEW_PROFILE:join(home,'profile'),GH_TOKEN:'gh-fixture-token'}
+  // homedir() 仍读真实主目录，类型检查默认指向不存在的模块，结果不受本机工具包影响。
+  process.env={PATH:home,HOME:home,TMPDIR:home,CONTENT_RSI_V4_ROOM_CHECK:room,CONTENT_RSI_V4_DOCK_CHECK:join(home,'none.mjs'),CONTENT_RSI_V4_REVIEW_PROFILE:join(home,'profile'),GH_TOKEN:'gh-fixture-token'}
   t.after(()=>{
     process.env=original
     rmSync(home,{recursive:true,force:true})
@@ -195,6 +196,44 @@ test('the room check command runs on loopit/, and a missing toolkit leaves it ou
   await turn({phase:'integrate',thread})
   assert.equal(calls().at(-1).room,undefined)
   assert.doesNotMatch(calls().at(-1).prompt,/TWO-PLAYER/)
+})
+
+test('the backend type check runs on loopit/ in the turns that build on the foundation, and says when the machine cannot run it',posix,async t=>{
+  const {home,cwd,answer,calls,turn}=turns(t)
+  // 找不到部署模块时不提，会话照常只看到房间检查。
+  await turn({phase:'integrate',thread})
+  assert.doesNotMatch(split(calls()[0].prompt).note,/dock|DOCK/)
+  const publisher=join(home,'local-publisher.mjs'), extend=join(cwd,'loopit/backend/src/extend.ts')
+  mkdirSync(dirname(extend),{recursive:true})
+  writeFileSync(extend,'export {}\n')
+  writeFileSync(join(dirname(extend),'handler.ts'),'export {}\n')
+  writeFileSync(join(home,'deno'),'#!/bin/sh\nexit 0\n',{mode:0o700})
+  process.env.CONTENT_RSI_V4_DOCK_CHECK=publisher
+  answer(`import('node:child_process').then(({spawnSync})=>{
+  const file=prompt.match(/node (\\S+dock\\.mjs)/)?.[1]
+  const ran=file && spawnSync(process.execPath,[file],{encoding:'utf8'})
+  fs.appendFileSync(home+'/ran',JSON.stringify({note:prompt,status:ran?.status,out:ran?.stdout})+'\\n')
+  started(session??'${thread}');finished(session??'${thread}')
+})`)
+  const ran=async(check:string,req:Partial<Request>={phase:'integrate',thread})=>{
+    writeFileSync(publisher,"import {execFileSync} from 'node:child_process'\nexport async function deployDock(dir,env,request){execFileSync('deno',['check']);"+check+';await request()}')
+    await turn(req)
+    return JSON.parse(readFileSync(join(home,'ran'),'utf8').trim().split('\n').at(-1)!)
+  }
+  const good=await ran('')
+  assert.match(split(good.note).note,/TWO-PLAYER CHECK PASSED 后交付。改过 loopit\/backend\/ 时，交付前再运行 node \S+dock\.mjs 检查类型，确认 DOCK CHECK PASSED。/)
+  assert.deepEqual([good.status,good.out],[0,'DOCK CHECK PASSED\n'])
+  const wrong="throw new Error('Dock backend type-check failed:\\nTS2322 [ERROR]: wrong type\\nconst n: number = \\'x\\'\\n    at file:///tmp/s/demo/src/extend.ts:1:7\\n')"
+  const bad=await ran(wrong)
+  assert.equal(bad.status,1)
+  assert.match(bad.out,/^DOCK CHECK FAILED .*backend\/src\/extend\.ts:1 TS2322 wrong type\n\nTS2322 \[ERROR\]: wrong type\nconst n: number = 'x'\n    at backend\/src\/extend\.ts:1:7/)
+  const offline=await ran("throw new Error('new toolkit')")
+  assert.equal(offline.status,0)
+  assert.match(offline.out,/^DOCK CHECK SKIPPED .*不用为此改作品/)
+  assert.match(split((await ran('',{merged:true})).note).note,/DOCK CHECK PASSED/)
+  // 首轮原型、盲玩和只有本地视频的首轮都不提。
+  for(const req of [{},{phase:'blind',game:'http://127.0.0.1:5173/'},{merged:true,review:undefined}] as Partial<Request>[])
+    assert.doesNotMatch((await ran('',req)).note,/dock|DOCK/)
 })
 
 test('a merged round one opens a new session with the foundation note and the room check',posix,async t=>{

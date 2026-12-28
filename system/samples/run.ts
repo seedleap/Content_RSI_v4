@@ -5,6 +5,7 @@ import { constants, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { verify, verifyShare, verifyShop } from '../workshop/check.ts'
+import { verifyDock } from '../workshop/dockCheck.ts'
 import { installBase } from '../workshop/foundation.ts'
 import { heavy } from '../workshop/heavy.ts'
 import { isLate, safeLine, type Report } from '../workshop/runtime.ts'
@@ -32,11 +33,13 @@ function good(work:string) {
   writeFileSync(catalog,JSON.stringify({...listed,products:listed.products.toReversed()},null,2))
   return cwd
 }
-// 坏法各犯一处：余额不够时花费按钮点不了，核心操作从不记录。
+// 坏法各犯一处：余额不够时花费按钮点不了，核心操作从不记录，后端接口有类型错误。
 function bad(from:string, to:string) {
   cpSync(from,to,{recursive:true,verbatimSymlinks:true,mode:constants.COPYFILE_FICLONE})
   edit(to,'src/Game.tsx','disabled={!commerce.canBuy}','disabled')
   edit(to,'src/Game.tsx',"score === 1) game.firstAction","score === -1) game.firstAction")
+  const extend = join(to,'backend/src/extend.ts')
+  writeFileSync(extend,readFileSync(extend,'utf8')+"\nexport const broken: number = 'oops';\n")
   return to
 }
 
@@ -45,6 +48,8 @@ async function samples(signal:AbortSignal, log:Report) {
   try {
     mkdirSync(join(root,'good'))
     const cwd = good(join(root,'good'))
+    // 工具包或网络有问题时在这里停下，算没跑成，不算这一版不好。
+    await verifyDock(cwd,signal,log)
     await verify(cwd,signal,log)
     const broken = bad(cwd,join(root,'bad'))
     const problems:string[] = [], slow:string[] = []
@@ -69,6 +74,7 @@ async function samples(signal:AbortSignal, log:Report) {
       passes('双端同房和首个核心操作',verifyPlay(cwd,signal,log).then(e => { if (e.core!=='verified') throw new Error(e.problem) })),
       passes('内购',whole(say => verifyShop(cwd,signal,say))),
       passes('未登录分享页',whole(say => verifyShare(cwd,signal,say))),
+      refused('云存档类型检查',verifyDock(broken,signal,quiet),/backend\/src\/extend\.ts:\d+ TS2322/),
       refused('内购',verifyShop(broken,signal,quiet),/花费按钮被禁用/),
       refused('未登录分享页',verifyShare(broken,signal,quiet),/做不了首个核心操作/),
     ])

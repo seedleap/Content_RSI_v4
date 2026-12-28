@@ -144,6 +144,7 @@ function acceptance(dir:string, g:Game) {
   const enters = existsSync(join(dir,'current/src/guestRoom.ts'))
   if (e.share==='verified' && enters) tool.push('未登录分享页的启动、同房、互见和操作')
   else unverified.push(e.share==='verified' ? '未登录玩家在线上进房（旧底座会停在连接中）' : '未登录分享页')
+  if (e.dock==='verified') tool.push('云存档类型检查')
   if (g.iap) unverified.push('真实扣币和到账')
   return {evidence,tool,self,unverified}
 }

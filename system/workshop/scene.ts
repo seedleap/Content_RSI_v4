@@ -7,7 +7,7 @@ import { basename, dirname, join } from 'node:path'
 import { digestSource, readJSON, sha, validGame, writeJSON } from './files.ts'
 import { base } from './foundation.ts'
 import { checkHash, type Game } from './ledger.ts'
-import { safeLine, type Report } from './runtime.ts'
+import { isLate, late, safeLine, type Report } from './runtime.ts'
 
 type Scene = {
   at:string, n:number, gameId:string, digest:string, tools:string,
@@ -31,6 +31,14 @@ const count = (name:string) => Number(name.slice(7))
 
 // 几项检查一起没过时，每项单独记，方便认出其中哪一项在别的作品上也出现过。
 export const failures = <T extends Error>(e:T, problems:string[]) => Object.assign(e,{problems})
+/** 几项没过时合成一个，原会话一次修完。只有一项时原样交回，保留它的类型和摘录。 */
+export function together(failed:Error[], core?:string):Error {
+  if (failed.length===1 && core===undefined) return failed[0]
+  const problems = [...(core===undefined ? [] : [core]),...failed.flatMap(problemsOf)]
+  const detail = failed.map(e => (e as {detail?:string}).detail).find(Boolean)
+  const all = Object.assign(failures(new Error(problems.join('；')),problems),detail ? {detail} : {})
+  return failed.some(isLate) ? late(all) : all
+}
 const problemsOf = (e:unknown) => (e as {problems?:string[]})?.problems ?? [e instanceof Error ? e.message : String(e)]
 
 // 只去掉每款必然不同的部分：明细路径、页面报错、房间号、带下划线的编号和数字。文件名和其他文字照留，作品自己的错误不会被并到一起。

@@ -5,17 +5,16 @@ import { SetupError, environmentFailure, isLate, late, run, safeLine, type Repor
 
 // 部署时 Creator 会运行同一个官方检查。签收前先跑，未通过的作品还能返修。
 const missing = '找不到 Loopit 官方房间检查 check-room.mjs。请安装匹配的 Creator 工具包，或用 CONTENT_RSI_V4_ROOM_CHECK 指定其绝对路径。'
+/** 本机 Creator 工具包的根目录。指定的可执行文件不存在时抛错。 */
+export function toolkit() {
+  const binary = process.env.CONTENT_RSI_V4_LOOPIT_BIN
+  return binary ? resolve(dirname(realpathSync(binary)), '../..') : join(homedir(), '.loopit-ops/toolkits/current')
+}
 export function installedRoomCheck() {
   const override = process.env.CONTENT_RSI_V4_ROOM_CHECK
   if (override !== undefined && !isAbsolute(override)) throw new SetupError(missing)
   try {
-    let script = override
-    if (!script) {
-      const binary = process.env.CONTENT_RSI_V4_LOOPIT_BIN
-      const root = binary ? resolve(dirname(realpathSync(binary)), '../..') : join(homedir(), '.loopit-ops/toolkits/current')
-      script = join(root, 'skills/loopit-game-colyseus/scripts/check-room.mjs')
-    }
-    const path = realpathSync(script)
+    const path = realpathSync(override || join(toolkit(), 'skills/loopit-game-colyseus/scripts/check-room.mjs'))
     if (!lstatSync(path).isFile()) throw Error()
     return path
   } catch { throw new SetupError(missing) }
