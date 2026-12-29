@@ -11,6 +11,8 @@ import { needsDecision } from '../workshop/resume.ts'
 import { notify } from './notify.ts'
 import { safeLine, type Report } from '../workshop/runtime.ts'
 import { browserDown } from '../review/client.ts'
+import { stopRetry } from '../material/index.ts'
+import { idOf, openMaterials, type Materials } from '../material/store.ts'
 import { disrupted, signedOut } from '../release/diagnostics.ts'
 import { latest } from '../release/index.ts'
 import { readPin } from '../release/pin.ts'
@@ -50,13 +52,14 @@ type Reply = {code:number|null, out?:any, problem?:string, stopped?:true}
 export type Deps = {
   call:(args:string[], name:string, env?:Record<string,string>) => Promise<Reply>,
   gauge:() => Gauge, usage:typeof usage, now:() => number, log:Report,
+  materials?:Materials,
   // 要让人知道的变化：停发、试发间隔拉长、恢复，和要人处理的发布。
   notify?:Report,
 }
 // 这一条视频自己看不了，与环境和模型用量无关。网站的限流报错也会写着 429。
 const unwatchable = (problem:string) => problem.startsWith('测评无法观看：') && !browserDown(problem)
-// 这条视频自己的问题，换个时间也看不了。网页明说不存在的，和以前的版本下载时给出的原因，后者前半句里有视频标题。
-const itself = /^测评无法观看：网页提示：.*不存在|；下载也没成功：.*(?:Unsupported URL|可能是直播或图文|Video unavailable|Private video|This video (?:is|has been) (?:private|unavailable|removed)|HTTP Error 404)/s
+// 以前的版本下载时给出的原因，前半句里有视频标题。
+const itself = /；下载也没成功：.*(?:Unsupported URL|可能是直播或图文|Video unavailable|Private video|This video (?:is|has been) (?:private|unavailable|removed)|HTTP Error 404)/s
 // 链接属于哪个网站，短链算进原网站。本地视频没有。
 const homes:Record<string,string> = {'b23.tv':'bilibili.com','youtu.be':'youtube.com','iesdouyin.com':'douyin.com'}
 export function siteOf(input:string) {
@@ -310,12 +313,11 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     tell('制作已恢复，先同时做 '+lowest(max)+' 款，再照常加：'+why)
   }
 
-  // 素材没有取到。视频自己的问题直接列给人。同一网站连着三条都看不了，多半是登录、验证或限流，
-  // 只暂缓这个网站，前面因此失败的也放回来，隔一阵试一条，看得了就接着做。
+  // 明确拦截的单条列给人。其余同一网站连着三条都看不了，只暂缓这个网站，隔一阵试一条。
   function unseen(item:Item, problem:string) {
     const site = siteOf(item.input), closed = site ? memory.sites?.[site] : undefined, probing = closed?.probe===item.id
     if (closed && probing) closed.probe = undefined
-    if (!site || itself.test(problem)) return fail(item,problem)
+    if (!site || stopRetry.test(problem) || itself.test(problem)) return fail(item,problem)
     const cut = cutOff(problem)
     if (cut && troubled(item,'network',problem,site)) {
       note(item,'断线，网络恢复后再看：'+problem)
@@ -340,11 +342,10 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       if (other?.state==='failed' && !ours(other) && (other.unseen ?? 0)<strikes) save(other,{state:'waiting',nextAt:now+(other.unseen ?? 1)*5*minute})
     }
     keep()
-    tell(site+' 连续 '+strikes+' 条视频看不了，先暂缓这个网站，其他照常。可能要登录或验证，处理后运行 queue run 马上再试：'+problem)
+    tell(site+' 连续 '+strikes+' 条视频看不了，先暂缓这个网站，其他照常。稍后自动再试：'+problem)
   }
   // 看成了一条，说明这个网站能用。
   function watched(item:Item) {
-    if (item.unseen) save(item,{unseen:undefined})
     const site = siteOf(item.input)
     if (!site) return
     if (memory.misses) delete memory.misses[site]
@@ -416,16 +417,20 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     if (reply.stopped) return
     const {id,state,size,login} = (reply.out ?? {}) as {id?:string,state?:string,size?:string,login?:string}
     if (state!=='ready' || !id) return again(item,state ? '测评无法观看：'+(reply.problem ?? '素材没有取到') : reply.problem)
-    note(item,'素材已备好'+(size ? '，'+size : ''))
     watched(item)
-    clearer(siteOf(item.input)!,size,login)
-    save(item,{state:'waiting',material:id})
+    useMaterial(item,id,size,login)
     // 试跑的是素材：网站连上了。制作只因断网停着的，马上放一款去试，有进展才放开。
     if (memory.trial?.item!==item.id || !memory.waits?.network) return
     memory.trial.item = undefined
     if (Object.keys(memory.waits).length>1) delete memory.waits.network
     else memory.waits.network.nextAt = deps.now()
     keep()
+  }
+
+  function useMaterial(item:Item, id:string, size?:string, login?:string) {
+    note(item,'素材已备好'+(size ? '，'+size : ''))
+    clearer(siteOf(item.input)!,size,login)
+    save(item,{state:'waiting',material:id,nextAt:undefined,problem:undefined,unseen:undefined})
   }
 
   // 第二步，拿备好的素材制作。
@@ -711,6 +716,13 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       if (item.state==='starting') save(item,{state:ours(item) ? 'making' : 'waiting'})
       // 上一个队列进程留下的取素材命令可能还在跑，再要一次会等它的结果。
       if (item.state==='preparing') save(item,{state:'waiting'})
+      // 独立取材可能已完成。读本地不等网站解禁，也不能据此判断网站已恢复。
+      if (deps.materials && item.state==='waiting' && bare(item)) {
+        try {
+          const id = idOf(item.input), m = deps.materials.get(id)
+          if (m?.id===id && m.state==='ready' && deps.materials.reference(m)) useMaterial(item,id,m.size,m.login)
+        } catch (e) { note(item,'读取本地素材失败：'+safeLine(String(e))) }
+      }
       if (item.state==='making' && writer(dirOf(item))===undefined) job(item,() => settle(item))
       else if (item.state==='covering' && writer(dirOf(item))===undefined) job(item,() => settleCover(item))
       else if (item.state==='publishing' && writer(dirOf(item))===undefined) job(item,() => settlePublish(item))
@@ -831,7 +843,7 @@ export function caller(store:Store, signal:AbortSignal, argv=[...process.execArg
 export async function serve(library:string, store:Store, signal:AbortSignal, log:Report) {
   store.ready()
   const every = Number(process.env.CONTENT_RSI_V4_QUEUE_TICK_MS) || 15*1000
-  const runner = createRunner(library,store,{call:caller(store,signal),gauge,usage,now:Date.now,log,notify})
+  const runner = createRunner(library,store,{call:caller(store,signal),gauge,usage,now:Date.now,log,notify,materials:openMaterials()})
   runner.memory.version = local()?.id
   while (!signal.aborted) {
     // 一次读写失败不该让整夜的队列停下。

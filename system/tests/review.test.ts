@@ -15,7 +15,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { Chrome, reviewBrowserEnv } from '../review/cdp.ts'
 import { downloadReview, ensureBroker, playReview, probeReview, reviewSocket, type BrokerClient } from '../review/client.ts'
 import { download } from '../review/download.ts'
-import { work } from '../material/index.ts'
+import { obtain, work } from '../material/index.ts'
 import { idOf, openMaterials } from '../material/store.ts'
 import { login } from '../review/login.ts'
 import { viewed } from '../review/record.ts'
@@ -85,6 +85,7 @@ const splash = `<!doctype html><title>开屏动画</title><video src="/black.mp4
 // A short-video site whose player never reports a finished seek, though the video plays on well.
 const seekless = `<!doctype html><title>跳不动的短视频</title><video src="/clip.mp4" playsinline style="width:320px"></video>
 <script>addEventListener('seeked', e => e.stopImmediatePropagation(), true)</script>`
+let blankLoads = 0
 // Douyin's player: it opens on its smart setting and lists its levels a moment later. A level opens
 // the file named after it. Those marked with a login do nothing for a guest but show a login window.
 const leveled = (auto:string, levels:Record<string, string>) => `<!doctype html><title>有清晰度的短视频</title>
@@ -195,6 +196,10 @@ before(async () => {
       : req.url?.startsWith('/splash/') ? splash
       : req.url === '/video/7000000000000000004' ? '<title>短视频</title><video></video><p>你要观看的视频不存在</p><dialog open>登录</dialog>'
       : req.url === '/video/7000000000000000012' ? streamed
+      : req.url === '/video/7000000000000000021' ? (++blankLoads === 1 ? '<button>登录</button>' : seekless + '<dialog open>请登录后观看</dialog>')
+      : req.url === '/video/7000000000000000022' ? '<title>验证码中间页</title>'
+      : req.url === '/video/7000000000000000023' ? '<p>请登录后观看</p>'
+      : req.url === '/video/7000000000000000024' ? '<p>该视频为私密视频</p>'
       : leveledPages[req.url?.split('/')[2] ?? ''] ? leveledPages[req.url!.split('/')[2]]
       : req.url?.startsWith('/video/') ? seekless
       : req.url?.startsWith('/mine/') ? mine
@@ -586,6 +591,15 @@ test('a full playback passes only when the video really plays from start to end,
   assert.match(failed.problem, /跳过了内容或快放/)
   assert.deepEqual(readdirSync(games), [], '不建档')
   assert.equal(await settle(0), 0, '播完即关闭窗口')
+})
+
+test('Douyin refreshes a blank player once, accepts playback behind login and stops on explicit blocks', {skip}, async () => {
+  const store = openMaterials(join(root, 'blank')), signal = new AbortController().signal
+  const [good, ...blocked] = await Promise.all([21,22,23,24].map(n =>
+    obtain(store, 'https://www.douyin.com/video/70000000000000000' + n, signal, profile)))
+  assert.deepEqual([blankLoads,good.state,good.tries.length], [2,'ready',1])
+  assert.deepEqual(blocked.map(m => m.problem), ['网页提示：需要安全验证','网页提示：请登录后观看','网页提示：该视频为私密视频'])
+  for (const m of blocked) assert.deepEqual([m.state,m.nextAt,m.tries.length], ['failed',undefined,1])
 })
 
 // The material library never asks the page to seek, so a video that only fails to seek still comes in whole.
