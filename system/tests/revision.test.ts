@@ -261,6 +261,12 @@ test('新建改版时购买代码整组换成现行版，缺配套文件或自�
   await assert.rejects(f.run('--check'),/改动了 src\/baseCopy\.ts。|改动了 src\/commerce\.ts。/)
   copyFileSync(join(f.cur,shop[1]),join(work,shop[1]))
   assert.equal((await f.run('--check')).phase,'checked')
+  // 上一版只有购买页不同，底座文案已是现行版，同样会换。
+  const last=spawnSync('git',['show','5cbb2aa:method/foundation/1214/'+shop[0]],{cwd:repo})
+  assert.equal(last.status,0)
+  const recent=signed(work=>{writeFileSync(join(work,shop[0]),last.stdout);copyFileSync(join(base1214,shop[1]),join(work,shop[1]))}), next=(await recent.run('--plain')).work
+  for(const file of shop)assert.deepEqual(readFileSync(join(next,file)),readFileSync(join(base1214,file)),file)
+  assert.equal((await recent.run('--check')).phase,'checked')
   // 更早的作品没有底座文案，购买页也不是登记过的那一版。
   const early=signed(work=>{writeFileSync(join(work,shop[0]),'export const early = 1\n');rmSync(join(work,shop[1]))}), kept=(await early.run('--plain')).work
   assert.equal(readFileSync(join(kept,shop[0]),'utf8'),'export const early = 1\n')
