@@ -56,6 +56,7 @@ function setup(t:TestContext, config:Partial<Config> = {}) {
       return {code:0}
     },
     publish(_args:string[]):Done|Promise<Done> { return {code:0} },
+    creator(_args:string[]):Done|Promise<Done> { return {code:0,out:{}} },
   }
   const materials = openMaterials(join(store.dir,'materials'))
   const deps:Deps = {
@@ -116,6 +117,62 @@ const released = (staging:string|null, prod:string|null, problem='') => ({...sig
   releases:{staging:staging && {status:staging},prod:prod && {status:prod}}})
 const live = {...released('live','live'),publication:'live'}
 const staged = {...released('live',null),publication:'staging-live',stagingOnly:true}
+
+test('a new Creator is switched to between deliveries, then publishing resumes one at a time',async t => {
+  const f = setup(t)
+  f.deps.creator = true
+  f.add(3)
+  await f.ticks(3)
+  const [a,b,c] = [1,2,3].map(n => f.item(n).gameId!)
+  for (const id of [a,b,c]) await f.act.cover(['cover',id])
+  // 第一款还在发，这时新版备好了。
+  let finish = () => {}
+  f.act.publish = args => args[1]===a ? new Promise(done => { finish = () => done({code:0}) }) : {code:0}
+  f.act.creator = args => ({code:0,out:args.includes('--now') ? {latest:'0.2.23',updated:true} : {latest:'0.2.23',ready:'0.2.23'}})
+  f.end(1,signed)
+  await f.tick()
+  const round = async () => { f.runner.tick(); await sleep(5) }
+  f.runner.memory.creator!.nextAt = 0
+  await round()
+  assert.equal(f.item(1).state,'publishing')
+  f.end(2,signed)
+  f.end(3,signed)
+  for (let n=0; n<4; n++) await round()
+  assert.deepEqual(f.states(),['publishing','signed','signed'],'备好后不发新的')
+  assert.ok(!f.did('creator').some(args => args.includes('--now')),'在发的没发完，不切换')
+  f.status.set(a,live)
+  finish()
+  for (let n=0; n<3; n++) await round()
+  assert.deepEqual(f.did('creator').at(-1),['creator','update','--now'])
+  assert.match(f.told.join(),/Creator 已升级到 0\.2\.23/)
+  f.status.set(b,live)
+  f.status.set(c,live)
+  await f.ticks(4)
+  assert.deepEqual(f.states(),['live','live','live'])
+})
+
+test('a Creator that cannot be installed is reported once and does not hold up publishing',async t => {
+  const f = setup(t)
+  f.deps.creator = true
+  f.act.creator = () => ({code:1,problem:'Creator 0.2.23 没有装好',out:{problem:'Creator 0.2.23 没有装好'}})
+  f.add(1)
+  await f.tick()
+  f.end(1,signed)
+  await f.act.cover(['cover',f.item(1).gameId!])
+  await f.tick()
+  f.status.set(f.item(1).gameId!,live)
+  await f.ticks(2)
+  assert.deepEqual(f.states(),['live'])
+  assert.equal(f.did('creator').length,1,'隔 15 分钟再试')
+  assert.match((await f.status_()).creator.problem,/没有装好/)
+  await f.ticks(2,15*minute)
+  assert.equal(f.did('creator').length,3)
+  assert.equal(f.told.filter(text => text.includes('没有装好')).length,1)
+  // 断网查不到版本只记日志。
+  f.act.creator = () => ({code:1,problem:'Command failed: gh api'})
+  await f.tick(60*minute)
+  assert.ok(!f.told.join().includes('gh api') && f.log.join().includes('gh api'))
+})
 
 test('games start one per round up to the limit, and each finished one makes room for the next',async t => {
   const f = setup(t,{max:3})

@@ -54,6 +54,8 @@ export type Memory = {ramp:Ramp, fails:{make:number}, hold?:string,
   outage?:Outage, send?:number, cuts?:string[], sentAt?:number,
   // sites 是暂缓的网站，misses 是各网站连着没看成的条目。breaks 是最近的断线和上游报错，from 是出在哪里：model、cover 或某个网站。
   sites?:Record<string,Closed>, misses?:Record<string,string[]>, breaks?:{item:string, from:string, at:number, kind?:Trouble}[],
+  // 跟进 Creator 新版：nextAt 下次查，failed 连着没装成的次数，ready 已备好、等在发的作品发完就切换的版本。
+  creator?:{nextAt:number, failed:number, ready?:string, problem?:string},
   // notice 是上次弹通知的时间，和之后攒着还没弹的几条。
   notice?:{at:number, pending:string[]},
   // 登录后能取到更清楚素材的网站。day 是上次提醒的日子，一天只提醒一次。

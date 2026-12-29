@@ -36,6 +36,8 @@ const overloadGaps = [2,5,10,20,30]
 const probeFor = 3*minute, probeLimit = 20*minute
 // 多久以内的断线和上游报错放在一起看，判断是一款的事还是大家的事。
 const breakFor = 10*minute
+// 隔多久看一次 Creator 有没有新版。
+const creatorGap = 15*minute
 // 几条通知隔得近时并成一条。
 const noticeGap = 5*minute
 const reviewLimit = 24*60*minute
@@ -55,6 +57,8 @@ export type Deps = {
   materials?:Materials,
   // 要让人知道的变化：停发、试发间隔拉长、恢复，和要人处理的发布。
   notify?:Report,
+  // 自动跟进 Creator 新版。只有真实的队列才开，测试用的库不碰本机工具。
+  creator?:boolean,
 }
 // 这一条视频自己看不了，与环境和模型用量无关。网站的限流报错也会写着 429。
 const unwatchable = (problem:string) => problem.startsWith('测评无法观看：') && !browserDown(problem)
@@ -118,7 +122,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
   const before = store.memory()
   const memory:Memory = {stagingOnly:true,kind:true,fails:{make:before?.fails?.make ?? 0},waits:before?.waits,trial:before?.trial,notice:before?.notice,
     cover:before?.cover ?? (before?.coverAt ? {kind:'limit',at:before.coverAt-coverRest,reason:troubles.limit,failed:0,nextAt:before.coverAt,tried:{}} : undefined),
-    outage:before?.outage,send:before?.send,cuts:before?.cuts,sentAt:before?.sentAt,
+    outage:before?.outage,creator:before?.creator,send:before?.send,cuts:before?.cuts,sentAt:before?.sentAt,
     sites:before?.sites,misses:before?.misses,breaks:before?.breaks,login:before?.login,ramp:restore(before?.ramp,store.config().max,deps.now())}
   // 在途各款此刻的内存占用。没测到的按还没占用算，预留最多。
   let measured = 0, using = new Map<string,number>()
@@ -596,6 +600,8 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       return save(item,{state:'staged',problem:undefined})
     }
     const problem = safeLine(reason || s.problem || '发布未完成')
+    // 平台已经不认旧版，马上去装新版。
+    if (memory.creator && problem.includes('需要升级本机 Loopit CLI')) memory.creator.nextAt = deps.now()
     const ends = [s.releases?.staging,s.releases?.prod].flatMap(r => r ? [r as {status:string,next?:string}] : [])
     const states = ends.map(r => r.status)
     item.publish ??= {since:deps.now(),tries:0}
@@ -706,11 +712,34 @@ export function createRunner(library:string, store:Store, deps:Deps) {
   // 停着时的顺序：上次试得最早的先来，没试过的排最前。
   const rotate = (list:Item[], tried:Record<string,number>) => list.toSorted((a,b) => (tried[a.id] ?? 0)-(tried[b.id] ?? 0))
 
+  // 新版备好前后都不影响制作和封面。备好后先不发新的，等在发的发完再切换，免得一次交付用了两版工具。
+  async function follow() {
+    const {ready,failed = 0,problem:old} = memory.creator ?? {}
+    const reply = await deps.call(['creator','update',...(ready ? ['--now'] : [])],'creator')
+    if (reply.stopped) return
+    const out = reply.out ?? {}, now = deps.now()
+    if (out.updated) {
+      if (memory.outage) memory.outage.nextAt = now
+      else memory.send = 1
+      tell('Creator 已升级到 '+out.latest+'，先发一款确认，再逐步加回。底座要不要跟进，可以让 Claude 检查更新')
+    }
+    if (reply.code) {
+      const problem = safeLine(reply.problem || '没有查到 Creator 的最新版本')
+      memory.creator = {failed:failed+1,nextAt:now+probeGap(failed),problem}
+      // 同一个原因只提醒一次。没有结果的多半是断网，只记日志。
+      if (out.problem && problem!==old) tell(problem)
+      else deps.log(stamp()+' 检查 Creator 新版没有成功：'+problem)
+    } else memory.creator = {failed:0,nextAt:now+(out.ready ? 0 : creatorGap),...(out.ready ? {ready:out.ready} : {})}
+    keep()
+  }
+
   function tick() {
     const now = deps.now(), config = store.config()
     requests()
     announce()
     const all = [...items.values()]
+    if (deps.creator && !jobs.has('creator') && now>=(memory.creator?.nextAt ?? 0) && !(memory.creator?.ready && all.some(i => i.state==='publishing')))
+      jobs.set('creator',follow().catch(e => deps.log(stamp()+' 检查 Creator 新版出错：'+safeLine(String(e)))).finally(() => jobs.delete('creator')))
     for (const item of all) {
       if (jobs.has(item.id)) continue
       if (item.state==='starting') save(item,{state:ours(item) ? 'making' : 'waiting'})
@@ -803,7 +832,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       const rank = (item:Item) => o?.sent?.includes(item.id) ? 0 : receipts(item).length ? 1 : 2
       const asked = (item:Item) => Math.max(0,...receipts(item).map(r => Date.parse(r.checkedAt) || 0))
       if (o) ready.sort((a,b) => rank(a)-rank(b) || asked(a)-asked(b))
-      const places = o ? (now>=o.nextAt && !o.login ? 1 : 0) : Math.min(lane.send,memory.send ?? lane.send)
+      const places = memory.creator?.ready ? 0 : o ? (now>=o.nextAt && !o.login ? 1 : 0) : Math.min(lane.send,memory.send ?? lane.send)
       for (const item of ready) {
         if (sending>=places) break
         // 人工另起的发布还占着作品，等它结束。
@@ -843,7 +872,8 @@ export function caller(store:Store, signal:AbortSignal, argv=[...process.execArg
 export async function serve(library:string, store:Store, signal:AbortSignal, log:Report) {
   store.ready()
   const every = Number(process.env.CONTENT_RSI_V4_QUEUE_TICK_MS) || 15*1000
-  const runner = createRunner(library,store,{call:caller(store,signal),gauge,usage,now:Date.now,log,notify,materials:openMaterials()})
+  const runner = createRunner(library,store,{call:caller(store,signal),gauge,usage,now:Date.now,log,notify,materials:openMaterials(),
+    creator:!process.env.CONTENT_RSI_V4_GAMES_DIR && !process.env.CONTENT_RSI_V4_LOOPIT_BIN})
   runner.memory.version = local()?.id
   while (!signal.aborted) {
     // 一次读写失败不该让整夜的队列停下。

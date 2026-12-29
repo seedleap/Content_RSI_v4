@@ -121,6 +121,7 @@ function report(library:string, store:Store) {
     ...(sites.length ? {sites} : {}),
     ...(memory?.waits ? {makingPaused:{...(memory.trial?.item ? {probe:memory.trial.item} : {}),reasons:Object.entries(memory.waits).map(([kind,w]) => stopOf(kind as Trouble,w))}} : {}),
     ...(memory?.cover ? {coverPaused:stopOf(memory.cover.kind,memory.cover)} : {}),
+    ...(memory?.creator?.problem ? {creator:{problem:memory.creator.problem,nextAt:new Date(memory.creator.nextAt).toISOString()}} : {}),
     // 今天取素材时发现登录后能更清楚的网站。没登录也照常取。
     ...(clearer.length ? {login:clearer} : {}),
     level:memory?.ramp.level,...(pid && !store.paused() && memory?.hold ? {hold:memory.hold} : {}),config,machine:{freeGB:Math.round(g.freeGB),load:Math.round(g.load*10)/10},

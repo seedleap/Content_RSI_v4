@@ -15,6 +15,7 @@ import { restoreSnapshot, snapshots } from './workshop/snapshot.ts'
 import { safeLine } from './workshop/runtime.ts'
 import { autoRelease } from './release/automatic.ts'
 import { latest, type Receipt } from './release/index.ts'
+import { update, versions } from './release/creator.ts'
 import { coverFile, prepareCover, readPin, replaceCover } from './release/pin.ts'
 import { nextStep } from './release/recovery.ts'
 import { allowProd, keepToStaging } from './release/scope.ts'
@@ -103,6 +104,9 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   queue pause | status | drop <条目>... | retry <条目>... [--staging-only] [--latest]
        暂停派发和发布，查看进度与待处理条目，移出条目，重试失败的条目。在途制作都不受影响。
        retry --staging-only 重试并改为仅测试号，--latest 重试并改用最新的一版工坊
+  creator [update]
+       查看或升级本机的 Creator。不带 update 只列出工坊、Codex 插件和官方最新的版本。update 把新版装在旧版旁边，
+       预检通过才切换，两处一起升。队列运行时每 15 分钟自动做一次，这时手动 update 只备好新版，由队列等在发的作品发完再切换
   tidy [编号] [--apply]
        列出已签收作品和已结束改版里可重新安装的依赖，以及改版证据里要抽稀的连拍帧，--apply 才删除
   recommend (<编号> | --pid <PID>) [--status | --apply [--vv 500]]
@@ -623,12 +627,22 @@ async function signIn(args:string[]) {
   console.log(['工坊浏览器',r.bilibili ? 'B 站已登录' : 'B 站未登录',r.profile].join('  '))
 }
 
+// 队列在运行时只备好新版，由它等在发的作品发完再切换。--now 立即切换，队列自己用。
+async function creator(args:string[]) {
+  const {values,positionals} = parseArgs({args,allowPositionals:true,options:{now:{type:'boolean'}}})
+  if (positionals.length>1 || (positionals.length ? positionals[0]!=='update' : values.now)) throw new Error(help)
+  const r = positionals.length ? await update(!values.now && !!writer(join(root,'.queue'))) : await versions()
+  if (r.problem) process.exitCode = 1
+  console.log(JSON.stringify(r,null,process.stdout.isTTY ? 2 : undefined))
+}
+
 async function main([command,value,...args]:string[]) {
   if (!command || ['help','--help','-h'].includes(command)) return console.log(help)
   if (command==='recommend') return recommendation(value ? [value,...args] : [])
   if (command==='tag') return tagging(value ? [value,...args] : [])
   if (command==='login') return signIn(value ? [value,...args] : [])
   if (command==='tidy') return tidyUp(value ? [value,...args] : [])
+  if (command==='creator') return creator(value ? [value,...args] : [])
   if (command==='queue') {
     const result = await queue(root,value ? [value,...args] : [],signal,log)
     if (result) console.log(JSON.stringify(result,null,process.stdout.isTTY ? 2 : undefined))
