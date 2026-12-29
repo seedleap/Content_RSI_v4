@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { baseText } from './baseCopy'
-import { outcomeText, type Commerce, type Outcome } from './commerce'
+import { coinIcon, outcomeText, type Commerce, type Outcome } from './commerce'
 import { t } from './copy'
 
 // 可运行的商店起步样式，归本作所有。按本作画风重做，保留 data-lp-shop、data-lp-buy 和 data-lp-state 供自测识别。
@@ -36,7 +36,7 @@ export function Shop({ commerce }: { commerce: Commerce }) {
               disabled={!canBuy || product.state !== 'available'}
               className="shrink-0 rounded-lg bg-amber-300 px-3 py-2 text-black disabled:opacity-60"
               onClick={async () => setOutcome(await buy(product.id))}>
-              {product.state === 'available' ? <span aria-label={product.price + ' Loopit Coins'}>Ⓛ {product.price}</span> : baseText(`shop.${product.state}`)}
+              {product.state === 'available' ? <span aria-label={product.price + ' Loopit Coins'} className="flex items-center gap-1"><img src={coinIcon} alt="" className="h-[1.2em] w-[1.2em]" />{product.price}</span> : baseText(`shop.${product.state}`)}
             </button>
           </article>
         ))}
