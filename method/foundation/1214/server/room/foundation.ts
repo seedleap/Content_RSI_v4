@@ -37,8 +37,9 @@ export class RoomState extends Schema {
 
 /** What a round's end looks like: a winner's sessionId, 'draw', or undefined to continue. */
 export type RoundResult = string | 'draw' | undefined;
-/** Reject an input with a reason the player sees, or keep the turn for another move. */
-export type InputResult = void | { reject: string } | { keepTurn: true };
+/** Reject an input with a reason the player sees (plus optional stable localization code/params), or keep the turn for another move. */
+export type RejectParams = Readonly<Record<string, string | number>>;
+export type InputResult = void | { reject: string; code?: string; params?: RejectParams } | { keepTurn: true };
 
 /** A seated or departed player; `uid` is set only for logged-in players (never from join options). */
 export type RoomPlayer = { sessionId: string; uid?: string; name: string };
@@ -397,14 +398,20 @@ export function createGameRoom<S extends RoomState, I, M extends Schema = Schema
       // Real-time clients keep sending until they see the round end: drop late or
       // early inputs silently instead of showing players an error.
       if (this.state.phase !== 'playing' || !this.state.players.has(client.sessionId)) return;
-      if (rules.turnBased && this.state.turn !== client.sessionId) return client.send('rejected', { reason: 'It is not your turn' });
-      if (!rules.isInput(raw)) return client.send('rejected', { reason: 'Invalid input' });
+      if (rules.turnBased && this.state.turn !== client.sessionId) return client.send('rejected', { reason: 'It is not your turn', code: 'not_your_turn' });
+      if (!rules.isInput(raw)) return client.send('rejected', { reason: 'Invalid input', code: 'invalid_input' });
       const player = this.roster.get(client.sessionId);
       if (!player) return;
       const outcome = rules.applyInput(this.state, client.sessionId, raw, {
         player, dock: this.roomDock.forPlayer(client.sessionId),
       });
-      if (outcome && 'reject' in outcome) return client.send('rejected', { reason: outcome.reject });
+      if (outcome && 'reject' in outcome) {
+        return client.send('rejected', {
+          reason: outcome.reject,
+          ...(outcome.code ? { code: outcome.code } : {}),
+          ...(outcome.params ? { params: outcome.params } : {}),
+        });
+      }
       const result = rules.result(this.state, false);
       if (result !== undefined) return this.endRound(result);
       if (rules.turnBased && !(outcome && 'keepTurn' in outcome)) this.state.turn = this.nextTurn(client.sessionId);

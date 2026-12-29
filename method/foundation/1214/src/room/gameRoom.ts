@@ -258,6 +258,12 @@ export type GameRoomOptions<I, F> = {
   uiIntervalMs?: number;
 };
 
+export type RoomNoticeEvent = Readonly<{
+  reason: string;
+  code?: string;
+  params?: Readonly<Record<string, string | number>>;
+}>;
+
 export type GameStore<V, I, F = V, Action = I> = {
   subscribe(listener: () => void): () => void;
   /** Latest snapshots; also safe to read every animation frame. */
@@ -266,6 +272,8 @@ export type GameStore<V, I, F = V, Action = I> = {
   isSynchronized(): boolean;
   /** Last server rejection for this client, e.g. "It is not your turn". */
   getNotice(): string | undefined;
+  /** Optional structured rejection event carrying stable `code` and `params` for client-side localization. */
+  getNoticeEvent?(): RoomNoticeEvent | undefined;
   /** One call per render frame. This advances native input and reads display poses. */
   frame(now: number, intent: I): F | undefined;
   send(input: Action): void;
@@ -323,13 +331,15 @@ export function createGameStore<V, I, F = V, Action = I>(room: JoinedRoom, toVie
   let active = true;
   let synchronized = true, awaitingSnapshot = false;
   const dropped = () => {
+    notice = undefined;
+    noticeEvent = undefined;
     if (options.canSend) {
-      if (publishedSynchronized !== isSynchronized()) publish();
+      publish();
       return;
     }
     const wasSynchronized = synchronized;
     synchronized = awaitingSnapshot = false;
-    if (wasSynchronized) publish();
+    publish(wasSynchronized);
   };
   const reconnected = () => { awaitingSnapshot = true; };
   const canSend = () => active && (options.canSend?.() ??
@@ -341,6 +351,7 @@ export function createGameStore<V, I, F = V, Action = I>(room: JoinedRoom, toVie
   let dirty = false;
   let viewChanged = false;
   let notice: string | undefined;
+  let noticeEvent: RoomNoticeEvent | undefined;
   let pending: ReturnType<typeof setTimeout> | undefined;
   const interval = Math.max(0, options.uiIntervalMs ?? (options.adapter ? 100 : 0));
   const getView = () => {
@@ -358,6 +369,7 @@ export function createGameStore<V, I, F = V, Action = I>(room: JoinedRoom, toVie
   let publishedRoom = roomView;
   let publishedView = view;
   let publishedNotice = notice;
+  let publishedNoticeEvent = noticeEvent;
   let publishedSynchronized = isSynchronized();
   const publish = (force = false) => {
     if (pending !== undefined) clearTimeout(pending);
@@ -366,13 +378,14 @@ export function createGameStore<V, I, F = V, Action = I>(room: JoinedRoom, toVie
     getView();
     const nextSynchronized = isSynchronized();
     if (!force && roomView === publishedRoom && !viewChanged && view === publishedView &&
-        notice === publishedNotice && nextSynchronized === publishedSynchronized) {
+        notice === publishedNotice && noticeEvent === publishedNoticeEvent && nextSynchronized === publishedSynchronized) {
       return;
     }
     publishedRoom = roomView;
     publishedView = view;
     viewChanged = false;
     publishedNotice = notice;
+    publishedNoticeEvent = noticeEvent;
     publishedSynchronized = nextSynchronized;
     listeners.forEach(listener => listener());
   };
@@ -404,7 +417,10 @@ export function createGameStore<V, I, F = V, Action = I>(room: JoinedRoom, toVie
       roomView = built.view;
       roomTracker = built.tracker;
       dirty = true;
-      if (roomTracker.header.phase !== previousPhase || !Object.is(roomTracker.header.round, previousRound)) notice = undefined;
+      if (roomTracker.header.phase !== previousPhase || !Object.is(roomTracker.header.round, previousRound)) {
+        notice = undefined;
+        noticeEvent = undefined;
+      }
       publish(true);
       return;
     }
@@ -412,7 +428,10 @@ export function createGameStore<V, I, F = V, Action = I>(room: JoinedRoom, toVie
     roomView = refreshed.next;
     roomTracker = refreshed.tracker;
     dirty = true;
-    if (roomTracker.header.phase !== previousPhase || !Object.is(roomTracker.header.round, previousRound)) notice = undefined;
+    if (roomTracker.header.phase !== previousPhase || !Object.is(roomTracker.header.round, previousRound)) {
+      notice = undefined;
+      noticeEvent = undefined;
+    }
     // The Runtime gate opens on the authoritative patch. Publish that patch
     // with the sync state before allowing the HUD to drop its reconnect hint.
     if (refreshed.coreChanged || resumed || (options.canSend && publishedSynchronized !== isSynchronized())) publish(resumed);
@@ -421,9 +440,20 @@ export function createGameStore<V, I, F = V, Action = I>(room: JoinedRoom, toVie
   room.onStateChange(changed);
   room.onDrop?.(dropped);
   if (!options.canSend) room.onReconnect?.(reconnected);
-  const removeRejected = room.onMessage('rejected', (message: { reason?: string }) => {
+  const removeRejected = room.onMessage('rejected', (message: { reason?: string; code?: string; params?: Record<string, unknown> }) => {
     if (!active) return;
-    notice = typeof message?.reason === 'string' ? message.reason : 'Not allowed';
+    const reason = typeof message?.reason === 'string' ? message.reason : 'Not allowed';
+    const code = typeof message?.code === 'string' && message.code.trim() ? message.code.trim() : undefined;
+    let params: Record<string, string | number> | undefined;
+    if (isPlainObject(message?.params)) {
+      const clean: Record<string, string | number> = {};
+      for (const [k, v] of Object.entries(message.params)) {
+        if (typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v))) clean[k] = v;
+      }
+      if (Object.keys(clean).length > 0) params = clean;
+    }
+    notice = reason;
+    noticeEvent = { reason, ...(code ? { code } : {}), ...(params ? { params } : {}) };
     publish(true);
   });
   if (caps) {
@@ -439,9 +469,10 @@ export function createGameStore<V, I, F = V, Action = I>(room: JoinedRoom, toVie
     getView,
     isSynchronized,
     getNotice: () => notice,
+    getNoticeEvent: () => noticeEvent,
     frame: (now, intent) => active ? options.adapter?.frame(now, intent) : undefined,
     // Ordinary discrete messages remain available; native movement goes through frame().
-    send(input) { if (canSend() && roomView.phase === 'playing') { notice = undefined; room.send('input', input); } },
+    send(input) { if (canSend() && roomView.phase === 'playing') { notice = undefined; noticeEvent = undefined; room.send('input', input); } },
     setReady(ready) { if (canSend()) room.send('ready', ready); },
     // Only send `__loopit_profile_name` after the room advertises capability so older room servers never disconnect in production.
     setName(name) {
