@@ -1,0 +1,1 @@
+developer_instructions = "修改 V4 仓库中的任何文件前，必须先读仓库根目录下的 .agents/skills/v4-codex-dev/SKILL.md。新增、删除、移动、重命名或只改一个字也适用。不改 V4 本身时不自动读取。"
