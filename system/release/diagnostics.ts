@@ -112,6 +112,16 @@ export function validationDiagnostic(step:string,e:unknown):Diagnostic {
   return {tool:'loopit',command:step,reason:'validation',...(detail?{detail}:{})}
 }
 
+// 只有 Creator 明确拒绝 API Key 才能删号。普通 401、权限不足和作品自己的构建输出不算。
+export const refusedOfficial='正式号 API Key 被拒绝'
+export function keyRefused(d:Diagnostic|undefined) {
+  if(d?.tool!=='loopit' || d.reason!=='command' || d.rejected || d.unsent ||
+    (d.httpStatus!==undefined && d.httpStatus!==401))return false
+  const r=d.releaseResult
+  if(r && r.code!=='UNAUTHORIZED')return false
+  return /^(?:loopit: |UNAUTHORIZED |Tool call \/tools\/(?:bootstrap|request|finish) failed: UNAUTHORIZED - )?The API Key was refused(?:\.|$)/.test(r?.detail??d.detail??'')
+}
+
 // 平台账号登录失效。请求在写入前就被拒绝，登录后可以照常再来。
 const login=/API Key was refused|HTTP 401\b/
 export const signedOut=(problem='')=>login.test(problem)

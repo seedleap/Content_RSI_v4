@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Listing } from './listing.ts'
-import { diagnosticOf, notReady, repeatableUpload, uncertainUpload, validationDiagnostic, type Diagnostic } from './diagnostics.ts'
+import { CommandFailure, diagnosticOf, keyRefused, notReady, refusedOfficial, repeatableUpload, uncertainUpload, validationDiagnostic, type Diagnostic } from './diagnostics.ts'
 import { captureDelivery, inspectInterruption, interrupted, mayRepeat, mayResend, maySubmit, publication, unpublished } from './recovery.ts'
 import type { Snapshot } from '../workshop/ledger.ts'
 import { heavy } from '../workshop/heavy.ts'
@@ -67,7 +67,7 @@ export const pace:Pace={ready:[3000,5000,10_000,15_000,20_000,...Array<number>(8
 const visibleOrReady=(r:Readiness)=>r.stage==='ready'||r.stage==='already_visible'
 
 // 仅在作品写锁下调用。所有外部写入前先落盘，重启只检查已有任务。
-export async function publishTarget(product:Product, target:Target, account:{home:string;profile:string;accountId?:string},
+export async function publishTarget(product:Product, target:Target, account:{home:string;profile:string;accountId?:string;removeRefused?:()=>boolean},
   binary:string|undefined, signal:AbortSignal, report:Report, waitMs:number, refresh:boolean, tools=commands,
   opts?:{singleProd?:boolean;pace?:Partial<Pace>},reader=tools===commands?productionReader:undefined) {
   const {dir:gameDir,gameId,digest,runId,methodId,listing,listingDigest,cover,coverDigest}=product
@@ -215,7 +215,20 @@ export async function publishTarget(product:Product, target:Target, account:{hom
   }
   try {
     const tags=releaseTags(digest,runId)
-    const {build,call}=tools(home,temp,signal,binary,tags,{report,...(singleProd?{optionalServer:true}:{})})
+    const {build,call:invoke}=tools(home,temp,signal,binary,tags,{report,...(singleProd?{optionalServer:true}:{})})
+    const call:Call=async(...args)=>{
+      try { return await invoke(...args) }
+      catch(e) {
+        if(target==='prod' && account.removeRefused && e instanceof CommandFailure && keyRefused(e.diagnostic)){
+          // 账号失效只影响本作，不再用同一把 Key 续传，也不改绑其他号。
+          const note=refusedOfficial+(account.removeRefused() ? '，已从号池删除' : '，未能从号池删除，请核对账号配置')
+          e.diagnostic.rejected=true
+          e.diagnostic.detail=note
+          e.message=note+'。'+e.message
+        }
+        throw e
+      }
+    }
     // 只对平台已在写入前拒绝、且至今仍未公开的首发再送审，其余只查询原任务。
     const refused=!!prev && same && maySubmit(prev) &&
       publication(await call(temp,'release-status','--project',prev.projectId!),prev)==='draft'
@@ -243,7 +256,8 @@ export async function publishTarget(product:Product, target:Target, account:{hom
         try { result=await inspectInterruption(temp,log,r,call) }
         catch(e) {
           // 等待期间某次没读到不算结论，到时限仍读不到就停。
-          if(signal.aborted || !diagnosticOf(e) || Date.now()>=until)throw e
+          const d=diagnosticOf(e)
+          if(signal.aborted || !d || d.detail?.startsWith(refusedOfficial) || Date.now()>=until)throw e
           result=undefined
         }
         if((result && result.state!=='busy') || Date.now()>=until)break

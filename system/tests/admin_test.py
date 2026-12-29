@@ -129,6 +129,7 @@ class BackOffice(unittest.TestCase):
             official.directory(folder)
         official.write(official.PRIV / "official-admin.json", settings)
         official.write(official.POOL, dict(accounts={}, splitAccounts=[], tieBreakOrder=[], allocationMode="random"))
+        self.assertEqual(official.pool_homes(official.read_pool()), [])
         self.assertEqual(official.Enroll().one("1"), "ready")
         self.assertFalse(official.STATE.joinpath("1").exists())
         job = official.Enroll(True)

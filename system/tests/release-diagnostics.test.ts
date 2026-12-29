@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { CommandFailure, diagnosticOf, disrupted, repeatableUpload, shortReason, signedOut, uncertainUpload, validationDiagnostic, type Diagnostic } from '../release/diagnostics.ts'
+import { CommandFailure, diagnosticOf, disrupted, keyRefused, repeatableUpload, shortReason, signedOut, uncertainUpload, validationDiagnostic, type Diagnostic } from '../release/diagnostics.ts'
 import { commands, installEnv } from '../release/loopit.ts'
 
 function fake(t:TestContext) {
@@ -182,6 +182,20 @@ test('失败说明断在 Creator 的哪一步，能否在原交付里再试，�
   assert.equal(disrupted(safe(new CommandFailure('loopit','publish',9,undefined,'interrupted'))),false)
   assert.equal(disrupted(safe(new CommandFailure('loopit','publish',9,undefined,'timeout'))),true)
   assert.equal(shortReason('open /tools/request/private failed'),'open … failed')
+})
+
+test('只识别 Creator 明确拒绝正式号 API Key 的失败',()=>{
+  const message='The API Key was refused. It may be revoked or expired; ask for a new Key and run login. (UNAUTHORIZED)'
+  const failed=(stderr:string)=>new CommandFailure('loopit','link',9,{code:1,stderr}).diagnostic
+  assert.equal(keyRefused(failed('loopit: '+message)),true)
+  assert.equal(keyRefused(failed('Tool call /tools/bootstrap failed: UNAUTHORIZED - '+message)),true)
+  for(const other of ['HTTP 401','HTTP 403','HTTP 429','fetch failed','UNAUTHORIZED','The project build failed: '+message])
+    assert.equal(keyRefused(failed('loopit: '+other)),false,other)
+  assert.equal(keyRefused(validationDiagnostic('link',message)),false)
+  assert.equal(keyRefused(new CommandFailure('pnpm','run',9,{code:1,stderr:message}).diagnostic),false)
+  const release=(code:string)=>keyRefused({tool:'loopit',command:'release',reason:'command',releaseResult:{status:'failed',code,detail:message}})
+  assert.equal(release('UNAUTHORIZED'),true)
+  assert.equal(release('NOT_PUBLISHABLE'),false)
 })
 
 test('Creator 重新构建时用共用的包缓存，别的步骤不带',{skip:process.platform==='win32'},async t=>{
