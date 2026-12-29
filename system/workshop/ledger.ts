@@ -73,8 +73,9 @@ const sameFoundation:Record<string,readonly string[]>={
   // 8425 之后只加了 pace 自测和插值写法的说明，成品和验收标准不变。
   // b562 之后改了购买结果上报、结果不明的核对、提示文案和内购自测，代码都在固定文件里，另有说明文字。
   // 补齐后重测过构建、首个核心操作回放和内购。
-  // f824 之后只把充一次的常见金额从 80 币改成 40 币，动的是定价说明和标价提醒，成品和验收标准不变。
-  'c7c5bd5c6cbe3185b3bfe18d00563c80e506910a05fe21e13bb70c761f02c54d':['93ec8560bafa57ac91e2ecb0266d00d919470487572591006c91b0dcd1221c09'],
+  // f824 之后只在购买代码里加了 Loopit 币图标，起步商店和说明跟着换，旧副本补齐后重测过构建。
+  // 之后又把充一次的常见金额从 80 币改成 40 币，只动定价说明和标价提醒，成品和验收标准不变。
+  '95771594ca39e2ed754452b00ad9740df723441565fb49aad1d0a1779fec8245':['93ec8560bafa57ac91e2ecb0266d00d919470487572591006c91b0dcd1221c09'],
 }
 export const priorFoundations=()=>sameFoundation[foundationDigest()]??[]
 export const knownFoundation=(hash:string)=>hash===foundationDigest() || priorFoundations().includes(hash)

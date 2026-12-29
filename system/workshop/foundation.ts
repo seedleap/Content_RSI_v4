@@ -48,8 +48,8 @@ const priorEvents=[
 const upgrades:{name:string,files:Record<string,readonly string[]>}[]=[
   {name:'通用埋点',files:{[events]:priorEvents}},
   {name:'购买',files:{
-    'src/commerce.ts':['90159472b2bfe8b13c4aa47c2f948b2997401aabbfd45c087d4675cc05aff5bb'],
-    'src/baseCopy.ts':['cb7d01b9a69dd8b5706e51f222fed064fc95a4cf425cd4c7876d9ae03bc8c67c'],
+    'src/commerce.ts':['90159472b2bfe8b13c4aa47c2f948b2997401aabbfd45c087d4675cc05aff5bb','68fcfe550c0ee0a0cf818dc95fdfa1a2ca22b8aef9a3e5a3e3239c1eaa249746'],
+    'src/baseCopy.ts':['cb7d01b9a69dd8b5706e51f222fed064fc95a4cf425cd4c7876d9ae03bc8c67c','2889c1cd3a5f93a7b8da10710c770424c54eafde743a0cdc624b595f1cd86776'],
   }},
 ]
 const outdated=(dir:string)=>upgrades.filter(({files})=>
