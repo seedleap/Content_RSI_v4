@@ -432,19 +432,23 @@ test('the daily cap holds probes back as well, a usage limit on making does not'
   assert.equal(f.did('make'),0)
 })
 
-test('the platform check only reads the status of the last public staging game',{skip:process.platform==='win32'},async t => {
+test('the platform check only reads the status of the last public game, whichever account it is on',{skip:process.platform==='win32'},async t => {
   const f = setup(t), [a,b,c] = f.signed(3), root = realpathSync(mkdtempSync(join(tmpdir(),'v4-ping-')))
   t.after(() => rmSync(root,{recursive:true,force:true}))
   const tool = join(root,'loopit'), seen = join(root,'seen'), signal = new AbortController().signal
   const answer = (body:string) => writeFileSync(tool,`#!${process.execPath}\nrequire('fs').appendFileSync(${JSON.stringify(seen)},process.argv.slice(2).filter((v,i,all)=>v!=='--workspace'&&all[i-1]!=='--workspace').join(' ')+'\\n');${body}`,{mode:0o700})
-  const account = {staging:{home:root,profile:'staging'},prod:undefined,binary:tool}
+  const account = {accounts:[{home:root,profile:'staging'},{home:root,profile:'prod'}],binary:tool}
   answer('console.log(JSON.stringify({results:[{projectId:"x",status:"live"}]}))')
   assert.deepEqual(await ping(f.library,signal,account),{reached:null},'还没有公开过的作品，不拦')
   f.put(a,'staging',{status:'live',checkedAt:'2026-01-01T00:00:00.000Z'})
   f.put(b,'staging',{status:'live',checkedAt:'2026-01-02T00:00:00.000Z'})
   f.put(c,'staging',{status:'unknown',checkedAt:'2026-01-03T00:00:00.000Z'})
   assert.deepEqual(await ping(f.library,signal,account),{reached:true})
-  assert.equal(readFileSync(seen,'utf8'),'release-status --project '+b+'-staging\n')
+  // 只发正式号的作品没有测试号回执，照样能探路。账号已不在用的跳过。
+  f.put(a,'prod',{status:'live',checkedAt:'2026-01-04T00:00:00.000Z'})
+  f.put(b,'prod',{status:'live',profile:'retired',checkedAt:'2026-01-05T00:00:00.000Z'})
+  assert.deepEqual(await ping(f.library,signal,account),{reached:true})
+  assert.equal(readFileSync(seen,'utf8'),'release-status --project '+b+'-staging\nrelease-status --project '+a+'-prod\n')
   answer('console.error("loopit: Loopit could not be reached (ECONNRESET). (NETWORK)");process.exit(1)')
   await assert.rejects(ping(f.library,signal,account),/loopit release-status 网络连接异常/)
 })

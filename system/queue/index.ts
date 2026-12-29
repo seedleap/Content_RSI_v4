@@ -81,7 +81,7 @@ function add(store:Store, args:string[]) {
     ...(values['no-tag'] ? {noTag:true} : {}),...(kind ? {kind} : {})}
   // 重复执行同一条 add 不会重做，还没做完的相同输入跳过。
   const waiting = store.list().filter(unfinished), pending = new Set(waiting.map(item => same(item.input)))
-  // 跳过的条目沿用原来的选择。原来要双号公开的不能当成已经改为仅测试号。
+  // 跳过的条目沿用原来的选择。原来要发正式号的不能当成已经改为仅测试号。
   const both = !options.stagingOnly ? [] : waiting.filter(item => ready.includes(same(item.input)) && !item.options.stagingOnly && !item.options.localOnly)
   if (both.length) throw new Error('条目 '+both.map(item => item.id).join('、')+' 是相同的输入，加入时没有选仅测试号，全部未加入。请先处理原条目')
   const added:string[] = [], skipped:string[] = [], at = new Date().toISOString()

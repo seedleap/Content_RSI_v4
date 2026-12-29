@@ -22,6 +22,9 @@ export async function autoRelease(dir:string,g:Game,signal:AbortSignal,log:Repor
   const source=candidate ?? join(dir,'current')
   assertDigest(source,digest)
   const staging=latest(dir,'staging'), prod=latest(dir,'prod')
+  // 默认只发正式号。已在测试号建过项目的照旧先测试号后正式号，两端保持同一版本。
+  const prodOnly=!staging && !g.stagingOnly
+  // 只有正式号回执的旧作可能没有英文文案、封面和服务端，沿用线上原样。首发必须齐全。
   const singleProd=!!prod && !staging
   check(!g.stagingOnly || !prod,'档案标为仅测试号，但已有正式号回执，请人工核对')
   inspectSource(source,{singleProd})
@@ -42,7 +45,7 @@ export async function autoRelease(dir:string,g:Game,signal:AbortSignal,log:Repor
     check(staging || prod || !expired.some(Boolean) || expiredControl,'首发实验已过期，全部到期且核实原体验后可手动 publish --expired-control')
   }
   check(!expiredControl || launch,'仅用于已到期的首发实验')
-  const accounts=g.stagingOnly ? stagingAccount() : configureAccounts(dir,singleProd?{singleProd:true}:undefined)
+  const accounts=g.stagingOnly ? stagingAccount() : configureAccounts(dir,prodOnly?{singleProd:true}:undefined)
   // A replaced cover reaches staging first, so the two receipts may briefly differ.
   check(!prod || !staging || staging.projectId!==prod.projectId,'两端发布档案冲突，请人工核对')
   for(const prior of [staging,prod]){
@@ -88,12 +91,12 @@ export async function autoRelease(dir:string,g:Game,signal:AbortSignal,log:Repor
     log('正在核对或发布'+(target==='staging'?'测试号':'正式号'))
     const account=accounts[target]
     check(account,'缺少发布账号')
-    const result=await publishTarget(product,target,account,accounts.binary,signal,log,waitMs,refresh,undefined,{pace:{idleMs},...(singleProd?{singleProd:true}:{})})
+    const result=await publishTarget(product,target,account,accounts.binary,signal,log,waitMs,refresh,undefined,{pace:{idleMs},...(prodOnly?{singleProd:true}:{})})
     check(result.status==='live' && result.step==='release-status' && result.digest===digest &&
       (result.coverDigest??'')===(image.coverDigest??'') && result.listingDigest===listingDigest,'本版尚未确认公开，暂停后续发布')
     return result
   }
-  const test=singleProd ? undefined : await send('staging',prod?.status!=='live'||prod.digest!==digest||prod.coverDigest!==image.coverDigest)
+  const test=prodOnly ? undefined : await send('staging',prod?.status!=='live'||prod.digest!==digest||prod.coverDigest!==image.coverDigest)
   // 仅测试号到此为止，转正式号要用 publish --prod。
   if(g.stagingOnly)return {staging:test}
   const live=await send('prod',!!candidate)

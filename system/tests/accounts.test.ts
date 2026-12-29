@@ -15,8 +15,8 @@ const probe = `
   const [dir,other] = process.argv.slice(1)
   const before=JSON.stringify(process.env)
   try {
-    const {staging,prod={},binary}=other==='staging-only'?stagingAccount():configureAccounts(dir)
-    const second=other&&other!=='staging-only'?configureAccounts(other).prod.home:undefined
+    const {staging={},prod={},binary}=other==='staging-only'?stagingAccount():configureAccounts(dir,other==='prod-only'?{singleProd:true}:undefined)
+    const second=other&&!other.endsWith('-only')?configureAccounts(other).prod.home:undefined
     console.log(JSON.stringify({staging:staging.home,prod:prod.home,cli:binary,second}))
   } catch(e) { console.log(JSON.stringify({error:String(e)})) }
   if(before!==JSON.stringify(process.env)) throw Error('账号选择污染进程环境')
@@ -155,6 +155,18 @@ test('手工指定正式号不能改变测试号送审前已选好的账号',t=>
   assert.match(override(other).error??'',/与首次分配/)
   assert.equal(override(selected).prod,selected)
   assert.equal(f.reserve(),selected)
+})
+
+test('只发正式号不需要测试号能登录，但正式号仍不能指向测试号目录',{skip:process.platform==='win32'},t=>{
+  const f=fixture(t), pick=()=>f.run({},'prod-only')
+  rmSync(join(f.staging,'credentials.json'))
+  const r=pick()
+  assert.deepEqual([r.error,r.staging],[undefined,undefined])
+  assert.ok(r.prod===f.a || r.prod===f.b)
+  assert.equal(pick().prod,r.prod)
+  rmSync(f.staging,{recursive:true})
+  symlinkSync(r.prod!,f.staging)
+  assert.match(pick().error??'',/账号目录必须分开/)
 })
 
 test('仅测试号只取测试号，不分配正式号，测试号目录指向正式号时拒绝',{skip:process.platform==='win32'},t=>{

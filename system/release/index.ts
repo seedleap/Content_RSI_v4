@@ -74,12 +74,12 @@ export async function publishTarget(product:Product, target:Target, account:{hom
   const {home,profile}=account
   const singleProd=!!opts?.singleProd && target==='prod'
   const waits:Pace={...pace,...opts?.pace}
-  if(!singleProd)check(listing && listingDigest && cover && coverDigest,'缺少发布文案或封面')
   const dir=join(gameDir,'releases')
   const file=join(dir,target+'.json')
   const log=join(gameDir,'releases.jsonl')
   check(!lstatSync(log,{throwIfNoEntry:false})?.isSymbolicLink(),'发布记录路径异常')
   const prev=latest(gameDir,target)
+  if(!singleProd || !prev)check(listing && listingDigest && cover && coverDigest,'缺少发布文案或封面')
   const other=singleProd?undefined:latest(gameDir,target==='staging'?'prod':'staging')
   const requested=prev?.projectId
   const input=product.candidate ?? join(gameDir,'current')

@@ -406,6 +406,10 @@ test('status is read-only and distinguishes local acceptance, partial and confir
     ...current,gameId:id,target,digest,projectId:target+'-project',taskId:target+'-task',profile:target,
     coverDigest:'f'.repeat(64),releaseId:'release-'+target,status:'live',step:'release-status',checkedAt:new Date().toISOString(),
   })
+  // The default has only the official receipt. Once there is a staging one, both must match.
+  record('prod')
+  assert.equal(query().publication,'live')
+  rmSync(join(receipts,'prod.json'))
   record('staging')
   assert.equal(query().publication,'incomplete')
   record('prod','b'.repeat(64))

@@ -9,7 +9,7 @@ import type { Ramp } from './ramp.ts'
 import type { Trouble } from './upstream.ts'
 
 // waiting 待备素材或待制作　preparing 正在备素材　starting 正在派发　making 制作中　retry 待续办　signed 已签收，待画封面或待发布
-// covering 封面绘制中　publishing 发布中　live 已双号公开　staged 仅测试号，已公开　done 仅本地，已完成　held 要人工处理　failed 制作失败　dropped 已移出队列
+// covering 封面绘制中　publishing 发布中　live 正式号已公开　staged 仅测试号，已公开　done 仅本地，已完成　held 要人工处理　failed 制作失败　dropped 已移出队列
 export type State = 'waiting'|'preparing'|'starting'|'making'|'retry'|'signed'|'covering'|'publishing'|'live'|'staged'|'done'|'held'|'failed'|'dropped'
 export type Options = {localOnly?:true, stagingOnly?:true, blind?:true, iap?:true, noTag?:true, kind?:Kind}
 export type Item = {

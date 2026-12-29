@@ -591,7 +591,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     const uploaded = sent.length>0, bumpy = sent.some(r => !!r.retried?.length)
     if (s.publication==='live') {
       arrived(item,uploaded,true,bumpy)
-      note(item,'双号已公开'+(s.tag?.next ? '，标签队列待补交：'+(s.tag.problem ?? '登记中断') : ''))
+      note(item,'正式号已公开'+(s.tag?.next ? '，标签队列待补交：'+(s.tag.problem ?? '登记中断') : ''))
       return save(item,{state:'live',problem:undefined})
     }
     if (s.publication==='staging-live') {
@@ -644,10 +644,10 @@ export function createRunner(library:string, store:Store, deps:Deps) {
   // 人工发布过的作品也认，不再列为待处理。仅测试号的作品之后由人工转了正式号，也在这里认出来。
   function published(item:Item):'live'|'staged'|undefined {
     try {
-      const dir = dirOf(item), {current,stagingOnly} = readGame(dir), prod = latest(dir,'prod')
+      const dir = dirOf(item), {current,stagingOnly} = readGame(dir), staging = latest(dir,'staging'), prod = latest(dir,'prod')
       const open = (r:typeof prod) => !!current && r?.status==='live' && r.digest===current.digest
-      if (!open(latest(dir,'staging'))) return
-      return open(prod) ? 'live' : stagingOnly && !prod ? 'staged' : undefined
+      if (staging && !open(staging)) return
+      return open(prod) ? 'live' : stagingOnly && staging && !prod ? 'staged' : undefined
     } catch { return }
   }
   function load() {
@@ -758,7 +758,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       else if (['held','failed','staged'].includes(item.state) && item.gameId) {
         const state = published(item)
         if (!state || state===item.state) continue
-        note(item,'已由人工发布，'+(state==='live' ? '双号' : '测试号')+'已公开')
+        note(item,'已由人工发布，'+(state==='live' ? '正式号' : '测试号')+'已公开')
         save(item,{state,problem:undefined})
       }
     }

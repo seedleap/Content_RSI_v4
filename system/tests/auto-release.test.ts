@@ -219,10 +219,50 @@ switch(op){
     setPhase:(phase:string,target='staging')=>writeFileSync(target==='staging'?mode:mode+'-prod',phase)}
 }
 
-test('publish stages first, binds two new projects once, reuses both on updates and deduplicates',posix,t=>{
+test('publish goes straight to one official account, binds one project once and never touches staging',posix,t=>{
   const f=fixture(t)
+  // The staging account is not needed at all.
+  delete f.env.CONTENT_RSI_V4_STAGING_HOME
+  const row=f.invoke(true)
+  assert.deepEqual([row.releases.staging,row.releases.prod.status,row.stagingOnly],[null,'live',undefined])
+  assert.deepEqual(f.platform(),first('prod'))
+  const pin=f.pin(), before=f.writes()
+  assert.equal(pin.source,'ai')
   f.invoke(true)
-  const initial=[...first('staging'),...first('prod')]
+  assert.deepEqual(f.writes(),before)
+  const v2=f.ready(2)
+  f.invoke(true)
+  assert.deepEqual(f.writes().slice(before.length),update('prod').slice(0,-1))
+  const r=f.receipt('prod')
+  assert.deepEqual([r.projectId,r.status,r.dock,r.taskId,r.runId,r.digest,r.coverDigest],
+    ['prod-project','live','bound','prod-task-2',v2.runId,v2.digest,pin.digest])
+  assert.equal(f.captures(),'1')
+  assert.deepEqual(f.sent(),Array(2).fill('prod '+pin.digest))
+  assert.ok(!existsSync(join(f.game,'releases/staging.json')))
+})
+
+test('the first official release still needs every project file and the English listing',posix,t=>{
+  for(const file of ['server/package.json','public/colyseus.json','release.en.json']){
+    const f=fixture(t)
+    rmSync(join(f.current,file))
+    const path=join(f.game,'game.json'), g=readJSON<Record<string,object>>(path), digest=digestSource(f.current)
+    writeFileSync(path,JSON.stringify({...g,current:{...g.current,digest},evidence:{...g.evidence,digest}}))
+    assert.ok(f.invoke(false).problem.includes(file),file)
+    assert.deepEqual(f.platform(),[])
+  }
+})
+
+test('the official account may never be the staging one',posix,t=>{
+  const f=fixture(t)
+  f.env.CONTENT_RSI_V4_PROD_HOME=f.env.CONTENT_RSI_V4_STAGING_HOME
+  assert.match(f.invoke(false).problem,/测试与正式账号目录必须分开/)
+  assert.deepEqual(f.platform(),[])
+})
+
+test('a game that went to staging first keeps both projects, and updates go to staging and then prod',posix,t=>{
+  const f=fixture(t)
+  both(f)
+  const initial=[...first('staging'),'staging release-status',...first('prod')]
   assert.deepEqual(f.platform(),initial)
   const before=f.writes()
   f.invoke(true)
@@ -254,15 +294,15 @@ test('publish stages first, binds two new projects once, reuses both on updates 
 for(const phase of ['dock-error','wrong-task','wrong-binding']){
   test('Creator stops the delivery before public release on '+phase,posix,t=>{
     const f=fixture(t)
-    f.setPhase(phase)
+    f.setPhase(phase,'prod')
     f.invoke(false)
     const uploaded=phase==='wrong-binding'
-    assert.deepEqual(f.platform(),first('staging').slice(0,uploaded?4:3))
-    const receipt=f.receipt('staging')
+    assert.deepEqual(f.platform(),first('prod').slice(0,uploaded?4:3))
+    const receipt=f.receipt('prod')
     assert.equal(receipt.step,uploaded?'publish':'deploy-dock')
     assert.equal(receipt.resumeBlocked,true)
     f.invoke(false)
-    assert.deepEqual(f.platform(),first('staging').slice(0,uploaded?4:3))
+    assert.deepEqual(f.platform(),first('prod').slice(0,uploaded?4:3))
   })
 }
 
@@ -272,11 +312,12 @@ test('a first upload lost on either account is repeated once in the same project
   f.setPhase('lost-once')
   f.setPhase('lost-once','prod')
   writeFileSync(join(f.root,'held-prod'),'')
-  const row=f.invoke(false)
+  run(f,0,'publish',id,'--staging-only')
+  const row=run(f,1,'publish',id,'--prod')
   const look=(target:string)=>['release-status','link','pull','release-status'].map(op=>target+' '+op)
   const cut=(target:string)=>first(target).slice(0,3)
   const staging=[...cut('staging'),...look('staging'),...update('staging')]
-  assert.deepEqual(f.platform(),[...staging,...cut('prod'),...look('prod')])
+  assert.deepEqual(f.platform(),[...staging,'staging release-status',...cut('prod'),...look('prod')])
   assert.equal(row.releases.staging.status,'live')
   assert.equal(row.releases.prod.next,'upload')
   assert.match(row.problem,/没有重传也没有取消/)
@@ -290,33 +331,47 @@ test('a first upload lost on either account is repeated once in the same project
   assert.equal(f.captures(),'1')
 })
 
-test('files cut off on either account are sent again at once, and queue ping reads the public staging game',posix,t=>{
+test('files cut off on either account are sent again at once, and queue ping reads the last public game',posix,t=>{
   const f=fixture(t)
   f.setPhase('cut-once')
   f.setPhase('cut-once','prod')
-  f.invoke(true)
+  both(f)
   const again=(target:string)=>first(target).toSpliced(4,0,target+' publish')
-  assert.deepEqual(f.platform(),[...again('staging'),...again('prod')])
+  assert.deepEqual(f.platform(),[...again('staging'),'staging release-status',...again('prod')])
   for(const target of ['staging','prod'] as const)
     assert.deepEqual([f.receipt(target).status,f.receipt(target).retried,f.receipt(target).repeat],['live',['upload'],undefined])
   const before=f.platform().length
   const reached=f.cli('queue','ping')
-  assert.deepEqual([reached.status,JSON.parse(reached.stdout),f.platform().slice(before)],[0,{reached:true},['staging release-status']])
-  f.setPhase('unknown')
+  assert.deepEqual([reached.status,JSON.parse(reached.stdout),f.platform().slice(before)],[0,{reached:true},['prod release-status']])
+  f.setPhase('unknown','prod')
   const lost=f.cli('queue','ping')
   assert.equal(lost.status,1)
   assert.match(lost.stderr,/loopit release-status 执行失败/)
 })
 
 for(const phase of ['in_review','unknown']){
-  test('publish waits for the original staging task after '+phase,posix,t=>{
+  test('publish waits for the original official task after '+phase,posix,t=>{
+    const f=fixture(t)
+    f.setPhase(phase,'prod')
+    f.invoke(false)
+    const initial=phase==='in_review'?first('prod'):first('prod').slice(0,-1)
+    assert.deepEqual(f.platform(),initial)
+    assert.equal(f.receipt('prod').status,phase)
+    f.invoke(false)
+    assert.deepEqual(f.platform(),[...initial,'prod release-status'])
+    f.setPhase('live','prod')
+    f.invoke(true)
+    assert.deepEqual(f.platform(),[...initial,'prod release-status','prod release-status'])
+    assert.equal(f.receipt('prod').status,'live')
+  })
+  test('a game already on its way to staging waits for that task before prod after '+phase,posix,t=>{
     const f=fixture(t)
     f.setPhase(phase)
-    f.invoke(false)
+    run(f,1,'publish',id,'--staging-only')
     const initial=phase==='in_review'?first('staging'):first('staging').slice(0,-1)
     assert.deepEqual(f.platform(),initial)
     assert.equal(f.receipt('staging').status,phase)
-    f.invoke(false)
+    run(f,1,'publish',id,'--prod')
     assert.deepEqual(f.platform(),[...initial,'staging release-status'])
     f.setPhase('live')
     f.invoke(true)
@@ -330,14 +385,23 @@ for(const phase of ['in_review','unknown']){
   })
 }
 
-for(const account of ['CONTENT_RSI_V4_STAGING_HOME','CONTENT_RSI_V4_PROD_HOME']){
-  test('missing '+account+' prevents writes to either environment',posix,t=>{
-    const f=fixture(t)
-    delete f.env[account]
-    f.invoke(false)
-    assert.deepEqual(f.platform(),[])
-  })
-}
+test('a missing account prevents writes to either environment',posix,t=>{
+  const f=fixture(t)
+  const {CONTENT_RSI_V4_STAGING_HOME:staging,CONTENT_RSI_V4_PROD_HOME:prod}=f.env
+  delete f.env.CONTENT_RSI_V4_PROD_HOME
+  f.invoke(false)
+  assert.deepEqual(f.platform(),[])
+  run(f,0,'publish',id,'--staging-only')
+  // Both are needed once the game has a staging project.
+  const before=f.platform()
+  assert.equal(run(f,1,'publish',id,'--prod').publication,'incomplete')
+  delete f.env.CONTENT_RSI_V4_STAGING_HOME
+  f.env.CONTENT_RSI_V4_PROD_HOME=prod
+  f.invoke(false)
+  assert.deepEqual(f.platform(),before)
+  f.env.CONTENT_RSI_V4_STAGING_HOME=staging
+  f.invoke(true)
+})
 
 test('构建过程篡改副本时不能触达发布平台',posix,t=>{
   const f=fixture(t)
@@ -349,11 +413,11 @@ test('构建过程篡改副本时不能触达发布平台',posix,t=>{
 
 test('未决发布不能套用到新的签收版本',posix,t=>{
   const f=fixture(t)
-  f.setPhase('unknown')
+  f.setPhase('unknown','prod')
   f.invoke(false)
   const before=f.platform()
   f.ready(2)
-  f.setPhase('live')
+  f.setPhase('live','prod')
   f.invoke(false)
   assert.deepEqual(f.platform(),before)
 })
@@ -398,18 +462,18 @@ test('提前画好的封面不联系平台，重复执行不再画，发布时�
   assert.deepEqual([f.pin(),f.captures(),f.platform()],[pin,'11',[]])
   f.invoke(true)
   assert.equal(f.captures(),'11')
-  for(const target of ['staging','prod'])assert.equal(f.receipt(target).coverDigest,pin.digest)
+  assert.equal(f.receipt('prod').coverDigest,pin.digest)
   // 只有正式号回执又没有封面记录的旧作，不替它另画一张。
-  for(const name of ['staging.json','cover.json'])rmSync(join(f.game,'releases',name))
-  const history=join(f.game,'releases.jsonl')
-  writeFileSync(history,readFileSync(history,'utf8').split('\n').filter(line=>!line.includes('"target":"staging"')).join('\n'))
+  rmSync(join(f.game,'releases/cover.json'))
   assert.match(JSON.parse(f.cli('cover',id,'--ensure').stdout).problem,/沿用线上封面/)
   assert.equal(f.captures(),'11')
 })
 
-test('只有人工指定才换封面，换后两端按更新流程同步且不再绘制',posix,t=>{
+for(const targets of [['prod'],['staging','prod']])
+test('只有人工指定才换封面，换后按更新流程换上且不再绘制 '+targets.join('、'),posix,t=>{
   const f=fixture(t)
-  f.invoke(true)
+  if(targets.length>1)both(f)
+  else f.invoke(true)
   const first=f.pin(), initial=f.platform()
   const manual=join(f.root,'manual.png')
   writeFileSync(manual,testPng(8,12,{seed:9}))
@@ -425,16 +489,16 @@ test('只有人工指定才换封面，换后两端按更新流程同步且不�
   assert.equal(row.publication,'incomplete')
   assert.equal(row.cover.source,'manual')
   assert.equal(row.cover.digest,sha(testPng(8,12,{seed:9})))
-  assert.match(changed.stderr,/运行 publish 后两端按更新流程同步/)
+  assert.match(changed.stderr,targets.length>1 ? /运行 publish 后两端按更新流程同步/ : /运行 publish 后按更新流程换上/)
   assert.deepEqual(f.platform(),initial)
   assert.equal(f.pin().replaces,first.digest)
 
   f.invoke(true)
   assert.equal(f.captures(),'1')
   assert.deepEqual(f.platform().slice(initial.length).filter(c=>!c.endsWith(' release-status')),
-    [...update('staging'),...update('prod')].filter(c=>!c.endsWith(' release-status')))
-  assert.deepEqual(f.sent().slice(2),['staging','prod'].map(target=>target+' '+row.cover.digest))
-  for(const target of ['staging','prod'])assert.equal(f.receipt(target).coverDigest,row.cover.digest)
+    targets.flatMap(update).filter(c=>!c.endsWith(' release-status')))
+  assert.deepEqual(f.sent().slice(targets.length),targets.map(target=>target+' '+row.cover.digest))
+  for(const target of targets)assert.equal(f.receipt(target).coverDigest,row.cover.digest)
   const done=f.writes()
   f.invoke(true)
   assert.deepEqual(f.writes(),done)
@@ -452,7 +516,7 @@ test('只有人工指定才换封面，换后两端按更新流程同步且不�
 
 test('有未确认的发布时拒绝换封面',posix,t=>{
   const f=fixture(t)
-  f.setPhase('unknown')
+  f.setPhase('unknown','prod')
   f.invoke(false)
   const before=f.pin(), calls=f.platform()
   const manual=join(f.root,'manual.png')
@@ -466,7 +530,7 @@ test('有未确认的发布时拒绝换封面',posix,t=>{
 
 test('换封面后正式号中断，续发只查原任务，状态不误报冲突',posix,t=>{
   const f=fixture(t)
-  f.invoke(true)
+  both(f)
   const manual=join(f.root,'manual.png')
   writeFileSync(manual,testPng(8,12,{seed:9}))
   assert.equal(f.cli('cover',id,manual).status,0)
@@ -489,7 +553,7 @@ test('换封面后正式号中断，续发只查原任务，状态不误报冲�
 
 test('旧作品沿用首发截图并补记封面，不重新绘制',posix,t=>{
   const f=fixture(t)
-  f.invoke(true)
+  both(f)
   const {digest}=f.pin(), covers=join(f.game,'releases','covers')
   // The layout written before AI covers: a bare digest file and no cover record.
   renameSync(join(covers,digest+'.png'),join(covers,digest))
@@ -665,6 +729,12 @@ const run=(f:ReturnType<typeof fixture>,exit:number,...args:string[])=>{
   return {...(r.stdout ? JSON.parse(r.stdout) : {}),stderr:r.stderr}
 }
 
+// 先发测试号、再转正式号，之后两端同步。
+const both=(f:ReturnType<typeof fixture>)=>{
+  run(f,0,'publish',id,'--staging-only')
+  assert.equal(run(f,0,'publish',id,'--prod').publication,'live')
+}
+
 test('仅测试号的作品只联系测试号，重复发布和续作都不碰正式号，--prod 之后才发正式号',posix,t=>{
   const f=fixture(t)
   // 仅测试号不需要也不分配正式号。
@@ -679,7 +749,7 @@ test('仅测试号的作品只联系测试号，重复发布和续作都不碰�
   f.env.CONTENT_RSI_V4_PROD_HOME=prodHome
   // 不带选项也只核对测试号。
   assert.equal(run(f,0,'publish',id).publication,'staging-live')
-  // 固定的工坊版本留到双号都公开，只发了测试号时不放开。
+  // 固定的工坊版本留到正式号公开，只发了测试号时不放开。
   const version={id:'0123456789ab',commit:'c'.repeat(40)}
   writeFileSync(join(f.game,'game.json'),JSON.stringify({...record(f),localOnly:false,version}))
   assert.equal(run(f,0,'resume',id).publication,'staging-live')
@@ -730,6 +800,23 @@ test('仅测试号的作品改版后更新原测试项目，不碰正式号，�
   assert.deepEqual([row.publication,row.stagingOnly],['staging-live',true])
   assert.equal(run(f,0,'publish',id,'--prod').publication,'live')
   assert.equal(f.receipt('prod').digest,digest)
+})
+
+test('本地制作的作品发到正式号后解除本地限制，没确认公开时不解除',posix,t=>{
+  const f=fixture(t)
+  writeFileSync(join(f.game,'game.json'),JSON.stringify({...record(f),localOnly:true,pendingLocalMake:'r1'}))
+  f.setPhase('in_review','prod')
+  assert.equal(f.invoke(false).localOnly,true)
+  f.setPhase('live','prod')
+  assert.deepEqual([f.invoke(true).localOnly,record(f).pendingLocalMake],[false,undefined])
+  assert.ok(f.platform().every(call=>call.startsWith('prod ')))
+})
+
+test('还没发过测试号的作品转正式号时直接发正式号',posix,t=>{
+  const f=fixture(t)
+  writeFileSync(join(f.game,'game.json'),JSON.stringify({...record(f),stagingOnly:true}))
+  assert.equal(run(f,0,'publish',id,'--prod').publication,'live')
+  assert.deepEqual(f.platform(),first('prod'))
 })
 
 test('续作可以改为仅测试号，本地制作的作品发到测试号后解除本地限制',posix,t=>{
@@ -792,7 +879,7 @@ function scripted(t:TestContext, pkg:object=checked) {
 
 test('两端共用一次测试结果，换封面重发也沿用，换了成品才重测',posix,t=>{
   const f=scripted(t)
-  f.invoke(true)
+  both(f)
   assert.deepEqual(f.builds(),['tested','reused'])
   const manual=join(f.root,'manual.png')
   writeFileSync(manual,testPng(8,12,{seed:9}))
@@ -837,7 +924,7 @@ test('测试没通过不留记录，记录损坏或对不上就重测',posix,t=>
 test('作品自己加了构建前后的步骤时，两端照旧各跑一整套',posix,t=>{
   for(const scripts of [{...checked.scripts,prebuild:checked.scripts.prebuild+' && node make-levels.mjs'},{...checked.scripts,postbuild:'node pack.mjs'}]){
     const f=scripted(t,{scripts})
-    f.invoke(true)
+    both(f)
     assert.deepEqual(f.builds(),['tested','tested'])
     assert.ok(!existsSync(join(f.game,'releases/tested.json')))
   }

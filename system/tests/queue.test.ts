@@ -850,7 +850,16 @@ test('an unproven game stays local, a pending review is only checked again, an u
   const dir = f.dir(f.item(1).gameId!), g = readGame(dir), digest = 'a'.repeat(64)
   writeJSON(join(dir,'game.json'),{...g,current:{runId:'r',methodId:'m',digest}})
   mkdirSync(join(dir,'releases'))
-  for (const target of ['staging','prod']) writeJSON(join(dir,'releases',target+'.json'),{target,releaseId:target,profile:target,digest,status:'live'})
+  const receipt = (target:string, status:string) => writeJSON(join(dir,'releases',target+'.json'),{target,releaseId:target,profile:target,digest,status})
+  receipt('prod','in_review')
+  await f.tick()
+  assert.equal(f.item(1).state,'held')
+  // 默认只有正式号回执。有测试号回执的，两端都要是同一成品。
+  receipt('prod','live')
+  receipt('staging','unknown')
+  await f.tick()
+  assert.equal(f.item(1).state,'held')
+  rmSync(join(dir,'releases/staging.json'))
   await f.tick()
   assert.equal(f.item(1).state,'live')
 })
@@ -924,7 +933,7 @@ const receipts = (dir:string, ...targets:string[]) => {
   for (const target of targets) writeJSON(join(dir,'releases',target+'.json'),{target,releaseId:target,profile:target,digest,status:'live'})
 }
 
-test('仅测试号的条目只发到测试号就结束，用户转正式号后才算双号公开',async t => {
+test('仅测试号的条目只发到测试号就结束，用户转正式号后才算公开',async t => {
   const f = setup(t)
   f.add(1,{stagingOnly:true})
   f.add(1)
@@ -954,7 +963,7 @@ test('仅测试号的条目只发到测试号就结束，用户转正式号后�
   assert.equal((await report()).staged,undefined)
 })
 
-test('原来要双号公开的条目可以重试并改为仅测试号，写进档案之前都随命令带上',async t => {
+test('原来要发正式号的条目可以重试并改为仅测试号，写进档案之前都随命令带上',async t => {
   const f = setup(t), signal = new AbortController().signal
   const retry = (...args:string[]) => queue(f.library,['retry',...args],signal,() => {})
   f.add(3)
@@ -1061,7 +1070,7 @@ test('还没重启的旧队列不认识仅测试号，加入和重试都先拦�
   assert.deepEqual(f.item(2).options,{stagingOnly:true,iap:true})
   rmSync(lock)
   await assert.rejects(add(link(8),'--staging-only','--local-only'),/只能选一个/)
-  // 相同的输入已在排队，而且当初要双号公开。
+  // 相同的输入已在排队，而且当初要发正式号。
   await add(link(7))
   await assert.rejects(add(link(6),link(7),'--staging-only'),/条目 0003 是相同的输入/)
   assert.equal(f.store.list().length,3)
