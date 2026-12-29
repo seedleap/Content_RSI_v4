@@ -89,7 +89,8 @@ if(tool==='pnpm'){
   assert.equal(target,'local')
   if(op==='install') assert.ok(args.includes('--frozen-lockfile'))
   else {
-    assert.deepEqual(args,['run','build'])
+    // 非工坊旧作验收用 pnpm build，发布构建用 pnpm run build。
+    assert.deepEqual(args,op==='build'?['build']:['run','build'])
     // 真实的 pnpm 见到这个变量只跳过 prebuild，见 tested.test.ts。
     const tests=process.env.npm_config_enable_pre_post_scripts!=='false'
     fs.appendFileSync(root+'/builds',(tests?'tested':'reused')+'\\n')
@@ -536,7 +537,12 @@ test('正式号上线后自动申请 500 VV，重复发布和查询不重复申�
   assert.equal(run(f,0,'recommend',id,'--apply').externalWrites,0)
 })
 
-test('单正式号旧作在改版签收后给新版本申请推荐',tagging,t=>{
+test('单正式号旧作按迭代 Skill 验收并发布，签收后给新版本申请推荐',tagging,t=>{
+  const skill=readFileSync(join(repo,'.agents/skills/loopit-content-iteration/SKILL.md'),'utf8')
+  const prefix='npm run -s revise -- "$GAME" '
+  const command=skill.split('`').find(s=>s.startsWith(prefix) && s.includes('--check') && s.includes('--publish'))
+  assert.ok(command,'迭代 Skill 中缺少普通改版验收并发布的命令')
+  const args=command.slice(prefix.length).split(/\s+/)
   const f=tagged(t), base=f.ready(1)
   delete f.env.CONTENT_RSI_V4_STAGING_HOME
   run(f,0,'cover',id,'--ensure')
@@ -545,11 +551,18 @@ test('单正式号旧作在改版签收后给新版本申请推荐',tagging,t=>{
     projectId:'prod-project',taskId:'prod-task-1',releaseId:'old',status:'live',step:'release-status',coverDigest:f.pin().digest}))
   const {work}=run(f,0,'revise',id,'--plain')
   writeFileSync(join(work,'README.md'),'点亮所有方块。第二版。')
-  const file=join(f.game,'revision.json'), rev=readJSON<{id:string}>(file)
-  writeFileSync(file,JSON.stringify({...rev,phase:'checked',evidence:record(f).evidence,
-    next:{...base,runId:rev.id,digest:digestSource(work)}}))
+  writeFileSync(join(work,'package.json'),JSON.stringify({scripts:{build:'echo ok'}}))
+  const before=f.platform()
+  writeFileSync(join(f.root,'flaky'),'')
+  assert.match(run(f,1,'revise',id,...args).stderr,/pnpm build 未完成/)
+  assert.deepEqual(f.platform(),before)
+  assert.equal(run(f,0,'revise',id,'--status').phase,'editing')
   assert.deepEqual(f.requests(),[])
-  assert.equal(run(f,0,'revise',id,'--publish').phase,'done')
+  const done=run(f,0,'revise',id,...args)
+  assert.equal(done.phase,'done')
+  assert.equal(done.releases[0].candidate,true)
+  assert.equal(done.releases[0].status,'live')
+  assert.deepEqual(f.builds(),['tested','tested','tested'])
   assert.deepEqual(f.recommendations(),[{pid:'prod-project',vv:500}])
   const rec=run(f,0,'recommend',id)
   assert.deepEqual([rec.build,rec.status],['b2','synced'])
