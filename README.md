@@ -153,6 +153,16 @@ npm run -s v4 -- material status
 
 需要 ffmpeg 和 ffprobe，下载原视频还要 [yt-dlp](#下载原视频)。需要登录的网站先运行 `login <网址>`。
 
+## 选题
+
+**在备素材之前，先攒一份选题表。** 由项目 Skill [loopit-select-topics](.agents/skills/loopit-select-topics/SKILL.md) 完成，直接说「找一批新选题」或「给 T0003、T0010 备视频」即可，也可通过 `$loopit-select-topics` 调用。
+
+1. **找候选**　Claude 或 Codex 用自己的搜索工具找海外短视频，整理进选题表，供人抽查。
+2. **备视频**　只做用户指定的编号，存进现有的[素材库](#素材库)，再把素材编号和状态回填到表里。不启动制作，不加入队列。
+
+- **表在哪里**　主目录的 `选题/选题库.csv`，可用 `CONTENT_RSI_V4_TOPICS_FILE` 改。只留本机，不进 Git，请自行备份。可以用表格软件直接改，存成 CSV UTF-8。
+- **怎么调整**　条数、比例、时长和平台等口径写在 Skill 的“默认口径”里，改那里就行。列可以随时增删、改顺序，脚本按表里现有的表头读写，只要求保留 `编号` 和 `链接`。
+
 ## 制作环境
 
 新作通过本机 `~/.codex/skills/claude-control-hub/scripts/hub.mjs` 的 `run` 新开交互会话。工坊在启动时记录会话编号，接入、反馈与返修使用 `reply` 续接同一编号。Codex 只用来绘制封面和翻译界面文案。
