@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codex 开发 V4"
+  short_description: "仅供 Codex 亲自修改 V4 仓库时使用，聚焦最小改动、验证与生效范围"
+  default_prompt: "请用 $v4-codex-dev 在 V4 中修复这个问题，验证实际效果。"
