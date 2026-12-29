@@ -102,6 +102,6 @@ export const blindReport = (folder:string) => readFileSync(join(folder, 'blind.m
 
 // What the original session receives: the prompt the tester had, its session ID and its report as written.
 export function replyPrompt(thread:string, report:string, prompt:string) {
-  return '工坊另开了一个全新的 AI 会话试玩本作当前版本，它收到的提示词是「' + prompt + '」。\n\n' +
-    '试玩会话 ID：' + thread + '\n\n试玩报告：\n-----\n' + report.trim() + '\n-----\n\n是否据此优化由你决定。'
+  return 'The workshop opened a separate, brand-new AI session to playtest the current version of this game. The prompt it received was: "' + prompt + '"\n\n' +
+    'Playtest session ID: ' + thread + '\n\nPlaytest report:\n-----\n' + report.trim() + '\n-----\n\nWhether to make improvements based on it is up to you.'
 }

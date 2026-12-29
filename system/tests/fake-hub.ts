@@ -48,7 +48,7 @@ export function fakeHub(home:string, body:string, here=false) {
   return file
 }
 
-export const boundary = '请不要查看当前工作目录以外的文件。'
+export const boundary = 'Please do not look at files outside the current working directory.'
 // What the outer layer says, and the prompt it passes on.
 export function split(input:string) {
   const at = input.indexOf(boundary + '\n\n')

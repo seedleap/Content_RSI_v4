@@ -35,7 +35,7 @@ function library(t:TestContext) {
         noteViewing(req.review!.record,{tool:'review_watch',frames:3,from:0,to:30,duration:80})
         writeFileSync(join(req.cwd,'index.html'),'<button>Tap</button>')
       }
-      if (req.prompt.includes('在原接入范围内修复')) prompts.push(req.prompt)
+      if (req.prompt.includes('Fix the following acceptance issues within the original integration scope')) prompts.push(req.prompt)
       return {id:thread,result:'ok',tokens:undefined}
     }
     t.after(() => { if (g.draft) rmSync(dirname(g.draft),{recursive:true,force:true}) })
@@ -69,7 +69,7 @@ test('every failed check keeps its own scene, and the repair is pointed at files
   assert.deepEqual([1,2].map(k => readFileSync(join(run,'failed-'+k,'shop.log'),'utf8')),['第 1 次','第 2 次'])
   assert.deepEqual([1,2].map(k => readFileSync(join(copy,'failed-'+k,'shop.log'),'utf8')),['第 1 次','第 2 次'])
   assert.equal(prompts.length,1)
-  assert.match(prompts[0],/当次验收的日志和截图在 loopit\/\.screenshots\/failed-1\/，先看 summary\.md。.*不是这一次的/)
+  assert.match(prompts[0],/The logs and screenshots of this acceptance run are in loopit\/\.screenshots\/failed-1\/\. Read summary\.md first\..*not by this run/)
   assert.match(prompts[0],/明细 \.screenshots\/failed-1\/shop\.log，截图 \.screenshots\/failed-1\/shop-fail-1\.jpg$/)
   const named = [...prompts[0].matchAll(/\.screenshots\/failed-1\/[\w.-]+/g)].map(m => m[0])
   for (const file of [...named,'.screenshots/failed-1/summary.md']) assert.ok(existsSync(join(dir,'work/loopit',file)),file)
@@ -81,7 +81,7 @@ test('every failed check keeps its own scene, and the repair is pointed at files
 test('an interrupted repair resumed on a restored copy still finds the scene it is told about', async t => {
   const {g,dir,copy,engine,prompts} = library(t)('one')
   const drop = async (req:Request) => {
-    if (req.prompt.includes('在原接入范围内修复')) throw new Error('network down')
+    if (req.prompt.includes('Fix the following acceptance issues within the original integration scope')) throw new Error('network down')
     return engine(req)
   }
   await assert.rejects(runTurns(dir,g,signal,noop,drop,failing()),/network down/)
@@ -157,7 +157,7 @@ test('a game with its own problem is repaired, and told which failure is probabl
   const c = open('three')
   await assert.rejects(c.make(both))
   assert.equal(c.prompts.length,1)
-  assert.match(c.prompts[0],/“内购自测未通过.*缺币购买的结果没有返回”一天内已在 3 款作品上出现，可能是检查工具的问题，不要为它改作品/)
+  assert.match(c.prompts[0],/“内购自测未通过.*缺币购买的结果没有返回” has already appeared on 3 games within one day and may be a problem with the checking tool\. Do not change this game for it/)
   assert.doesNotMatch(c.prompts[0],/“未登录分享页自测未通过/)
 })
 

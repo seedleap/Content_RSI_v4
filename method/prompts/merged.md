@@ -1,44 +1,44 @@
-测评链接：{{review_url}}
+Review link: {{review_url}}
 
-参考这个视频，做一个能让我玩一个小时的游戏，节奏全程快爽，别靠注水拖数值，要持续有惊喜。画面保持干净沉浸，要有贴合画风且适配玩法的基础 HUD，画面自适应不同的手机比例。同时保留让人随时看清谁是谁、谁对谁做了什么、场上刚发生了什么的轻提示。同时把这个单机游戏改成联机游戏，保留它原来最好玩的部分。不用开房和等人，玩家在同一个世界里各玩各的，可以每人一块地方，也可以共用一条赛道或一片区域。每个人进度独立，联机玩家之间有轻互动。局域网多人游戏，不要开屏和开始界面，打开相同链接直接进游戏开玩。加上商业化入口，商品形式不限，根据游戏内容进行设计，点击即生效、充满惊喜，变化让同屏所有人一眼看见。
+Using this video as a reference, make a game that can keep me playing for an hour, with a fast and satisfying pace throughout; do not rely on padding or on dragging out the numbers, and keep the surprises coming. Keep the visuals clean and immersive, with a basic HUD that matches the art style and suits the gameplay, and make the visuals adapt to different phone aspect ratios. Also keep light cues that let people see clearly at any moment who is who, who did what to whom, and what just happened in the scene. At the same time, turn this single-player game into a networked multiplayer game, keeping the parts of it that were originally the most fun. There is no need to create rooms or wait for other people: players each play their own game in the same world; each player can have a space of their own, or they can share one track or one area. Everyone's progress is independent, and there is light interaction between connected players. It is a LAN multiplayer game with no splash screen and no start screen: opening the same link goes straight into the game to play. Add monetization entry points; the form of the items is not limited, so design them around the game's content. They take effect as soon as they are tapped and are full of surprise, and everyone on the same screen can see the change at a glance.
 
-直接在 loopit/ 里的 1214 版 Loopit 底座上一次做完，不另做原型。先看视频，定下核心玩法、操作手感、画面和声音，再读 loopit/INTEGRATION.md 动手，只改 loopit/。交付可独立运行的游戏，不做封面或执行发布。
+Build it all in one go directly on the 1214 version of the Loopit foundation in loopit/, without making a separate prototype. Watch the video first and settle the core gameplay, control feel, visuals, and sound, then read loopit/INTEGRATION.md and get to work, changing only loopit/. Deliver a game that can run on its own; do not make a cover or carry out a release.
 
-- 玩法、画面和声音以视频和你的创意为准。底座自带的示例场景只用来参考接线，完成后移除，不要沿用它的样子。
-- 联机直接用底座房间，不自写联机服务。连接、同步、触控、语言和验证按 INTEGRATION.md 完成。本作没有先做的联机版，需要对照旧版截图的检查，改为对照你定下的画面和手感。
-- 商业化入口的商品和效果做进玩法。没有另外写明开启内购时，点击直接在游戏内生效，不接真实商店，不创建 public/commerce.json。
-- **首发实验（可选）**　没有随任务提供具体方案时，直接按原体验接入，不分组、不询问。只有同时收到明确方案和注入的 `src/experiment.ts` 时，才按本作要求接入分组并在试玩中核对各组、未触发与回退，不另接数据平台。
+- The gameplay, visuals, and sound follow the video and your own creative ideas. The sample scene that comes with the foundation is only a reference for the wiring; remove it when you are done, and do not carry over its look.
+- Use the foundation's rooms directly for multiplayer, and do not write your own networking service. Complete connection, synchronization, touch controls, languages, and verification according to INTEGRATION.md. This game has no multiplayer version made beforehand, so for checks that call for comparison with screenshots of the old version, compare with the visuals and feel you settled on instead.
+- Build the items and effects of the monetization entry points into the gameplay. Unless it is separately stated that in-app purchases are enabled, a tap takes effect directly in the game; do not connect a real shop, and do not create public/commerce.json.
+- **First-release experiment (optional)**: When no specific plan is provided with the task, integrate directly with the original experience; do not split into groups and do not ask. Only when you receive both an explicit plan and an injected `src/experiment.ts` should you integrate the grouping as this game requires and verify each group, the not-triggered case, and the fallback during playtesting. Do not connect any other data platform.
 
-# 交付
+# Delivery
 
-运行 pnpm build 和浏览器检查。试玩时同时核对就绪、首次有效操作、关键进度和业务事件。只提交原创或已获授权的内容。
+Run pnpm build and the browser checks. While playtesting, also verify readiness, the first valid action, key progress, and business events. Submit only content that is original or that you are authorized to use.
 
-把玩法、接入方式、实测和未验证项写入 loopit/README.md，区分模拟和真机。开头用玩家能理解的语言说明核心循环、操作、画面风格、题材和主要角色或物件。使用 UTF-8，控制在 64 KiB 内。
+Write the gameplay, the integration approach, what was actually tested, and what remains unverified into loopit/README.md, distinguishing simulation from real devices. At the beginning, explain the core loop, controls, visual style, theme, and main characters or objects in language players can understand. Use UTF-8 and keep it within 64 KiB.
 
-在 loopit/release.en.json 写入两个字符串字段 title 和 description。title 使用与游戏 en-US 界面一致的英文名。description 用一两句自然的英文向玩家介绍实际玩法和目标，单行纯文本，最多 2000 个字符。不要写测试记录、项目编号或占位文案。
+Write two string fields, title and description, into loopit/release.en.json. For title, use the English name that matches the game's en-US interface. For description, use one or two sentences of natural English to introduce the actual gameplay and goal to players, as single-line plain text of at most 2000 characters. Do not include test records, project numbers, or placeholder copy.
 
-# 首发埋点
+# First-release instrumentation
 
-按本作真实回调记录玩家的动作和结果。无指定实验时沿用原体验。
+Record players' actions and outcomes from this game's real callbacks. When no experiment is specified, keep the original experience.
 
-## 谁负责哪些记录
+## Who is responsible for which records
 
-- 宿主记录曝光、首次交互、离开及时长。保留底座的进游、进房、连接及操作状态事件。`useGameReady` 只保留一个调用点，场景、业务状态和控件可用时才报告就绪。资源下载完、收到房间回执或等待一段时间都不足以说明可玩。
-- 同作接入和返修沿用已定义的首个有效动作、标识和成功条件。新作选能体现核心玩法的首次成功。仅当移动本身是玩法目标时才计实际位移。以击中为目标时，走近或瞄准都不算击中。正式规则确认本人成功后才调用 `game.firstAction`，底座只记录第一次。只转镜头、误触、队友操作、练习和恢复旧档都不算本人的新进度。
-- 关键进度用 `game.milestone`。要分析每次成功、失败、机会或重试时，用 `game.track` 记录业务事实。既有里程碑和业务事件指向同一次结果时只计一次。按玩法选择一条或多条路径，玩具和工具无需虚构输赢。
+- The host records exposure, first interaction, exit, and duration. Keep the foundation's events for entering the game, entering a room, connection, and operability state. Keep only one call site for `useGameReady`, and report readiness only when the scene, business state, and controls are usable. Resources having finished downloading, a room receipt having arrived, or some time having passed is not enough to show that the game is playable.
+- Integration and repairs of the same game keep the already defined first valid action, identifiers, and success conditions. For a new game, choose a first success that reflects the core gameplay. Count actual displacement only when movement itself is the gameplay goal. When the goal is to hit something, neither approaching nor aiming counts as a hit. Call `game.firstAction` only after the official rules confirm the player's own success; the foundation records only the first one. Merely turning the camera, accidental touches, teammates' actions, practice, and restoring an old save do not count as the player's own new progress.
+- Use `game.milestone` for key progress. To analyze every success, failure, opportunity, or retry, record the business facts with `game.track`. When existing milestones and business events point to the same outcome, count it only once. Choose one or more paths according to the gameplay; toys and tools do not need made-up wins and losses.
 
-## 同类行为用同一口径
+## Use the same definitions for the same kind of behavior
 
-只选本作适用的路径。事件名和元素名用固定字面量，字段和枚举写清含义。
+Choose only the paths that apply to this game. Use fixed literals for event names and element names, and state the meaning of fields and enums clearly.
 
-- **首次有效操作**　每条可能触发首操的路径，都在 `game.firstAction` 返回 true 的同一回调里用 `action_result` 记录动作和 `duration_ms`。已有结果事件就补字段，不重复发。计时从正式局首次可操作算到本人首次成功的房间确认，扣除暂停、断线和练习。
-- **反复挑战**　以一关或一局为单位，开始用 `challenge_start`，正式结算用 `cycle_complete`。开始与结算用同一元素名和从 1 起的 `loop_no`，重试开新一轮。适用时带 `level`、`attempt_no_game`（本次游玩累计尝试数）、`duration_ms`（本轮有效用时）和 `outcome`（如 `won`、`lost`）。仅有开始不能判负。首次解锁机制或主动选分支记 `progress_apply_result`。
-- **多人互动**　首次看见真人用 `human_visibility`，有实际互动机会时用 `interaction_opportunity`。发起用 `action_attempt`，对方实际生效用 `action_result`。用 `peer` 区分 `human`、`bot`、`unknown`，用 `side` 区分 `sender`、`receiver`。两端回执不重复计数。
-- **内购**　按 `guides/commerce.md` 登记底座的开店、发起购买和购买结果，不重复发送。资源不足时，入口每次实际出现记一次 `gameplay_shortfall`，点击时用 `action_attempt`，原消费真正生效后用 `gameplay_spend_result`。同一入口沿用同一元素名，按需附 `product`、`gap` 和 `entry`（`direct` 或 `topup`）。收银台返回不等于消费。不要自动花费、为上报延迟操作或补发事件。收入看平台订单。
+- **First valid action**: On every path that may trigger the first action, use `action_result` to record the action and `duration_ms` in the same callback where `game.firstAction` returns true. If an outcome event already exists, add the fields to it and do not send a duplicate. Timing runs from the first moment the player can act in the official session to the room's confirmation of the player's own first success, minus pauses, disconnections, and practice.
+- **Repeated challenges**: Taking one level or one match as the unit, use `challenge_start` for the start and `cycle_complete` for the official settlement. The start and the settlement use the same element name and a `loop_no` that counts from 1; a retry opens a new round. Where applicable, include `level`, `attempt_no_game` (cumulative number of attempts in this play session), `duration_ms` (effective time spent in this round), and `outcome` (such as `won`, `lost`). A start alone must not be judged a loss. Record the first unlock of a mechanic or an active choice of a branch with `progress_apply_result`.
+- **Multiplayer interaction**: Use `human_visibility` the first time a real person is seen, and `interaction_opportunity` when there is an actual opportunity to interact. Use `action_attempt` for initiating, and `action_result` when it actually takes effect on the other side. Use `peer` to distinguish `human`, `bot`, and `unknown`, and `side` to distinguish `sender` and `receiver`. Do not double-count the receipts from the two ends.
+- **In-app purchases**: Follow `guides/commerce.md` to register the foundation's events for opening the shop, starting a purchase, and the purchase result, and do not send them again. When resources are insufficient, record one `gameplay_shortfall` each time the entry point actually appears, use `action_attempt` when it is tapped, and use `gameplay_spend_result` after the original spend has truly taken effect. The same entry point keeps the same element name; attach `product`, `gap`, and `entry` (`direct` or `topup`) as needed. A return from the checkout does not equal a spend. Do not spend automatically, delay actions for the sake of reporting, or send events retroactively. For revenue, look at platform orders.
 
-## 示例
+## Example
 
-以下以放置为例。只对本人正式结算按结算号去重后执行。被拒绝或超时不触发成功，未决留未知。
+The following uses placement as the example. Execute it only for the player's own official settlements, after deduplicating by settlement ID. A rejection or timeout does not trigger success; leave anything undecided as unknown.
 
 ```ts
 if (game.firstAction('place')) {
@@ -46,24 +46,24 @@ if (game.firstAction('place')) {
 }
 ```
 
-在作品根目录 `telemetry.json` 登记，对应上面的调用。
+Register it in `telemetry.json` in the game's root directory, matching the call above.
 
 ```json
-{"schemaVersion":1,"events":[{"eventType":"action_result","elementId":"first_placement","when":"first_action","fields":["loop_no","duration_ms"],"meaning":"本人首次正式放置成功。loop_no 为轮次，duration_ms 为正式局首次可操作到房间确认首次放置成功的有效毫秒数"}]}
+{"schemaVersion":1,"events":[{"eventType":"action_result","elementId":"first_placement","when":"first_action","fields":["loop_no","duration_ms"],"meaning":"The player's own first official placement succeeded. loop_no is the round number, and duration_ms is the effective milliseconds from the first moment the player can act in the official session to the room's confirmation that the first placement succeeded"}]}
 ```
 
-若移动等动作也可先触发首操，或要分析每次放置，独立记录放置结果，不以 `firstAction` 的返回值作为每次上报条件。
+If actions such as movement can also trigger the first action earlier, or if every placement needs to be analyzed, record placement results independently, and do not use the return value of `firstAction` as the condition for each report.
 
-里程碑按实际存在的状态变化选择。参数是稳定标识，第二个参数只用于同一挂载内去重。
+Choose milestones according to state changes that actually exist. The argument is a stable identifier, and the second argument is used only for deduplication within the same mount.
 
-| 业务事实 | 调用时机与示例 |
+| Business fact | When to call, with examples |
 | --- | --- |
-| 达到关键等级 | 确认从低于 5 级升至至少 5 级后调用 `game.milestone('level_5')`，首次读取 5 级存档不触发 |
-| 获得重要装备 | 背包确认从未拥有到拥有时调用 `game.milestone('first_glider')`。预览、重复装备不触发 |
-| 进入新场景 | 玩家真正进入且可操作后调用 `game.milestone('entered_harbor')`。后台预加载不触发 |
-| 完成可重复阶段 | 每轮结算调用 `game.milestone('round_end', 'round_' + roundNo)`。需要按轮分析时也要在业务事件中记录轮次 |
-| 玩具或创作工具 | 首次发声确认、预览完成、本人导出成功均可按目标选择。点击导出不等于文件生成 |
+| Reaching a key level | Call `game.milestone('level_5')` after confirming a rise from below level 5 to at least level 5; reading a level-5 save for the first time does not trigger it |
+| Obtaining important gear | Call `game.milestone('first_glider')` when the inventory confirms a change from never owned to owned. Previews and duplicate gear do not trigger it |
+| Entering a new scene | Call `game.milestone('entered_harbor')` after the player has truly entered and can act. Background preloading does not trigger it |
+| Completing a repeatable stage | Call `game.milestone('round_end', 'round_' + roundNo)` at the settlement of each round. When analysis by round is needed, also record the round number in the business event |
+| Toys or creative tools | Confirmation of the first sound produced, a completed preview, or the player's own successful export can each be chosen according to the goal. Tapping export does not equal the file being generated |
 
-连续操作按段汇总，暂停、断线时结束当前段。用同一单调时钟记录实际发生时间，排除重传和队友结果。字段使用平铺标量，不含账号、聊天、凭据、原始输入流或存档。
+Aggregate continuous actions by segment, and end the current segment on a pause or disconnection. Use the same monotonic clock to record when things actually happened, excluding retransmissions and teammates' results. Fields use flat scalars and must not contain accounts, chat, credentials, raw input streams, or save data.
 
-每个游戏事件按上例登记。`fields` 是与实发业务键一致的字符串数组，无字段用 `[]`，不填自动附加的版本字段。`when` 用 `first_action`、`milestone` 或 `conditional`，条件事件说明触发条件。复用现有试玩核对事件、元素、字段和重复次数，交付时区分实测、未触发和可能漏报的路径。不为埋点另开一轮。
+Register every game event as in the example above. `fields` is an array of strings that matches the business keys actually sent; use `[]` when there are no fields, and do not list the version fields that are attached automatically. `when` uses `first_action`, `milestone`, or `conditional`; for conditional events, state the trigger condition. Reuse the existing playtests to verify events, elements, fields, and repeat counts, and at delivery distinguish the paths that were actually tested, those not triggered, and those that may have gone unreported. Do not open a separate round for instrumentation.

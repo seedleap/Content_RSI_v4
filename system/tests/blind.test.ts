@@ -24,7 +24,7 @@ const B = 'bb000000-1234-1234-1234-123456789abc'
 const C = 'cc000000-1234-1234-1234-123456789abc'
 const actor = {model: 'claude-test', effort: 'high'}
 const link = 'https://example.org/review'
-const sentence = '请你从竖屏手机玩家视角（400*580）试玩这个游戏，给出你的修改建议。核心是单人视角，补充一点多人视角即可。'
+const sentence = 'Please playtest this game from the perspective of a player on a portrait phone (400*580) and give your suggestions for changes. Focus on the single-player perspective; just add a little from the multiplayer perspective.'
 const report = '1. 首屏不知道点哪里，建议给开始按钮加高亮。\n2. 按钮离底边太近，容易误触。'
 const signal = new AbortController().signal
 const noop = () => {}
@@ -84,7 +84,7 @@ function production(t:TestContext, blind = true, merged = false) {
   const reports = join(dir, 'runs', g.run.runId)
   return {root, g, dir, reports, events: () => readFileSync(join(reports, 'events.jsonl'), 'utf8')}
 }
-const isReply = (req:Request) => req.thread === A && req.prompt.includes('试玩会话 ID')
+const isReply = (req:Request) => req.thread === A && req.prompt.includes('Playtest session ID: ')
 
 test('a production records the verbatim blind prompt only when blind play is on', t => {
   assert.equal(readFileSync(join(repo, 'method/prompts/blind.md'), 'utf8').trim(), sentence)
@@ -128,7 +128,7 @@ test('after integration a new session plays the running game, and its report and
   assert.deepEqual(blind.actor, actor)
   assert.ok(blind.timeout && blind.timeout < 60 * 60 * 1000, '盲玩须在游戏副本停止前结束')
   assert.equal(blind.game, game.launches[0].url)
-  assert.equal(brief(blind), '试玩地址 ' + blind.game!.replace('127.0.0.1', 'localhost') + '。')
+  assert.equal(brief(blind), 'Playtest address: ' + blind.game!.replace('127.0.0.1', 'localhost') + '\n')
   for (const base of [repo, root]) assert.ok(!inside(blind.cwd, base), '盲玩目录位于 ' + base)
   assert.ok(!existsSync(dirname(blind.cwd)), '盲玩目录用完即删')
   // The game it played was a copy of the integrated work, started once and stopped again.
@@ -138,8 +138,8 @@ test('after integration a new session plays the running game, and its report and
   // The original session gets the prompt, the blind session's ID and the report as written, and decides.
   assert.equal(reply.cwd, join(dir, 'work'))
   assert.ok(!reply.resumed)
-  assert.equal(reply.prompt, '工坊另开了一个全新的 AI 会话试玩本作当前版本，它收到的提示词是「' + sentence + '」。\n\n' +
-    '试玩会话 ID：' + B + '\n\n试玩报告：\n-----\n' + report + '\n-----\n\n是否据此优化由你决定。')
+  assert.equal(reply.prompt, 'The workshop opened a separate, brand-new AI session to playtest the current version of this game. The prompt it received was: "' + sentence + '"\n\n' +
+    'Playtest session ID: ' + B + '\n\nPlaytest report:\n-----\n' + report + '\n-----\n\nWhether to make improvements based on it is up to you.')
 
   // Saved, and the existing checks ran on whatever the original session left.
   assert.equal(readFileSync(join(reports, 'blind.md'), 'utf8'), report)
@@ -186,7 +186,7 @@ test('a blind session without a report stops the production, and resume plays ag
   const second = sessions([{thread: C}])
   const done = await resumeTurns(dir, blocked, signal, noop, second.engine, passed, game.launch)
   assert.deepEqual(second.calls.map(c => [c.phase, c.thread]), [['blind', undefined], ['integrate', A]])
-  assert.ok(second.calls[1].prompt.includes('试玩会话 ID：' + C))
+  assert.ok(second.calls[1].prompt.includes('Playtest session ID: ' + C))
   assert.equal(done.blind?.thread, C)
   assert.equal(done.status, 'ready')
   assert.equal(game.launches.length, 2)
@@ -241,7 +241,7 @@ test('an interrupted reply continues in the original thread without playing blin
   const [reply] = later.calls
   assert.equal(reply.thread, A)
   assert.equal(reply.resumed, true)
-  assert.match(reply.prompt, /^本轮此前可能已部分执行[\s\S]*试玩会话 ID：bb000000/)
+  assert.match(reply.prompt, /^This round may already have been partly carried out[\s\S]*Playtest session ID: bb000000/)
   assert.equal(game.launches.length, 1)
   assert.equal(done.status, 'ready')
 })
@@ -256,7 +256,7 @@ test('a failed first check after blind play still gets a repair, and blind play 
     return verified
   }, game.launch)
   assert.deepEqual(calls.map(c => c.phase), ['create', 'integrate', 'blind', 'integrate', 'integrate'])
-  assert.match(calls[4].prompt, /在原接入范围内修复以下验收问题[\s\S]*build failed/)
+  assert.match(calls[4].prompt, /Fix the following acceptance issues within the original integration scope[\s\S]*build failed/)
   assert.equal(done.run.repairs, 1)
   assert.equal(game.launches.length, 1)
 })

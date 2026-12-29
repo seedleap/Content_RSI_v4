@@ -120,7 +120,7 @@ test('each game sets its own room size: nothing in the foundation or its guide f
   }
   assert.ok(!existsSync(join(cwd, 'server/capacity.test.ts')))
   for (const file of [join(cwd, 'INTEGRATION.md'), ...['create', 'integrate', 'merged'].map(name => join(repo, 'method/prompts', name + '.md'))])
-    assert.doesNotMatch(readFileSync(file, 'utf8'), /\d+ 人|\d+ 个(座位|独立客户端)|MAX_PLAYERS_PER_ROOM/, file)
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /\d+ 人|\d+ 个(座位|独立客户端)|\d+[- ](?:players?|people|persons?|seats?|clients?)\b|MAX_PLAYERS_PER_ROOM/i, file)
 })
 
 test('the pinned list matches the foundation and INTEGRATION.md and covers both RoomKits', () => {

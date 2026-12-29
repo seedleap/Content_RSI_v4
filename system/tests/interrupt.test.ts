@@ -23,7 +23,7 @@ const id='game_1217_0001'
 const review='https://example.org/review/resume', link='https://example.org/review/prepared'
 const actor={model:'claude-fixture',effort:'high'}
 const html='<button>0</button><script>document.querySelector("button").onclick=e=>e.target.innerText++</script>'
-const foundation=/loopit|1214|底座|INTEGRATION|接入/i
+const foundation=/loopit|1214|foundation|integrat/i
 const posix={skip:process.platform==='win32' && 'Signals and the fake CLI require POSIX'}
 
 type Call={args:string[],cwd:string,prompt:string,env:Record<string,string>,review?:Record<string,string>,files:Record<string,string|null>}
@@ -142,7 +142,7 @@ for(const interrupt of ['sigint','kill'] as const){
     assert.equal(before.threadId,A)
     assert.equal(before.localOnly,true)
     // make fixes the blind choice when the game is created: the verbatim prompt with --blind, nothing by default.
-    const prompt=blind?'请你从竖屏手机玩家视角（400*580）试玩这个游戏，给出你的修改建议。核心是单人视角，补充一点多人视角即可。':undefined
+    const prompt=blind?readFileSync(join(repo,'method/prompts/blind.md'),'utf8').trim():undefined
     assert.equal(readMethod(f.dir,before.run.methodId).blind,prompt)
     assert.equal(before.status,interrupt==='kill'?'creating':'interrupted')
     assert.ok(before.draft && !before.prototype && !before.current)

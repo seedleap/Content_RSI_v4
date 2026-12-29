@@ -95,11 +95,11 @@ test('an interrupted first turn continues in the original thread and draft',asyn
   for(const c of calls)assert.deepEqual(c.review,{url:link,record:join(dir,'runs',g.run.runId,'review.jsonl')})
   // The dispatcher must accept both: round one may only go back to its own session.
   const notes=calls.map(brief)
-  assert.doesNotMatch(notes[0],/1214|loopit|底座|接入|INTEGRATION/i)
+  assert.doesNotMatch(notes[0],/1214|loopit|foundation|integrat/i)
   assert.match(notes[1],/loopit\//)
   assert.equal(calls[0].cwd,draft)
   assert.ok(continued(calls[0],opening))
-  assert.doesNotMatch(calls[0].prompt,/1214|loopit|底座/i)
+  assert.doesNotMatch(calls[0].prompt,/1214|loopit|foundation/i)
   assert.equal(calls[1].prompt,integration)
   assert.equal(done.status,'ready')
   assert.equal(done.localOnly,true)
@@ -424,7 +424,7 @@ test('an unfinished repair continues with the original failure and is not counte
   assert.equal(calls.length,1)
   assert.equal(calls[0].thread,a)
   assert.equal(calls[0].cwd,join(dir,'work'))
-  assert.match(calls[0].prompt,/^本轮此前可能已部分执行[\s\S]*在原接入范围内修复[^\n]*\n当次验收的日志和截图在 loopit\/\.screenshots\/failed-1\/[^\n]*\n\nmissing firstAction$/)
+  assert.match(calls[0].prompt,/^This round may already have been partly carried out[\s\S]*Fix the following acceptance issues within the original integration scope[^\n]*\nThe logs and screenshots of this acceptance run are in loopit\/\.screenshots\/failed-1\/[^\n]*\n\nmissing firstAction$/)
   assert.equal(checks,1)
   const failed=readGame(dir)
   assert.equal(failed.status,'failed')
@@ -441,7 +441,7 @@ test('every resume rechecks first and sends at most one more repair, each with i
   const prompts:string[]=[]
   let checks=0
   const engine=async(req:Request)=>{
-    if(req.prompt.includes('在原接入范围内修复')){
+    if(req.prompt.includes('Fix the following acceptance issues within the original integration scope')){
       prompts.push(req.prompt)
       writeFileSync(notes,'repair '+prompts.length)
       return {...await author(req),result:'report '+prompts.length}
@@ -467,7 +467,7 @@ test('every resume rechecks first and sends at most one more repair, each with i
     assert.equal(checks,n*2)
   }
   assert.match(prompts[0],/\nproblem 1$/)
-  assert.match(prompts[1],/\nproblem 3\n\n官方房间检查的报错摘录[^\n]*\nexcerpt 3$/)
+  assert.match(prompts[1],/\nproblem 3\n\nError excerpt from the official room check[^\n]*\nexcerpt 3$/)
   assert.match(prompts[2],/\nproblem 5$/)
   assert.deepEqual(['repair.md','repair-2.md','repair-3.md'].map(f=>readFileSync(join(run,f),'utf8')),['report 1','report 2','report 3'])
   assert.deepEqual(['repair-detail.md','repair-detail-2.md','repair-detail-3.md'].map(f=>existsSync(join(run,f))),[false,true,false])
@@ -499,7 +499,7 @@ test('an interrupted repair keeps the snapshot from before it, and a restored co
   const {dir,g,author,stop,events}=setup(t)
   const file=join(dir,'work','loopit','NOTES.md'), halt=stop()
   await assert.rejects(runTurns(dir,g,halt.signal,noop,async req=>{
-    if(req.prompt.includes('在原接入范围内修复')){
+    if(req.prompt.includes('Fix the following acceptance issues within the original integration scope')){
       writeFileSync(file,'half repaired')
       return halt.now()
     }
@@ -513,7 +513,7 @@ test('an interrupted repair keeps the snapshot from before it, and a restored co
   const engine=async(req:Request)=>{calls.push(req);return author(req)}
   await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,engine,async()=>{throw Error('still broken')}),/still broken/)
   assert.equal(kept(),'integrated')
-  assert.doesNotMatch(calls[0].prompt,/快照/)
+  assert.doesNotMatch(calls[0].prompt,/snapshot/)
   assert.deepEqual(restoreSnapshot(dir,readGame(dir)),{snapshot:'repair-1',replaced:'replaced-1'})
   assert.equal(readFileSync(file,'utf8'),'integrated')
   const restored=readGame(dir)
@@ -521,7 +521,7 @@ test('an interrupted repair keeps the snapshot from before it, and a restored co
   assert.equal(events().at(-1).action,'restored')
   assert.deepEqual(resumePoint(dir,restored),{step:'recheck',resumed:undefined})
   await assert.rejects(resumeTurns(dir,restored,signal,noop,engine,async()=>{throw Error('as before')}),/as before/)
-  assert.match(calls[1].prompt,/当前目录已换回先前的快照（repair-1）[^\n]*\n当次验收的日志和截图在 loopit\/\.screenshots\/failed-3\/[^\n]*\n\nas before$/)
+  assert.match(calls[1].prompt,/The current directory has been switched back to an earlier snapshot \(repair-1\)[^\n]*\nThe logs and screenshots of this acceptance run are in loopit\/\.screenshots\/failed-3\/[^\n]*\n\nas before$/)
   assert.equal(readGame(dir).run.restored,undefined)
   assert.deepEqual(snapshots(dir),['repair-1','repair-2','replaced-1'])
 })
