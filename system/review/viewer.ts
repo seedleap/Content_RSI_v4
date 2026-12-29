@@ -35,6 +35,7 @@ export class ReviewWindow {
   private returns = 0
   // Times the site reloaded this same review, such as Bilibili moving to /zh-Hans/ after opening.
   reloads = 0
+  private refreshing = false
   private subtitles:Subtitle[] = []
   private loaded = new Map<string, Cue[]>()
   private bodies = new Set<string>()
@@ -100,7 +101,12 @@ export class ReviewWindow {
     let id:string
     try { id = reviewIdentity(url) } catch { return }
     if (!this.identity) { this.identity = id; return }
-    if (id === this.identity) { if (reload) this.reloads++; return }
+    if (id === this.identity) {
+      // 主动刷新仍在同一次等待内，不能让 broker 再重做一整次。
+      if (reload && !this.refreshing) this.reloads++
+      if (reload) this.refreshing = false
+      return
+    }
     this.strayed++
     if (++this.returns <= 3) void this.chrome.send('Page.navigate', {url: this.url}, this.session).catch(() => {})
   }
@@ -329,11 +335,21 @@ export class ReviewWindow {
     let last = -Infinity, every = 0
     // The same minute ready() allows, unless the page itself says why there is no video. A login
     // window often covers that line, so neither the title nor a screenshot shows it.
-    for (const end = Date.now() + 60000;;) {
-      try { await this.ready(5000); break } catch (e) {
+    const start = Date.now(), end = start + 60000
+    let refreshed = false
+    for (;;) {
+      try { await this.ready(Math.min(5000, end - Date.now())); break } catch (e) {
+        if (this.gone || !(e instanceof Error) || !e.message.startsWith('测评页面没有出现可播放的视频')) throw e
         const said = await this.notice()
         if (said) throw new Error('网页提示：' + said)
-        if (this.gone || Date.now() >= end) throw e
+        if (Date.now() >= end) throw e
+        // 抖音偶尔首屏空白。只刷新原视频一次，仍共用这一分钟。
+        const shown = this.identity && videoKey(this.identity)
+        if (!refreshed && !this.reloads && Date.now() - start >= 10000 && shown?.startsWith('douyin-') && (!asked || shown === asked)) {
+          refreshed = true
+          this.refreshing = true
+          await this.chrome.send('Page.reload', {}, this.session, end - Date.now())
+        }
       }
     }
     // A removed video can send its address on to something else that plays just as well.
@@ -354,7 +370,8 @@ export class ReviewWindow {
 
   private async notice() {
     const r = await this.chrome.send('Runtime.evaluate', {returnByValue: true, expression:
-      '(document.body?.innerText.match(/^(?:你要观看的视频不存在|目前无法观看视频|视频无法播放)$/m) ?? [])[0]'}, this.session, 5000).catch(() => null)
+      `document.body?.innerText.match(/^(?:你要观看的视频不存在|该视频已删除|该视频为私密视频|仅作者可见|目前无法观看视频|视频无法播放|请?登录后(?:才能)?观看|请(?:拖动滑块[，,]?)?完成(?:安全)?验证|拖动滑块完成验证)$/m)?.[0]
+        ?? (/^(?:验证码中间页|安全验证)$/.test(document.title) ? '需要安全验证' : undefined)`}, this.session, 5000).catch(() => null)
     return r?.result?.value as string|undefined
   }
 

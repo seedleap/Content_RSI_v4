@@ -14,8 +14,8 @@ import { idOf, openMaterials, type Material, type Materials } from './store.ts'
 const command = 'npm run -s v4 -- material '
 // 没取到的隔 5 分钟、15 分钟各再试一次。
 const waits = [5,15]
-// 网页明说视频不存在。
-export const gone = /^网页提示：.*不存在/
+// 只认网页明确的阻断提示，普通登录按钮不算。
+export const stopRetry = /^(?:测评无法观看：)?网页提示：.*(?:不存在|已删除|私密|仅作者可见|登录后|验证)/
 
 // 清单一行可以是链接、分享文案、CSV 的一行或本地视频路径。同一条视频只存一份。
 function add(store:Materials, args:string[]) {
@@ -108,8 +108,7 @@ async function prepare(store:Materials, before:Material, signal:AbortSignal, pro
       // 本机缺工具或浏览器没起来，不算这条视频的问题。
       if (environmentFailure(e) || browserDown(problem)) throw e
       if (existsSync(join(temp,'failure.jpg'))) renameSync(join(temp,'failure.jpg'),join(dir,'failure.jpg'))
-      // 网页说视频不存在，再等也不会有。
-      const again = m.left>0 && m.input.startsWith('https:') && !gone.test(problem)
+      const again = m.left>0 && m.input.startsWith('https:') && !stopRetry.test(problem)
       return keep({...m,problem,tries:[...m.tries,{at,seconds:seconds(),problem,...((e as {lowered?:string[]}).lowered ? {lowered:(e as {lowered?:string[]}).lowered} : {})}],
         ...(again ? {state:'waiting',left:m.left-1,nextAt:Date.now()+waits[waits.length-m.left]*60000} : {state:'failed',nextAt:undefined})})
     } finally { rmSync(temp,{recursive:true,force:true}) }

@@ -13,7 +13,7 @@ import { defaultPublish, queue } from '../queue/index.ts'
 import { createRunner, day, lanes, siteOf, timings, type Deps } from '../queue/run.ts'
 import { openStore, type Config } from '../queue/store.ts'
 import { cutOff, limited, resetAt, troubleOf } from '../queue/upstream.ts'
-import { idOf } from '../material/store.ts'
+import { idOf, openMaterials } from '../material/store.ts'
 import { nextGameId, readJSON, repo, writeJSON } from '../workshop/files.ts'
 import { create } from '../workshop/game.ts'
 import { logState, readGame } from '../workshop/ledger.ts'
@@ -57,7 +57,9 @@ function setup(t:TestContext, config:Partial<Config> = {}) {
     },
     publish(_args:string[]):Done|Promise<Done> { return {code:0} },
   }
+  const materials = openMaterials(join(store.dir,'materials'))
   const deps:Deps = {
+    materials,
     gauge:() => machine, usage:() => new Map(), now:() => now, log:s => log.push(s), notify:s => told.push(s),
     async call(args,_name,extra) {
       if (args[0]==='status') return {code:0,out:status.get(args[1])}
@@ -68,7 +70,7 @@ function setup(t:TestContext, config:Partial<Config> = {}) {
   }
   let runner = createRunner(library,store,deps)
   const f = {
-    library,store,machine,calls,log,told,env,act,status,dir,busy,deps,
+    library,store,materials,machine,calls,log,told,env,act,status,dir,busy,deps,
     get runner() { return runner },
     get now() { return now },
     // 素材已经备好的条目，只看第二步的调度。
@@ -389,15 +391,17 @@ test('games made from a link before the update go on as they were, without a mat
   assert.deepEqual([f.did('resume').length,f.did('material').length,f.did('make').length],[2,0,2])
 })
 
-test('videos that do not exist are listed at once while the rest go on',async t => {
+test('explicit blocks are listed at once while the rest go on',async t => {
   const f = setup(t)
-  f.links(...[1,2,3,4,5].map(link))
+  const urls = [1,2,3,4,5].map(link)
+  f.links(...urls)
   const {material} = f.act
-  f.act.material = args => args[2]===link(5) ? material(args) : missing
+  const reasons = [missing.problem,'网页提示：需要安全验证','网页提示：请登录后观看','网页提示：该视频已删除']
+  f.act.material = args => args[2]===link(5) ? material(args) : {...missing,problem:reasons[urls.indexOf(args[2])]}
   await f.ticks(8,3*minute)
   assert.deepEqual(f.states(),['failed','failed','failed','failed','making'])
   assert.deepEqual([f.did('material').length,f.did('make').length],[5,1],'不反复访问网站，也不新建作品')
-  assert.equal(f.item(1).problem,'测评无法观看：网页提示：你要观看的视频不存在')
+  assert.deepEqual(f.store.list().slice(0,4).map(i => i.problem),reasons.map(reason => '测评无法观看：'+reason))
   assert.equal(f.store.paused(),undefined,'不算连续失败')
   assert.equal(f.runner.memory.sites,undefined,'视频自己的问题，不怪网站')
 })
@@ -533,7 +537,28 @@ test('videos from two sites that cannot be reached mean the network is down, and
   assert.deepEqual(f.states(),['making','making','making','making'])
 })
 
-const wall = {code:1,problem:'测评页面没有出现可播放的视频：验证码中间页',out:{id:'x',state:'waiting'}}
+const wall = {code:1,problem:'测评页面没有出现可播放的视频',out:{id:'x',state:'waiting'}}
+test('a local material is usable during site and item cooldowns without reopening the site',async t => {
+  const f = setup(t)
+  f.links(...[1,2,3,4,5].map(link))
+  f.act.material = () => wall
+  await f.tick()
+  assert.ok(f.item(1).nextAt! > f.now)
+  const id = putMaterial(f.materials.dir,link(1))
+  const lost = putMaterial(f.materials.dir,link(2))
+  rmSync(join(f.materials.of(lost),'frames'),{recursive:true})
+  f.restart()
+  f.store.pause({at:new Date().toISOString(),kind:'user',reason:'人工暂停'})
+  await f.tick()
+  assert.equal(f.did('make').length,0)
+  f.store.unpause()
+  await f.ticks(3)
+  assert.deepEqual([f.item(1).material,f.item(1).problem,f.item(1).nextAt,f.item(2).material],[id,undefined,undefined,undefined])
+  assert.deepEqual(f.did('make').map(args => args[1]),[link(1)])
+  assert.equal(f.did('material').length,4)
+  assert.ok(f.runner.memory.sites!['example.org'])
+})
+
 test('three videos in a row from one site hold only that site, which is tried again until one can be fetched',async t => {
   const f = setup(t), {material} = f.act, douyin = (n:number) => 'https://www.douyin.com/video/'+n
   f.links(...[1,2,3,4,5,6].map(douyin),link(7),link(8))
