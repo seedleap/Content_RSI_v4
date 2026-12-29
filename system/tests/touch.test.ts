@@ -27,7 +27,7 @@ test('local movement advances every display frame without changing speed', () =>
 
 // The SDK outlet is the only evidence. Each page reports like the foundation does after a confirmed action.
 test('core replay follows the marked path with real touches until the first core action is recorded', async t => {
-  const browser = await chromium.launch({channel:process.env.CONTENT_RSI_V4_BROWSER || 'chrome', env:cleanEnv()})
+  const browser = await chromium.launch({channel:process.env.CONTENT_RSI_V4_BROWSER || 'chromium', env:cleanEnv()})
   t.after(() => browser.close())
   const report = (id: string) => `window.postToNative('a_loopit_project_event',{event_type:'first_core_action',element_id:'${id}',element_type:'game',raw:'{}'})`
   async function replay(body: string, limit?: number) {
