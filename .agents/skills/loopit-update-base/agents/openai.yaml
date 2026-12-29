@@ -1,0 +1,6 @@
+interface:
+  display_name: "更新 Creator 与底座"
+  short_description: "检查并升级本机 Creator，让底座的 RoomKit、Dock 和 Lego 跟上官方版本"
+  default_prompt: "请用 $loopit-update-base 检查 Creator、Lego 和底座有没有更新，该升的升，底座改动开 PR 等我确认。"
+policy:
+  allow_implicit_invocation: true
