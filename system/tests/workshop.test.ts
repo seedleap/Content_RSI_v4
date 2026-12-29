@@ -572,17 +572,23 @@ test('a changed foundation file is restored before the checks and costs no repai
   assert.match(prompts[2],/工坊已把 src\/events\.ts 恢复为 1214 原版.*build failed/)
   assert.equal(readFileSync(join(dir,'current','src/events.ts'),'utf8'),original)
 })
-test('两类首轮提示词各写各的，共同的四条都在，首轮和接入都不要模拟玩家',()=>{
+test('两类首轮提示词只有第一段和第三段不同，流程和定价要的几条都在，首轮和接入都不要模拟玩家',()=>{
   const text=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8').replaceAll('\r\n','\n')
   const [game,other,integrate,merged]=['create','create-non-game','integrate','merged'].map(text)
-  // 画面比例关系到验收视口，定价说明缺了会把单价压到几个币，都不能只留在一份里。
-  const common=['Fit the visuals to a 400*600 phone aspect ratio.',
+  // 第一项是测评链接。改共同的要求时两份都要改。
+  const [a,b]=[game,other].map(body=>body.split('\n\n'))
+  assert.equal(a.length,b.length)
+  assert.deepEqual(a.flatMap((part,i)=>part===b[i]?[]:[i]),[1,3])
+  assert.match(a[3],/^Preserve its best interactions, look, and feel\./)
+  assert.match(b[1],/Find the action or moment in it that is most addictive to watch, and make it the core action I perform\./)
+  assert.match(b[3],/^Preserve its look, texture, and mood\./)
+  for(const part of [a[1],b[1]])assert.match(part,/Drop me straight into the action\. Keep it fast and satisfying for an hour\.$/)
+  // 画面比例关系到验收视口，定价说明缺了会把单价压到几个币。
+  for(const part of ['Never have me repeat the same action over and over.','Fit the visuals to a 400*600 phone aspect ratio.',
     'not the total price of all the items added together; a typical single top-up is 40 coins, so price the main items at that order of magnitude, and do not push them all down to a few coins',
     'Do not make simulated players, except for gameplay that cannot start with a single player.',
-    'Split the source code into files by feature, and in CODEMAP.md use a few lines to state what each file is responsible for.']
-  for(const part of common)assert.deepEqual([game,other,integrate,merged].map(body=>body.includes(part)),[true,true,false,false],part)
-  assert.ok(game.includes('Keep it fast and satisfying for 30 minutes.'))
-  assert.match(other,/feels explosively satisfying to play, that never keeps repeating the same action/)
+    'Split the source code into files by feature, and in CODEMAP.md use a few lines to state what each file is responsible for.'])
+    assert.deepEqual([game,integrate,merged].map(body=>body.includes(part)),[true,false,false],part)
   assert.match(integrate,/^Unless the game cannot start with a single player, there must be no simulated players such as NPC, BOT, or COMPUTER in the game\.\n/)
   const wait='Your work counts as delivered as soon as your reply ends; checks still running in the background will not be waited for. After the last change, run one complete round of self-testing, and wrap up only when all the results are in.'
   assert.ok(integrate.split('# Delivery\n')[1].split('\n# ')[0].includes('\n\n'+wait+'\n\n'))
@@ -597,7 +603,7 @@ test('a merged round one carries the shop request, the two-round one keeps it fo
     t.after(()=>{if(g.draft)rmSync(dirname(g.draft),{recursive:true,force:true})})
     const {prompt,work}=instructions(dir,g)
     assert.equal(ask.test(prompt),merged)
-    const goal=merged?'make a game that can keep me playing for an hour':'Keep it fast and satisfying for 30 minutes'
+    const goal=merged?'make a game that can keep me playing for an hour':'Keep it fast and satisfying for an hour'
     const start=merged?'no splash screen and no start screen':'Drop me straight into the action'
     const shop=merged?'Add monetization entry points; the form of the items is not limited':'Make the shop easy to find, with irresistible starter offers'
     for(const part of [goal,start,shop])assert.ok(prompt.includes(part),part)
