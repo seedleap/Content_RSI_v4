@@ -130,8 +130,8 @@ if(cmd==='link'){
     const pin=JSON.parse(fs.readFileSync(home+'/releases/cover.json','utf8'))
     assert.equal(require('node:crypto').createHash('sha256').update(png).digest('hex'),pin.digest)
     fs.writeFileSync(account+'/submitted',task,{flag:'wx'})
-    // The platform accepted staging, but the network dropped its reply.
-    if(projectId==='stage-account')process.exit(7)
+    // The platform accepted the first release, but the network dropped its reply.
+    if(fs.readFileSync(__dirname+'/calls.log','utf8').match(/ release$/gm).length===1)process.exit(7)
   }else{
     assert.equal(args[args.indexOf('--project')+1],projectId)
     assert.equal(fs.readFileSync(account+'/submitted','utf8'),task)
@@ -155,7 +155,7 @@ function cli(expectedExit:number,...args:string[]){
 // 工坊自己的记录在 .queue/ 下，不算作品。
 const library=()=>readdirSync(games).filter(id=>!id.startsWith('.'))
 const ledger=(id:string)=>JSON.parse(readFileSync(join(games,id,'game.json'),'utf8'))
-// 单款全程，从首轮崩溃续作到双号发布。
+// 单款全程，从首轮崩溃续作到先发测试号、再转正式号。
 async function single(){
   // The machine dies in round one, the connection drops during integration and Ctrl+C
   // stops the repair. Each time `resume` continues the same game in the same
@@ -253,7 +253,7 @@ async function single(){
   }
   await Promise.all([checkSharedScene(project,env.HOME), checkNicknames(project,env.HOME)])
 
-  const interrupted=cli(1,'publish',game.gameId)
+  const interrupted=cli(1,'publish',game.gameId,'--staging-only')
   assert.equal(interrupted.publication,'incomplete')
   assert.equal(interrupted.status,'ready')
   assert.equal(interrupted.releases.staging?.status,'unknown',interrupted.problem)
@@ -266,9 +266,11 @@ async function single(){
   assert.deepEqual(readFileSync(calls,'utf8').trim().split('\n'),[
     'stage-account link','stage-account deploy-colyseus','stage-account deploy-dock','stage-account publish','stage-account release'
   ])
-  const completed=cli(0,'publish',game.gameId)
+  const checked=cli(0,'publish',game.gameId)
+  assert.deepEqual([checked.publication,checked.localOnly],['staging-live',false])
+  const completed=cli(0,'publish',game.gameId,'--prod')
   assert.equal(completed.publication,'live')
-  assert.equal(completed.localOnly,false)
+  assert.deepEqual(readFileSync(join(root,'release-builds.log'),'utf8').trim().split('\n').slice(-2),['prebuild=true','prebuild=false'])
   assert.equal(cli(0,'status',gameId).localOnly,false)
   const {staging,prod}=completed.releases
   assert.equal(staging.coverDigest,prod.coverDigest)
@@ -281,21 +283,21 @@ async function single(){
     assert.equal(receipt.step,'release-status')
   }
   const published=readFileSync(calls,'utf8')
-  assert.deepEqual(published.trim().split('\n'),['stage-account','prod-account'].flatMap(account=>
-    ['link','deploy-colyseus','deploy-dock','publish','release','release-status'].map(op=>account+' '+op)))
+  const steps=(account:string)=>['link','deploy-colyseus','deploy-dock','publish','release','release-status'].map(op=>account+' '+op)
+  // 转正式号前再核对一次测试号。
+  assert.deepEqual(published.trim().split('\n'),[...steps('stage-account'),'stage-account release-status',...steps('prod-account')])
   assert.equal(cli(0,'publish',game.gameId).publication,'live')
   assert.equal(readFileSync(calls,'utf8'),published)
   assert.equal(readFileSync(turns,'utf8'),history+'cover\n')
   assert.equal(digestSource(join(home,'current')),game.current.digest)
   assert.equal(digestSource(join(home,'prototype')),original)
-  console.log('实机截图、模拟绘制封面和模拟双号发布通过，封面只画一次，断网后查原任务再发正式号，重复执行未重发、未重做')
+  console.log('实机截图、模拟绘制封面和模拟发布通过，封面只画一次，测试号断网后只查原任务，转正式号时沿用测试结果，重复执行未重发、未重做')
   // 放在最后：封面截图要在新副本启动后立刻进行，前面不插入耗时步骤。
   checkQa(project,env)
 }
 
-// 批量队列用同一套替身：真实底座的构建、验收和截图，签收后由队列发布。模拟平台收下测试号的提交，
-// 但回应丢失，队列不得重发，要停下来交给人。人工改为仅测试号并核对后，队列记为 staged。
-// 再用 --prod 转正式号，沿用测试号那次的测试结果，用真实底座只重新构建，队列自己认出双号已公开。
+// 批量队列用同一套替身：真实底座的构建、验收和截图，签收后由队列直接发正式号。模拟平台收下提交，
+// 但回应丢失，队列不得重发，要停下来交给人。人工核对原任务后，队列自己认出已公开。全程不碰测试号。
 async function queued(){
   for(const id of library())rmSync(join(games,id),{recursive:true,force:true})
   for(const account of [testHome,officialHome])for(const file of ['submitted','workspace'])rmSync(join(account,file),{force:true})
@@ -326,21 +328,17 @@ async function queued(){
     assert.match(readFileSync(join(games,held.gameId,'current/public/commerce.json'),'utf8'),/"enabled": true/)
     assert.ok(!existsSync(join(games,held.gameId,'work/loopit/node_modules')),'签收后清掉依赖')
     const sent=readFileSync(calls,'utf8')
-    assert.equal(sent.split('\n').filter(line=>line==='stage-account release').length,1)
+    assert.equal(sent.split('\n').filter(line=>line==='prod-account release').length,1)
     await new Promise(done=>setTimeout(done,1500))
     assert.equal(readFileSync(calls,'utf8'),sent)
-    const builds=()=>readFileSync(join(root,'release-builds.log'),'utf8').trim().split('\n')
-    assert.deepEqual(builds(),['prebuild=true'])
-    assert.equal(cli(0,'publish',held.gameId,'--staging-only').publication,'staging-live')
-    await entry('staged')
-    assert.ok(!readFileSync(calls,'utf8').includes('prod-account'))
-    assert.equal(cli(0,'publish',held.gameId,'--prod').publication,'live')
-    assert.deepEqual(builds(),['prebuild=true','prebuild=false'])
+    assert.equal(cli(0,'publish',held.gameId).publication,'live')
     await entry('live')
     assert.equal(cli(0,'queue','status').counts.live,1)
-    assert.equal(readFileSync(calls,'utf8').split('\n').filter(line=>line.endsWith(' release')).length,2)
+    assert.equal(readFileSync(join(root,'release-builds.log'),'utf8').trim(),'prebuild=true')
+    assert.equal(readFileSync(calls,'utf8'),sent+'prod-account release-status\n')
+    assert.ok(!sent.includes('stage-account'))
   }finally{ process.kill(pid,'SIGTERM') }
-  console.log('批量队列用真实底座完成制作、验收、截图和模拟发布。提交结果不明时没有重发，人工改为仅测试号后不碰正式号，转正式号时沿用测试结果')
+  console.log('批量队列用真实底座完成制作、验收、截图和模拟发布。直接发正式号，不碰测试号。提交结果不明时没有重发，人工核对后自动认出已公开')
 }
 
 // 一步到位用同一套替身和真实底座：首轮断线后续作，验收未通过返修一次，再走真实构建、同房和触控回放。

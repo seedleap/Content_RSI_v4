@@ -10,7 +10,7 @@ import { readListing } from './listing.ts'
 import { check, regular } from './loopit.ts'
 
 // One cover per game. It is drawn once before the first release and then reused by
-// both accounts, every retry and every later version until a person replaces it.
+// every account it goes to, every retry and every later version until a person replaces it.
 export type CoverSource = 'ai' | 'manual' | 'legacy'
 export type Pin = {
   schemaVersion:1, gameId:string, digest:string, source:CoverSource, pinnedAt:string, replaces?:string, threadId?:string
@@ -139,5 +139,5 @@ export async function replaceCover(dir:string, g:Game, choice:Replacement, signa
     return
   }
   save(dir,g.gameId,png,digest,{source:'file' in choice ? 'manual' : 'ai',replaces:before,threadId})
-  log('已固定新封面 '+coverFile(dir,digest)+(staging ? '。运行 publish 后两端按更新流程同步' : '。首次发布时使用'))
+  log('已固定新封面 '+coverFile(dir,digest)+(staging && prod ? '。运行 publish 后两端按更新流程同步' : staging || prod ? '。运行 publish 后按更新流程换上' : '。首次发布时使用'))
 }

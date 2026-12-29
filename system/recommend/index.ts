@@ -182,7 +182,7 @@ async function processRequest(dir:string, pid:string|undefined, opts:Options, si
 
     const queue=explorer(temp,projectId,vv,signal)
     if(r){
-      // 只有原本就没有测试号回执的旧作，才允许只用正式号核验。
+      // 没有测试号回执的作品只用正式号核验。
       const {prod,binary}=configureAccounts(dir,{singleProd:true})
       check(prod.profile===r.profile,'正式账号与发布回执不一致')
       const raw=await commands(prod.home,temp,signal,binary).call(temp,'release-status','--project',projectId)

@@ -44,7 +44,7 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        默认开启内购，同一轮要求做商店，商品随正式发布真实上架。--no-iap 不接内购，--iap 与默认相同。
        默认分两轮：先做原型，封存后接入底座。--merged 一步到位，首轮直接在底座上做完，不再单独接入。
        两种方式的验收、返修和发布相同。选择在建档时固定，resume 沿用。
-       每次新建一款游戏，验收后默认公开发布到测试号和正式号。
+       每次新建一款游戏，验收后默认只公开发布到一个正式号，不发测试号。
        默认不盲玩。--blind 在接入后另开新会话盲玩一次，报告交原会话自行决定是否优化。
        --no-blind 显式跳过，与默认相同。选择在建档时固定，后台制作和 resume 都沿用。
        首个核心操作未经回放证实时只做本地成品，不自动公开。
@@ -73,12 +73,12 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   status <编号>   查本机制作记录与两端最近回执
   play <编号>     启动本地试玩，按 Ctrl+C 停止
   publish <编号> [--staging-only | --prod] [--no-tag]
-       公开发布已验收成品或核对上次未决任务。首发前按实机画面让 AI 绘制封面并固定。
+       公开发布已验收成品或核对上次未决任务，默认只发正式号。已发过测试号的作品两端同步，先测试号后正式号。首发前按实机画面让 AI 绘制封面并固定。
        档案标为仅测试号的只发、只核对测试号。--staging-only 把还没发过正式号的作品改为仅测试号后发布，
-       --prod 解除仅测试号，确认测试号已公开后发正式号
+       --prod 解除仅测试号，发过测试号的先确认它已公开，再发正式号
   cover <编号> <图片路径|--redraw|--ensure>
        人工更换已固定的封面：指定 2:3 竖版图片，或按实机画面重新绘制。
-       只换本机封面，已发布的作品再运行 publish 同步两端。
+       只换本机封面，已发布的作品再运行 publish 换上。
        --ensure 只在还没有封面时画一张并固定，不联系平台，批量队列在发布前用它
   probe <公开 HTTPS 视频链接>
        只测这一条能否观看：从头连续播放到结尾，抽查画面有效才通过，耗时约等于视频全长。
@@ -188,7 +188,7 @@ function summary(dir:string, g:Game) {
       throw new Error('回执与当前作品不符或缺少项目、任务信息')
     if (prod && staging && (prod.profile===staging.profile || prod.projectId===staging.projectId))
       throw new Error('两端账号或项目记录冲突，请核对原始回执')
-    // Both accounts must carry the pinned cover. Older games keep their first screenshot.
+    // Every account it went to must carry the pinned cover. Older games keep their first screenshot.
     const pin = readPin(dir,gameId)
     const coverDigest = pin?.digest ?? staging?.coverDigest ?? prod?.coverDigest
     const cover = pin && {digest:pin.digest,source:pin.source,file:coverFile(dir,pin.digest)}
@@ -244,10 +244,10 @@ async function autoRecommend(dir:string) {
 
 async function publish(dir:string, g:Game,expiredControl=false,explicit=false) {
   try {
-    const {staging} = await autoRelease(dir,g,signal,log,undefined,expiredControl)
+    await autoRelease(dir,g,signal,log,undefined,expiredControl)
     const result = summary(dir,g)
-    if (result.publication!==(g.stagingOnly ? 'staging-live' : 'live')) throw new Error(result.problem || (g.stagingOnly ? '测试号' : '双号')+'回执未对应当前成品，请核对原始回执')
-    if(explicit && !expiredControl && staging && endLocalMake(dir,g))result.localOnly=false
+    if (result.publication!==(g.stagingOnly ? 'staging-live' : 'live')) throw new Error(result.problem || (g.stagingOnly ? '测试号' : '正式号')+'回执未对应当前成品，请核对原始回执')
+    if(explicit && !expiredControl && endLocalMake(dir,g))result.localOnly=false
     if (g.stagingOnly) {
       log('档案标为仅测试号，正式号没有发布。转正式号由用户决定，用 publish '+g.gameId+' --prod')
       return result
@@ -255,7 +255,7 @@ async function publish(dir:string, g:Game,expiredControl=false,explicit=false) {
     if(root===join(home,'games'))refreshCatalog(root,log)
     await autoTag(dir,g,signal,log)
     await autoRecommend(dir)
-    // 双号都已公开，之后的换封面、改版等操作改用现行代码。
+    // 正式号已公开，之后的换封面、改版等操作改用现行代码。
     if (g.version) {
       delete g.version
       logState(dir,g,'version-released')

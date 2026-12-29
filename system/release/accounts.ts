@@ -98,6 +98,19 @@ function stagingHome(profiles:string, custom:boolean) {
   return {home,profile:sha(home)}
 }
 
+// 探路用的账号，测试号和启用中的正式号都算。
+export function platformAccounts() {
+  const {profiles,custom,binary}=accountPaths()
+  const homes=custom ? [process.env.CONTENT_RSI_V4_PROD_HOME,process.env.CONTENT_RSI_V4_STAGING_HOME]
+    : [...officialPool(profiles).map(p=>p.home),join(profiles,'staging')]
+  executable(binary)
+  return {binary,accounts:homes.flatMap(path=>{
+    if(!path || !existsSync(path))return []
+    const home=realpathSync(path)
+    return [{home,profile:sha(home)}]
+  })}
+}
+
 // 仅测试号的作品不分配正式号，但仍要确认测试号目录不是哪个正式号。
 export function stagingAccount() {
   const {profiles,custom,binary}=accountPaths()
@@ -118,7 +131,7 @@ export function configureAccounts(dir:string, options?:{singleProd?:boolean}) {
   const saved=load<Selection>(file)
   const prior=load<{gameId:string,profile:string}>(join(folder,'prod.json'))
   const hasStaging=!!lstatSync(join(folder,'staging.json'),{throwIfNoEntry:false})
-  const singleProd=!!options?.singleProd && !!prior && !hasStaging
+  const singleProd=!!options?.singleProd && !hasStaging
   check(!saved || (saved.gameId===gameId && saved.accountId && saved.profile),'正式号绑定不完整或作品不符')
   check(!prior || (prior.gameId===gameId && prior.profile && (!saved || saved.profile===prior.profile)),'正式号与既有发布回执不符')
   const expected=saved?.profile??prior?.profile
@@ -126,7 +139,9 @@ export function configureAccounts(dir:string, options?:{singleProd?:boolean}) {
     : selectOfficial(profiles,expected,saved?.accountId)
   check(!expected || prod.profile===expected,'指定的正式号与首次分配的账号不符')
   const staging=singleProd ? undefined : stagingHome(profiles,custom)
-  if(staging)check(prod.home!==staging.home,'测试与正式账号目录必须分开')
+  // 不发测试号时不要求它能登录，但正式号仍不能指向它的目录。
+  const test=staging?.home ?? process.env.CONTENT_RSI_V4_STAGING_HOME ?? join(profiles,'staging')
+  check(!existsSync(test) || prod.home!==realpathSync(test),'测试与正式账号目录必须分开')
   executable(binary)
   if(!saved){
     mkdirSync(folder,{recursive:true,mode:0o700})
