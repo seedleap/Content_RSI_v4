@@ -10,6 +10,7 @@ import { test, type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Gauge } from '../queue/gauge.ts'
 import { defaultPublish, queue } from '../queue/index.ts'
+import { ceiling } from '../queue/ramp.ts'
 import { createRunner, day, lanes, siteOf, timings, type Deps } from '../queue/run.ts'
 import { openStore, type Config } from '../queue/store.ts'
 import { cutOff, limited, resetAt, troubleOf } from '../queue/upstream.ts'
@@ -28,7 +29,7 @@ const actor = {model:'claude-test',effort:'high'}
 function setup(t:TestContext, config:Partial<Config> = {}) {
   const library = realpathSync(mkdtempSync(join(tmpdir(),'v4-queue-')))
   t.after(() => rmSync(library,{recursive:true,force:true}))
-  const store = openStore(library,{max:30,publish:defaultPublish,draw:6,daily:null,memory:32,load:18,...config})
+  const store = openStore(library,{max:ceiling,publish:defaultPublish,draw:6,daily:null,memory:32,load:18,...config})
   store.ready()
   let now = Date.now()
   const machine:Gauge = {freeGB:100,load:1,lately:1}
@@ -1501,7 +1502,8 @@ look(3)
   // 默认开启内购，选择随条目保存。
   const options = (id:string) => readJSON<{options:object}>(join(games,'.queue/items',id+'.json')).options
   assert.deepEqual(options('0001'),{localOnly:true,iap:true})
-  for (const bad of [['--max','31'],['--max','0'],['--daily','-1'],['--publish','0'],['--publish','21'],['--load','x'],['extra']]) cli(1,'queue','run',...bad)
+  assert.equal(cli(0,'queue','status').config.max,40)
+  for (const bad of [['--max','41'],['--max','0'],['--daily','-1'],['--publish','0'],['--publish','21'],['--load','x'],['extra']]) cli(1,'queue','run',...bad)
 
   const started = cli(0,'queue','run','--detach','--memory','4','--load','1000','--max','2')
   pids.add(started.pid)
@@ -1513,7 +1515,8 @@ look(3)
   assert.equal(cli(0,'queue','status').publishing.level,5)
   const again = cli(0,'queue','run','--daily','5','--publish','20')
   assert.deepEqual([again.pid,again.config.daily,again.config.publish,again.config.max],[started.pid,5,20,2])
-  assert.equal(cli(0,'queue','run','--daily','none').config.daily,null)
+  const updated = cli(0,'queue','run','--daily','none','--max','40')
+  assert.deepEqual([updated.pid,updated.config.daily,updated.config.max],[started.pid,null,40])
   assert.equal(cli(0,'queue','status').publishing.level,20,'已保存的发布并发优先于默认值')
   process.kill(started.pid,'SIGTERM')
   await until('队列应退出',() => !cli(0,'queue','status').running)
@@ -1528,6 +1531,7 @@ look(3)
   writeFileSync(join(home,'go'),'')
   await until('两款都应结束',() => cli(0,'queue','status').counts.failed===2)
   const status = cli(0,'queue','status')
+  assert.equal(status.config.max,40)
   assert.equal(status.attention.length,2)
   assert.match(status.attention[0].next,/queue retry 0001$/)
   assert.deepEqual(status.attention.map((a:{input:string}) => a.input).sort(),[link(1),link(2)])

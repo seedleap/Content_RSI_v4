@@ -1,5 +1,5 @@
 // 同时制作的款数随本机余量变化：每批先开 15 款，跑满三分钟仍有余量就加三款，吃紧或出现超时就减。纯规则，不读本机状态。
-export const ceiling = 30
+export const ceiling = 40
 const opening = 15, floor = 3, more = 3, fewer = 2
 const minute = 60*1000
 const fullFor = 3*minute

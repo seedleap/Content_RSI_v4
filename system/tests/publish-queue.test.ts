@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { defaultPublish, queue } from '../queue/index.ts'
 import { notify } from '../queue/notify.ts'
+import { ceiling } from '../queue/ramp.ts'
 import { createRunner, probeGap, type Deps } from '../queue/run.ts'
 import { openStore, type Config } from '../queue/store.ts'
 import { CommandFailure } from '../release/diagnostics.ts'
@@ -30,7 +31,7 @@ type Way = 'live'|'bumpy'|'review'|'cut'|'stalled'|'locked'|'game'|'held'|'dark'
 function setup(t:TestContext, config:Partial<Config> = {}, ends:Target[] = ['staging','prod']) {
   const library = realpathSync(mkdtempSync(join(tmpdir(),'v4-publish-queue-')))
   t.after(() => rmSync(library,{recursive:true,force:true}))
-  const store = openStore(library,{max:30,publish:defaultPublish,draw:6,daily:null,memory:32,load:18,...config})
+  const store = openStore(library,{max:ceiling,publish:defaultPublish,draw:6,daily:null,memory:32,load:18,...config})
   store.ready()
   let now = Date.now(), count = 0, fresh = 0
   const calls:string[][] = [], told:string[] = [], log:string[] = [], at:number[] = []
