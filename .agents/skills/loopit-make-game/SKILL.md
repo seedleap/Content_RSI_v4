@@ -43,6 +43,7 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 | 只备素材、不做游戏，或批量下载素材 | 改用 [loopit-download-material](../loopit-download-material/SKILL.md) |
 | 用户明确要求登录测评网站 | `npm run -s v4 -- login`，由用户在工坊浏览器窗口中登录 B 站。其他网站用 `npm run -s v4 -- login '<网址>'` |
 | 试玩已签收的作品 | `npm run -s v4 -- play <编号>`，按 Ctrl+C 停止 |
+| 改版或回退已公开的作品 | 改用 [loopit-content-iteration](../loopit-content-iteration/SKILL.md)。普通改版与回退默认用 `revise <编号> --check --publish` 验收后更新原项目。仅本地验收用 `--check` |
 
 链接、手机分享文案或路径原样放进单引号，含单引号时写成 `'\''`，不用自己挑出链接。一次 `make` 只接收一条视频，文案里有几条不同的视频时按「批量队列」处理。两者都没有时再向用户要。`--id` 只在用户指定新编号时使用。
 

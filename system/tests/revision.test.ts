@@ -324,6 +324,8 @@ test('已发布的标准实验可同包接续或明确停止，原属不清时�
   const first={id:'active_hint',change:'首次反馈',unit:'user',primary:'重复操作',maxDays:1,maxUnits:300}
   writeJSON(f,first)
   const a=await run('--card',f)
+  await assert.rejects(run('--check','--publish'),/实验改版.*标记/)
+  assert.equal((await run('--status')).phase,'editing')
   const prev=dirname(a.work)
   const old=JSON.parse(readFileSync(a.card!,'utf8'))
   const proof=JSON.parse(readFileSync(join(dir,'revision.json'),'utf8'))
@@ -524,6 +526,41 @@ test('history 从本地改版目录找回各批次的原卡和材料，不依赖
   assert.equal(one.records[0].localOnly,true)
   assert.equal(one.records[0].card,join(first,'card.json'))
   assert.equal(one.records[0].evidence,join(first,'evidence'))
+})
+
+test('验收期间标记暂停时保留已验收候选，不进入发布',async t=>{
+  const {dir,run,calls,remove}=setup(()=>{
+    writeJSON(join(dir,'game.json'),{...readGame(dir),localOnly:true})
+  })
+  t.after(remove)
+  const {work}=await run('--plain')
+  writeFileSync(join(work,'index.html'),'changed')
+  await assert.rejects(run('--check','--publish'),/暂停发布/)
+  assert.equal((await run('--status')).phase,'checked')
+  assert.deepEqual(calls,[])
+})
+
+test('普通改版验收通过后接着发布，中断只续原单，回退也可一次完成',async t=>{
+  const {run,calls,cur,base,remove}=setup()
+  t.after(remove)
+  const {work}=await run('--plain')
+  await assert.rejects(run('--check','--publish'),/没有改动/)
+  writeFileSync(join(work,'index.html'),'changed')
+  await assert.rejects(run('--check','--publish','--cancel'))
+  assert.deepEqual(calls,[])
+  await assert.rejects(run('--check','--publish'),/paused/)
+  assert.equal((await run('--status')).phase,'publishing')
+  assert.deepEqual(calls,['staging'])
+  await assert.rejects(run('--check','--publish'),/不可复验/)
+  const done=await run('--publish')
+  assert.equal(done.phase,'done')
+  assert.deepEqual(done.releases.map(r=>[r.target,r.status,r.candidate]),[
+    ['staging','live',true],['prod','live',true]])
+  assert.deepEqual(calls,['staging','prod'])
+  await run('--restore')
+  assert.equal((await run('--check','--publish')).phase,'done')
+  assert.equal(digestSource(cur),base.digest)
+  assert.deepEqual(calls,['staging','prod','staging','prod'])
 })
 
 test('同作改版不动原件，两端中断沿原项目续办，可从上一版创建回退候选',async t=>{
