@@ -23,14 +23,14 @@ function fixture(t:TestContext) {
 test('标题逐字母拼写，提示词带入实机截图数量、简介和截断后的玩法摘录', () => {
   assert.equal(spellTitle('  Light   Up '),'"Light Up" (spelled exactly: L-i-g-h-t-[SPACE]-U-p; 7 letters, 8 total characters including spaces)')
   const prompt = coverPrompt(info,2)
-  assert.ok(prompt.includes('《Light Up》'))
+  assert.ok(prompt.includes('for the game "Light Up"'))
   assert.equal(prompt.split(spellTitle('Light Up')).length,3)
-  assert.match(prompt,/附带 2 张实机竖屏截图/)
+  assert.match(prompt,/comes with 2 attached portrait screenshot\(s\) of the running game/)
   assert.ok(prompt.includes(info.description))
-  assert.match(prompt,/右上角约占宽 36%、高 12%/)
-  assert.match(prompt,/封面上的所有文字都必须是英文/)
-  assert.match(prompt,/"text":"<画面上的全部文字>"/)
-  assert.match(prompt,/2:3 竖版/)
+  assert.match(prompt,/top-right corner, about 36% of the width and 12% of the height/)
+  assert.match(prompt,/All text on the cover must be in English/)
+  assert.match(prompt,/"text":"<all text in the image>"/)
+  assert.match(prompt,/portrait 2:3/)
   assert.ok(prompt.includes('cover.png'))
   assert.doesNotMatch(prompt,/\{\{|\}\}/)
   // The excerpt cannot close its own fence and stays within 1800 characters.
@@ -126,7 +126,7 @@ test('图片不合格或未生成时由原会话重画一次，第二次仍不�
   assert.equal(s.calls.length,2)
   assert.equal(s.calls[1].thread,thread)
   assert.equal(s.calls[1].images,undefined)
-  assert.match(s.calls[1].prompt,/上一张封面不合格：封面需为 2:3 竖版/)
+  assert.match(s.calls[1].prompt,/The previous cover did not pass: 封面需为 2:3 竖版/)
   assert.ok(log.some(line => line.includes('封面不合格')))
 
   const missing = studio(t)
@@ -137,7 +137,7 @@ test('图片不合格或未生成时由原会话重画一次，第二次仍不�
   const chinese = studio(t)
   assert.deepEqual((await chinese.run(['chinese','fixed'])).png,Buffer.from('normalized:fixed'))
   assert.deepEqual(chinese.normalized.map(String),['fixed'])
-  assert.match(chinese.calls[1].prompt,/非英文字符.*画面文字只用英文.*spelled exactly: L-i-g-h-t-\[SPACE\]-U-p/)
+  assert.match(chinese.calls[1].prompt,/非英文字符.*use only English for the text in the image.*spelled exactly: L-i-g-h-t-\[SPACE\]-U-p/)
 })
 
 test('输出为指向外部的链接时不读取，基础设施故障不消耗重画机会', async t => {

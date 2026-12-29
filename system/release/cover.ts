@@ -202,7 +202,7 @@ export function coverPrompt(info:CoverInfo, shots:number, template=readCoverTemp
 }
 
 const output = 'cover.png'
-const report = '{"ok":true,"file":"'+output+'","text":"<画面上的全部文字>"}'
+const report = '{"ok":true,"file":"'+output+'","text":"<all text in the image>"}'
 const words = (text:string) => text.normalize('NFKC').toLowerCase()
   .replace(/[\u2018\u2019\u02bc`´]/g,"'").replace(/[\u201c\u201d]/g,'"').replace(/\s+/g,' ').trim()
 
@@ -243,8 +243,8 @@ export async function generateCover(source:string, digest:string, info:CoverInfo
       rmSync(file,{force:true})
       log(attempt ? '由原会话重画一次封面' : '正在根据实机画面和游戏信息绘制封面')
       const prompt = attempt
-        ? '上一张封面不合格：'+reason+'。按原要求重新生成 1 张 2:3 竖版封面，画面文字只用英文，标题拼写为 '+
-          spellTitle(info.title)+'。覆盖保存为当前目录的 '+output+'，核对后输出单行 JSON：'+report
+        ? 'The previous cover did not pass: '+reason+'. Following the original requirements, generate 1 portrait 2:3 cover again, use only English for the text in the image, and spell the title as '+
+          spellTitle(info.title)+'. Save it over '+output+' in the current directory, check it, and then output a single line of JSON: '+report
         : coverPrompt(info,shots.length,template)
       const reply = await deps.engine({cwd:studio,actor:coverActor,thread,prompt,signal,log,
         images:thread ? undefined : shots, onThread:id => { thread ??= id }})

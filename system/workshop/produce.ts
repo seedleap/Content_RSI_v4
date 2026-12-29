@@ -37,11 +37,11 @@ export function blindStep(dir:string,g:Game):'blind'|'reply'|undefined{
   if(seen.status==='played' && !finished(dir,g,'reply'))return 'reply'
 }
 const repairPrompt=(problem:string,restored?:string)=>
-  '在原接入范围内修复以下验收问题，保持验收标准和测试有效。只修改 loopit/ 下的本作源码。修复后重新竖屏触控试玩。\n'+
-  (restored?'当前目录已换回先前的快照（'+restored+'），与你上次交付的内容不同，先核对现有文件再改。\n':'')+problem
+  'Fix the following acceptance issues within the original integration scope, and keep the acceptance criteria and tests in force. Modify only the source code of this game under loopit/. After the fix, playtest again with touch in portrait orientation.\n'+
+  (restored?'The current directory has been switched back to an earlier snapshot ('+restored+') and differs from what you last delivered. Check the existing files before making changes.\n':'')+problem
 // The original request stays in the same thread, so a continued turn never starts the work over.
 export const continuation=(prompt:string)=>
-  '本轮此前可能已部分执行，但未确认完成。先检查当前目录已有的进度，在此基础上继续完成下面的要求，保留已完成的部分，不要从头重做。\n\n'+prompt
+  'This round may already have been partly carried out, but it was not confirmed as completed. First check the progress already in the current directory, and continue from there to complete the requirements below. Keep the parts that are already done, and do not start over from scratch.\n\n'+prompt
 function repairReason(dir:string,g:Game){
   const rows=readFileSync(join(dir,'runs.jsonl'),'utf8').split('\n').flatMap(line=>{
     try{return [JSON.parse(line)]}catch{return []}
@@ -56,7 +56,7 @@ function repairReason(dir:string,g:Game){
   const lead=existsSync(scene) ? readFileSync(scene,'utf8').trim()+'\n\n' : ''
   const named=/loopit\/\.screenshots\/(failed-\d+)\//.exec(lead)?.[1]
   if(named)putBack(dir,g,named)
-  return lead+(detail ? reason+'\n\n官方房间检查的报错摘录（已脱敏，路径相对 loopit/）：\n'+detail : reason)
+  return lead+(detail ? reason+'\n\nError excerpt from the official room check (redacted, paths relative to loopit/):\n'+detail : reason)
 }
 
 // One author, one isolated prototype, one integration. Only a failed check gets a repair,
@@ -203,7 +203,7 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
         record('官方房间检查的报错摘录已随返修说明交给原会话')
       }else rmSync(reportFile(dir,g,'repair-detail'),{force:true})
       const kept=sceneOf(e)
-      const lead=[kept && '当次验收的日志和截图在 loopit/'+kept+'/，先看 summary.md。loopit/.screenshots/qa/ 里是你之前自测留下的，不是这一次的。',note].filter(Boolean)
+      const lead=[kept && 'The logs and screenshots of this acceptance run are in loopit/'+kept+'/. Read summary.md first. What is in loopit/.screenshots/qa/ was left by your earlier self-tests, not by this run.',note].filter(Boolean)
       if(lead.length)writeFileSync(reportFile(dir,g,'repair-scene'),lead.join('\n')+'\n',{mode:0o600})
       else rmSync(reportFile(dir,g,'repair-scene'),{force:true})
       logState(dir,g,'repair-started')

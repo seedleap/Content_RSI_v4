@@ -5,8 +5,8 @@ import { idOf, openMaterials } from '../material/store.ts'
 
 // 首轮提示词里顶替链接那一行的话。
 export const asked = (template:string, files=['reference.mp4','reference.json']) => template.replace(/^.*\{\{review_url\}\}.*$/m,files[0]==='reference'
-  ? '参考当前目录下 reference/ 里的视频画面，它们从头到尾按时间排好，文件名是毫秒，没有声音。标题和简介在 reference.json。'
-  : '参考当前目录下的 '+files[0]+' 视频，标题和简介在 '+files[1]+'。')
+  ? 'Refer to the video frames in reference/ under the current directory. They are arranged in time order from start to finish, their file names are in milliseconds, and there is no sound. The title and description are in reference.json.'
+  : 'Refer to the video '+files[0]+' in the current directory. The title and description are in '+files[1]+'.')
 
 // 不给 video 时和抖音一样，只有画面。
 export function putMaterial(dir:string, url:string, more:{title?:string,description?:string,video?:string}={}) {

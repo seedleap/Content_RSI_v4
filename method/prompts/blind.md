@@ -1,1 +1,1 @@
-请你从竖屏手机玩家视角（400*580）试玩这个游戏，给出你的修改建议。核心是单人视角，补充一点多人视角即可。
+Please playtest this game from the perspective of a player on a portrait phone (400*580) and give your suggestions for changes. Focus on the single-player perspective; just add a little from the multiplayer perspective.

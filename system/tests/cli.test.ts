@@ -356,7 +356,7 @@ process.exitCode=1
   const [a,b,c]=turns().map(call=>split(call.prompt).request.trim())
   // The shop is on by default. Two rounds hear of it at the integration, one step in its only prompt.
   assert.equal(a,request('create'))
-  assert.ok(b.startsWith(request('merged')+'\n\n本作开启内购。'))
+  assert.ok(b.startsWith(request('merged')+'\n\nIn-app purchases are enabled for this game. '))
   assert.ok(c!==b && c.endsWith('\n\n'+b))
   const status=(id:string)=>JSON.parse(cli(0,'status',id).stdout)
   assert.deepEqual([status(plain.gameId).merged,status(merged.gameId).merged],[undefined,true])

@@ -14,6 +14,7 @@ import { spellTitle } from '../release/cover.ts'
 import { writeProbe } from '../samples/game.ts'
 import { testPng } from '../samples/png.ts'
 import { enableCommerce } from '../samples/shop.ts'
+import { boundary } from './fake-hub.ts'
 import { asked } from './material-kit.ts'
 
 export { writeProbe }
@@ -30,8 +31,8 @@ function mockCover(args:string[], prompt:string) {
     assert.equal(png.readUInt32BE(16), 1080)
     assert.equal(png.readUInt32BE(20), 1920)
   }
-  for (const part of ['《Tap Together》', spellTitle('Tap Together'), 'Tap to score with friends.',
-    'Tap the counter and watch the score change', '附带 ' + shots.length + ' 张实机竖屏截图'])
+  for (const part of ['for the game "Tap Together"', spellTitle('Tap Together'), 'Tap to score with friends.',
+    'Tap the counter and watch the score change', shots.length + ' attached portrait screenshot(s) of the running game'])
     assert.ok(prompt.includes(part), part)
   writeFileSync('cover.png', testPng(1024, 1536))
   return {thread:'22222222-2222-2222-2222-222222222222', text:JSON.stringify({ok:true,file:'cover.png',text:'TAP TOGETHER'})}
@@ -92,7 +93,7 @@ export function mockOpus(review:string,root:string) {
   assert.equal(args[args.indexOf('--model')+1],'claude-opus-5-6')
   assert.equal(args[args.indexOf('--effort')+1],'xhigh')
   assert.equal(args[0],resume>=0?'reply':'run')
-  assert.ok(instructions.endsWith('请不要查看当前工作目录以外的文件。'))
+  assert.ok(instructions.endsWith(boundary))
   // Asked once per game, before it exists. The workflow leaves the answer in `kind`.
   const kind=readFileSync(join(root,'kind'),'utf8')
   if(args[args.indexOf('--title')+1]==='V4 kind'){
@@ -104,14 +105,14 @@ export function mockOpus(review:string,root:string) {
     started('44444444-4444-4444-4444-444444444444')
     return completeTurn(JSON.stringify({kind,reason:'fixture'}),'44444444-4444-4444-4444-444444444444')
   }
-  const game=instructions.match(/试玩地址 (http:\/\/localhost:\d+\/)/)?.[1]
+  const game=instructions.match(/Playtest address: (http:\/\/localhost:\d+\/)/)?.[1]
   if(game)return mockBlind(args,prompt,game,join(root,'turns.log'))
   const template = (phase:string) => readFileSync(join(repo, 'method/prompts', phase + '.md'), 'utf8')
   const thread = '11111111-1111-1111-1111-111111111111'
   const project = join(work, 'loopit')
   const component = join(project, 'src/Game.tsx')
   const turns = join(root, 'turns.log')
-  const firstRound = !instructions.includes('封存')
+  const firstRound = !instructions.includes('has been sealed')
   // --merged 的首轮直接在底座上做，之后只有返修。
   const merged = firstRound ? instructions.includes('loopit/') : readFileSync(join(root, 'prompt-create'), 'utf8').includes('1214')
   // The link was prepared beforehand. Every turn works from files, never from the site.
@@ -119,8 +120,8 @@ export function mockOpus(review:string,root:string) {
   if(firstRound)assert.equal(readFileSync('reference/00000500.jpg','utf8'),'frame 500')
   else assert.ok(!existsSync('reference'),'参考素材不进工作副本')
   // Only a repair quotes the failed check, also when it is resumed.
-  const phase = firstRound ? 'create' : prompt.includes('在原接入范围内修复以下验收问题') ? 'repair'
-    : prompt.includes('试玩会话 ID：') ? 'reply' : 'integrate'
+  const phase = firstRound ? 'create' : prompt.includes('Fix the following acceptance issues within the original integration scope') ? 'repair'
+    : prompt.includes('Playtest session ID: ') ? 'reply' : 'integrate'
   const earlier = (existsSync(turns) ? readFileSync(turns, 'utf8').split('\n') : []).filter(l => l.split(' ')[0] === phase)
   assert.ok(earlier.every(line => line.includes(' ')), phase + ' 已完成，不应再次派发')
   const resumed = earlier.length > 0
@@ -142,7 +143,7 @@ export function mockOpus(review:string,root:string) {
   const events = join(project, 'src/events.ts')
   // make opens a shop by default. The request for one follows the prompt of the round that builds on the foundation.
   const build = (name:string) => {
-    const [base, shop] = prompt.split('\n\n本作开启内购。')
+    const [base, shop] = prompt.split('\n\nIn-app purchases are enabled for this game. ')
     assert.equal(base, asked(template(name).trim(), ['reference']))
     writeProbe(project)
     if (shop) enableCommerce(project)
@@ -152,7 +153,7 @@ export function mockOpus(review:string,root:string) {
     if (!readFileSync(events, 'utf8').startsWith('// edited\n')) writeFileSync(events, '// edited\n' + readFileSync(events, 'utf8'))
   }
   if (firstRound && merged) {
-    assert.match(instructions, /只修改 loopit\/ 内的文件.*TWO-PLAYER CHECK PASSED/)
+    assert.match(instructions, /Modify only the files inside loopit\/.*TWO-PLAYER CHECK PASSED/)
     if (resumed) assert.ok(existsSync(join(project, 'server/probe.test.ts')), '续作应保留中断前的改动')
     else {
       assert.ok(resume < 0)
@@ -162,7 +163,7 @@ export function mockOpus(review:string,root:string) {
     flawed()
   } else if (firstRound) {
     // Round one never learns about the foundation, also when it is resumed.
-    assert.doesNotMatch(prompt + instructions, /loopit|1214|底座|INTEGRATION|接入/i)
+    assert.doesNotMatch(prompt + instructions, /loopit|1214|foundation|integrat/i)
     if (resumed) {
       assert.equal(args[resume + 1], thread)
       assert.equal(readFileSync('index.html', 'utf8'), '<p>draft</p>')
@@ -177,15 +178,15 @@ export function mockOpus(review:string,root:string) {
     if (!stop) writeFileSync('lan.mjs', 'export {}')
   } else {
     assert.equal(args[resume + 1], thread)
-    assert.match(instructions, /封存/)
+    assert.match(instructions, /has been sealed/)
     assert.ok(existsSync(join(project, 'INTEGRATION.md')))
     if (!merged) assert.ok(existsSync('index.html') && existsSync('lan.mjs'))
     if (phase === 'reply') {
       // The original session reads the blind report with the blind session's ID and decides
       // by itself. Here it adopts one suggestion in the README.
-      assert.ok(prompt.includes('试玩会话 ID：' + blindThread))
+      assert.ok(prompt.includes('Playtest session ID: ' + blindThread))
       assert.ok(prompt.includes(blindReport))
-      assert.ok(prompt.includes('「' + template('blind').trim() + '」'))
+      assert.ok(prompt.includes('"' + template('blind').trim() + '"'))
       appendFileSync(join(project, 'README.md'), '\n\nBlind play: the counter now explains itself.')
     } else if (phase === 'integrate') {
       if (resumed) assert.ok(existsSync(join(project, 'server/probe.test.ts')), '续作应保留中断前的接入改动')

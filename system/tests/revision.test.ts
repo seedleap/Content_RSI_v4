@@ -28,8 +28,13 @@ const needsKit={skip:!privateKit && '本机未放置私有分流客户端 .Conte
 test('普通首发只在接入轮或一步到位的首轮给一页说明，实验说明由仓库显式路由',()=>{
   const text=(path:string)=>readFileSync(join(repo,path),'utf8').replaceAll('\r\n','\n').trim()
   const page=text('.agents/skills/loopit-content-iteration/references/01-首发埋点.md')
-  for(const name of ['integrate','merged'])assert.ok(text('method/prompts/'+name+'.md').endsWith(page),name)
-  assert.ok(!text('method/prompts/create.md').includes(page))
+  // 发送的是英文，与这页中文逐行对应由 prompts-zh.test.ts 核对。
+  for(const name of ['integrate','merged'])assert.ok(text('docs/prompts-zh/'+name+'.md').endsWith(page),name)
+  const head='\n# First-release instrumentation\n'
+  const [integrate,merged]=['integrate','merged'].map(name=>text('method/prompts/'+name+'.md').split(head))
+  assert.deepEqual([integrate.length,merged.length],[2,2])
+  assert.equal(integrate[1],merged[1])
+  assert.ok(!text('method/prompts/create.md').includes(head.trim()))
   assert.ok(!page.includes('序贯') && !page.includes('实验卡'))
   assert.ok(text('AGENTS.md').includes('.agents/skills/loopit-content-iteration/SKILL.md'))
 })

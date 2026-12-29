@@ -13,7 +13,7 @@ import { readGame, readMethod } from '../workshop/ledger.ts'
 import { invoke } from '../workshop/opus.ts'
 import { runTurns } from '../workshop/produce.ts'
 import { boundary, fakeHub, split } from './fake-hub.ts'
-import { putMaterial } from './material-kit.ts'
+import { asked, putMaterial } from './material-kit.ts'
 
 const A='aa000000-0000-4000-8000-000000000001'
 const B='bb000000-0000-4000-8000-000000000002'
@@ -22,7 +22,7 @@ const actor={model:'claude-fixture',effort:'high'}
 const title='尚未公开的标题'
 const html=(n:string)=>'<button>'+n+'</button><script>document.querySelector("button").onclick=e=>e.target.innerText+="!"</script>'
 const template=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8')
-const foundation=/loopit|1214|底座|INTEGRATION|接入/i
+const foundation=/loopit|1214|foundation|integrat/i
 const ledger=['game.json','method.json','runs.jsonl','runs','prototype','current','releases','.switch','.writer']
 const posix={skip:process.platform==='win32' && 'The fake home requires POSIX'}
 const signal=new AbortController().signal
@@ -132,7 +132,7 @@ test('round one sees only the review, round two only the prototype and foundatio
   assert.equal(first.prompt.split(review).length,2)
   assert.doesNotMatch(first.prompt,foundation)
   assert.ok(!first.prompt.includes(template('integrate').trim().slice(0,24)))
-  assert.match(instructions(first),/review\.mjs watch .*观看测评/)
+  assert.match(instructions(first),/review\.mjs watch .*watch the review/)
   const record=join(dir,'runs',g.run.runId,'review.jsonl')
 
   // Round two: the same session continues on a copy of the sealed prototype
@@ -160,7 +160,7 @@ test('round one sees only the review, round two only the prototype and foundatio
   assert.equal(repair.files['loopit/NOTES.md'],'integrated')
   assert.match(repair.prompt,/needs fix: 缺少游戏专属的双端同步测试/)
   assert.doesNotMatch(repair.prompt,/https?:\/\/example\.org\b/i)
-  assert.match(instructions(repair),/只修改 loopit\/ 内的文件/)
+  assert.match(instructions(repair),/Modify only the files inside loopit\//)
 
   assert.equal(ready.status,'ready')
   assert.equal(ready.threadId,A)
@@ -194,8 +194,7 @@ test('a prepared material sits in the first workspace as files and never reaches
   assert.deepEqual(first.tree,['reference.json','reference/00000000.jpg','reference/00000500.jpg','reference/00001000.jpg'])
   assert.equal(first.files['reference/00000500.jpg'],'frame 500')
   assert.deepEqual(JSON.parse(first.files['reference.json']),{title:'小狗游泳',description:'第一次下水',duration:1.2,every:0.5})
-  assert.equal(request(first),template('create').replace(/^.*\{\{review_url\}\}.*$/m,
-    '参考当前目录下 reference/ 里的视频画面，它们从头到尾按时间排好，文件名是毫秒，没有声音。标题和简介在 reference.json。'))
+  assert.equal(request(first),asked(template('create'),['reference']))
   for(const call of [first,second])assert.equal(call.review,undefined,'不给网页观看命令')
   assert.ok(!second.tree.some(file=>file.startsWith('reference')))
   assert.deepEqual(readdirSync(join(dir,'prototype')),['index.html'])

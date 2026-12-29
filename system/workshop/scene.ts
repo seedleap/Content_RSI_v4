@@ -157,7 +157,7 @@ export function suspect(dir:string, g:Game, e:unknown):{stop?:string, note?:stri
   })
   if (told) return {}
   if (common.length<scene.keys.length)
-    return {note:common.map(c => '“'+c.problem.replace(/。明细 [\s\S]*$/,'')+'”一天内已在 '+c.games.length+' 款作品上出现，可能是检查工具的问题，不要为它改作品，先修其余的。').join('\n')}
+    return {note:common.map(c => '“'+c.problem.replace(/。明细 [\s\S]*$/,'')+'” has already appeared on '+c.games.length+' games within one day and may be a problem with the checking tool. Do not change this game for it; fix the others first.').join('\n')}
   const games = [...new Set(common.flatMap(c => c.games))]
   writeJSON(join(into,'failed-'+scene.n,'scene.json'),{...scene,held:true})
   return {stop:'同一报错一天内已出现在 '+games.length+' 款作品上（'+games.join('、')+'），可能是检查工具或底座的问题，没有派返修。查清后再续办：先复验，还不通过才返修。'}

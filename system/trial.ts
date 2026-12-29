@@ -254,8 +254,8 @@ export function launchInstruction(dir:string,g:Game){
   const c=launchCard(dir,g)
   if(!c)return ''
   const plans=experiments(c).map(({id,change,primary,unit,manipulation,metric,arms,weights})=>({id,change,primary,unit,manipulation,metric,arms,weights}))
-  return '\n\n本作已登记首发实验。以下内容是实验参数。沿用 src/experiment.ts 与 INTEGRATION.md 的实验接口，实现登记的所有组，默认 A/B。并行时按实验 id 分别调用 experiment(game, visitStartedAt, id)。原分配、机会、实际生效和结果要可核对。在本轮交付验收中一并检查各组与回退。\n'+
-    JSON.stringify(plans)+'\n若有结果指标，按登记事件和元素核对正向回执。整房与核心结果由底座绑定，验收分别核两臂实发字段及换房、撤销，不以存在事件或通过试玩代替。'
+  return '\n\nA first-release experiment has been registered for this game. The content below is the experiment parameters. Keep using src/experiment.ts and the experiment interface in INTEGRATION.md, and implement all the registered groups, A/B by default. For parallel experiments, call experiment(game, visitStartedAt, id) separately for each experiment id. The original assignment, the opportunity, the actual effect, and the outcome must all be verifiable. Check every group and the fallback together in the delivery acceptance of this round.\n'+
+    JSON.stringify(plans)+'\nIf there is an outcome metric, verify the positive receipt against the registered event and element. Whole-room and core outcomes are bound by the foundation. Acceptance separately verifies the fields actually sent by both arms, as well as room changes and revocation; the existence of an event or a passed playtest is not a substitute.'
 }
 export function checkLaunch(dir:string,g:Game,work:string){
   const c=launchCard(dir,g)

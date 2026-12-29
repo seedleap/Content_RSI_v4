@@ -121,8 +121,8 @@ export function instructions(dir:string,g:Game){
     const files=references(g)
     const prompt=files.length
       ? method.create.replace(/^.*\{\{review_url\}\}.*$/m,files[0]==='reference'
-        ? '参考当前目录下 reference/ 里的视频画面，它们从头到尾按时间排好，文件名是毫秒，没有声音。标题和简介在 reference.json。'
-        : '参考当前目录下的 '+files[0]+' 视频'+(files[1] ? '，标题和简介在 '+files[1] : '')+'。')
+        ? 'Refer to the video frames in reference/ under the current directory. They are arranged in time order from start to finish, their file names are in milliseconds, and there is no sound. The title and description are in reference.json.'
+        : 'Refer to the video '+files[0]+' in the current directory'+(files[1] ? '. The title and description are in '+files[1] : '')+'.')
       : method.create.replace('{{review_url}}',()=>g.url)
     return {phase,work:workPath(dir,g),prompt:g.merged?prompt+extra():prompt,actor}
   }
@@ -133,7 +133,8 @@ export function instructions(dir:string,g:Game){
   if(!lstatSync(work,{throwIfNoEntry:false})?.isDirectory())throw new Error('工作副本缺失，停止制作')
   return {phase,work,prompt:(method.integrate??'')+extra(),actor}
 }
-const iapInstruction='\n\n本作开启内购。按 loopit/INTEGRATION.md 的“内购（按需）”接入商店，至少上架一件永久商品，卖什么由你按玩法决定。免费玩家也要能完整玩到核心循环。卖会花掉的资源时，余额不够也要能点，点了直接弹出付款。用 pnpm -s qa shop 跑通缺币、取消、购买、生效和重进，签收会再跑一遍。'
+// INTEGRATION.md is in Chinese, so its section title is quoted as written there.
+const iapInstruction='\n\nIn-app purchases are enabled for this game. Integrate the shop according to the section “内购（按需）” (in-app purchases, as needed) of loopit/INTEGRATION.md, and put at least one permanent item on sale; what to sell is up to you, based on the gameplay. Free players must also be able to play the complete core loop. When you sell resources that get spent, the spend button must still be tappable when the balance is not enough, and tapping it opens the payment directly. Use `pnpm -s qa shop` to get insufficient coins, cancellation, purchase, taking effect, and re-entry all working; sign-off will run it once more.'
 // 商品会随正式发布真实上架，只有建档时开启内购的作品才能带。
 function checkIap(g:Game,work:string){
   const file=join(work,'public/commerce.json'), sells=existsSync(file)

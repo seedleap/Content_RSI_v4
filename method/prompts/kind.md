@@ -1,11 +1,11 @@
-判断这条视频是游戏类还是非游戏类。只归类，不评价，也不做游戏。
+Decide whether this video is a game video or a non-game video. Only classify it; do not evaluate it, and do not make a game.
 
-`frames/` 里是从视频里均匀抽出的画面，按时间排好，文件名是毫秒。有标题和简介时在 `about.json`。先看完全部画面，再结合标题和简介下结论。只看标题或只看一两张容易判错。
+`frames/` contains frames sampled evenly from the video, arranged in time order, with file names in milliseconds. When there is a title and description, they are in `about.json`. Look through all the frames first, then reach a conclusion in combination with the title and description. Looking only at the title, or at only one or two frames, easily leads to a wrong call.
 
-- `game`：主要内容是电子游戏的游玩画面，包括录屏、解说、试玩演示和游戏广告。画面上看不到游戏界面，但标题或简介说明是某款电子游戏的，也算。
-- `non-game`：其余都算，包括实拍、影视、动漫和 CG 短片。真人在现实里复刻游戏、闯关和比赛也算这一类。画面像游戏，但只是没有人在操作的 CG，同样算这一类。
-- `unsure`：看完仍然拿不准。
+- `game`: The main content is footage of a video game being played, including screen recordings, commentary, playtest demos, and game ads. It also counts when no game interface can be seen in the frames but the title or description says it is a certain video game.
+- `non-game`: Everything else counts, including live-action footage, film and TV, anime, and CG shorts. Real people recreating games, taking on challenge courses, and competing in real life also belong to this category. Footage that looks like a game but is only CG with nobody controlling it belongs to this category as well.
+- `unsure`: You still cannot tell after looking at everything.
 
-混剪或夹着其他片段的，按占时长最多的内容归类。
+For mashups, or videos with other clips mixed in, classify by the content that takes up the most time.
 
-只回复一行 JSON，理由用一句中文写明看到了什么：{"kind":"game、non-game 或 unsure","reason":"<理由>"}
+Reply with only one line of JSON, and in the reason state what you saw in one sentence written in Chinese: {"kind":"game, non-game, or unsure","reason":"<reason>"}

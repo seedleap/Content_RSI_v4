@@ -24,7 +24,7 @@ const html='<button>Tap</button><script>document.querySelector("button").onclick
 const signal=new AbortController().signal
 const noop=()=>{}
 // Words that belong to the integration round. Round one must not see any of them.
-const closed=/1214|loopit|底座|接入|INTEGRATION/i
+const closed=/1214|loopit|foundation|integrat/i
 const verified:Evidence={core:'verified',action:'tap',steps:1}
 // What the viewer writes when frames of the review went back to the session.
 const watch=(req:Request)=>noteViewing(req.review!.record,{tool:'review_watch',frames:4,from:0,to:40,duration:95})
@@ -130,7 +130,7 @@ test('round one sees only the creative prompt and review, the sealed prototype t
       assert.deepEqual(req.review,calls[0].review)
       assert.equal(req.prompt,integration)
       assert.match(req.prompt,/1214/)
-      assert.match(brief(req),/封存/)
+      assert.match(brief(req),/has been sealed/)
       assert.ok(existsSync(join(req.cwd,'loopit','INTEGRATION.md')))
       // Opened only now: the draft is gone, the seal is on record and the work
       // copy is exactly that prototype plus the untouched foundation.
@@ -290,7 +290,7 @@ test('a failed room check hands its redacted excerpt to the repair, other failur
   })
   assert.equal(done.run.repairs,1)
   assert.equal(prompts.length,3)
-  assert.ok(prompts[2].endsWith('[room_check_failed] 复查\n\n官方房间检查的报错摘录（已脱敏，路径相对 loopit/）：\n'+excerpt))
+  assert.ok(prompts[2].endsWith('[room_check_failed] 复查\n\nError excerpt from the official room check (redacted, paths relative to loopit/):\n'+excerpt))
   assert.equal(readFileSync(join(dir,'runs',g.run.runId,'repair-detail.md'),'utf8'),excerpt+'\n')
   assert.match(ledger(),/报错摘录已随返修说明交给原会话/)
   const other=setup(t), seen:string[]=[]
@@ -298,7 +298,7 @@ test('a failed room check hands its redacted excerpt to the repair, other failur
     if(seen.length===2)throw Error('build failed')
     return verified
   })
-  assert.doesNotMatch(seen[2],/报错摘录/)
+  assert.doesNotMatch(seen[2],/Error excerpt/)
   assert.ok(!existsSync(join(other.dir,'runs',other.g.run.runId,'repair-detail.md')))
 })
 // 商品随正式发布真实上架，所以两个方向都要拦：要求了却没做，没要求却自带。
@@ -314,7 +314,7 @@ test('only a production created with a shop is asked for one, and only such a pr
       if(!req.thread){
         watch(req)
         writeFileSync(join(req.cwd,'index.html'),html)
-        assert.doesNotMatch(req.prompt,/内购/)
+        assert.doesNotMatch(req.prompt,/内购|in-app purchase/i)
       }else turn(req,prompts.length)
       prompts.push(req.prompt)
       return {id:a,result:'ok',tokens:undefined}
@@ -324,7 +324,7 @@ test('only a production created with a shop is asked for one, and only such a pr
   const integration=readFileSync(join(repo,'method/prompts/integrate.md'),'utf8').trim()
   const shop=await run('with-shop',true,(req,n)=>{if(n===2)sell(req)})
   assert.equal(shop.saved.iap,true)
-  assert.ok(shop.prompts[1].startsWith(integration+'\n\n本作开启内购。') && shop.prompts[1].includes('内购（按需）'))
+  assert.ok(shop.prompts[1].startsWith(integration+'\n\nIn-app purchases are enabled for this game. ') && shop.prompts[1].includes('内购（按需）'))
   assert.match(shop.prompts[2],/本作要求内购，但没有 public\/commerce\.json/)
   assert.equal(shop.done.run.repairs,1)
   await assert.rejects(run('empty-shop',true,req=>sell(req,false)),/没有已上架的商品/)
@@ -574,32 +574,32 @@ test('a changed foundation file is restored before the checks and costs no repai
 })
 test('分步制作首轮带商品设计建议，以不做模拟玩家和代码说明收尾，接入轮等自测结果再交付，一步到位都不带',()=>{
   const text=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8').replaceAll('\r\n','\n')
-  const products='适合本作玩法时优先做出极具吸引力的新用户礼包、数值成长和抽卡，其余商品样式和数量不限，根据游戏内容和特有玩法自由发挥。'
-  const wait='回复一结束就算交付，后台还在跑的检查不会再等。改完最后一处后完整自测一遍，等结果都出来再收尾。'
-  const closing='不要做模拟玩家，单人无法开始的玩法除外。源码按功能分文件，并在 CODEMAP.md 里用几行写明每个文件管什么。'
+  const products="Where it suits this game's gameplay, give priority to a highly attractive new-user bundle, stat growth, and gacha draws; the styles and number of other items are not limited, so be creative based on the game's content and its distinctive gameplay."
+  const wait='Your work counts as delivered as soon as your reply ends; checks still running in the background will not be waited for. After the last change, run one complete round of self-testing, and wrap up only when all the results are in.'
+  const closing='Do not make simulated players, except for gameplay that cannot start with a single player. Split the source code into files by feature, and in CODEMAP.md use a few lines to state what each file is responsible for.'
   for(const name of ['create','create-non-game'])assert.ok(text(name).endsWith(products+'\n\n'+closing+'\n'),name)
   // 两类视频的首轮提示词只有第一句不同，改共同的要求时两份都要改。
-  const [game,other]=['create','create-non-game'].map(name=>text(name).replace(/\s/g,'').split(/(?<=。)/))
+  const [game,other]=['create','create-non-game'].map(name=>text(name).split(/(?<=\.)\s+/))
   assert.deepEqual(game.slice(1),other.slice(1))
-  assert.match(game[0],/做一个能让用户玩一个小时的游戏，要持续有惊喜。$/)
-  assert.match(other[0],/手感爆爽的游戏，绝不一直重复同一操作，不断把画面里的更多元素变成新机制或新的玩法，越玩越意想不到。$/)
-  assert.ok(text('integrate').split('# 交付\n')[1].split('\n# ')[0].includes('\n\n'+wait+'\n\n'))
+  assert.match(game[0],/make a game that can keep users playing for an hour, and keep the surprises coming\.$/)
+  assert.match(other[0],/feels explosively satisfying to play, that never keeps repeating the same action, and that constantly turns more of the elements in the picture into new mechanics or new gameplay, so the longer it is played the more unexpected it gets\.$/)
+  assert.ok(text('integrate').split('# Delivery\n')[1].split('\n# ')[0].includes('\n\n'+wait+'\n\n'))
   assert.deepEqual([text('create').includes(wait),text('integrate').includes(products),text('integrate').includes(closing)],[false,false,false])
   assert.deepEqual([products,wait,closing].map(part=>text('merged').includes(part)),[false,false,false])
 })
 test('a merged round one carries the shop request, the two-round one keeps it for integration',t=>{
   const {root}=setup(t)
-  const ask=/本作开启内购/
+  const ask=/In-app purchases are enabled for this game\./
   for(const merged of [true,false]){
     const g=create(root,link,actor,{merged,iap:true}), dir=gamePath(root,g.gameId)
     openDraft(dir,g,merged?work=>addFoundation(dir,g,work):undefined)
     t.after(()=>{if(g.draft)rmSync(dirname(g.draft),{recursive:true,force:true})})
     const {prompt,work}=instructions(dir,g)
     assert.equal(ask.test(prompt),merged)
-    const goal=merged?'做一个能让我玩一个小时的游戏':'做一个能让用户玩一个小时的游戏'
-    const shop=merged?'加上商业化入口，商品形式不限':'加上商业化入口，与局内经济体系区分'
-    for(const part of [goal,'不要开屏和开始界面',shop])assert.ok(prompt.includes(part),part)
-    assert.equal(prompt.includes('没有另外写明开启内购时，点击直接在游戏内生效，不接真实商店，不创建 public/commerce.json'),merged)
+    const goal=merged?'make a game that can keep me playing for an hour':'make a game that can keep users playing for an hour'
+    const shop=merged?'Add monetization entry points; the form of the items is not limited':'Add monetization entry points that are kept distinct from the in-game economy'
+    for(const part of [goal,'no splash screen and no start screen',shop])assert.ok(prompt.toLowerCase().includes(part.toLowerCase()),part)
+    assert.equal(prompt.includes('Unless it is separately stated that in-app purchases are enabled, a tap takes effect directly in the game; do not connect a real shop, and do not create public/commerce.json'),merged)
     assert.equal(existsSync(join(work,'loopit')),merged)
     assert.equal(readGame(dir).merged,merged||undefined)
     if(!merged)continue

@@ -23,7 +23,7 @@ test('封面会话在断网沙箱里绘制，只在首轮附带实机截图，�
     assert.equal(args[args.indexOf('--disable') + 1], 'memories')
     for (const flag of ['sandbox_workspace_write.network_access=false', 'mcp_servers.loopit.enabled=false',
       'project_doc_max_bytes=0', 'model_reasoning_effort="max"']) assert.ok(args.includes(flag), flag)
-    assert.match(args.find(a => a.startsWith('developer_instructions='))!, /绘制封面/)
+    assert.match(args.find(a => a.startsWith('developer_instructions='))!, /Draw the cover/)
     assert.ok(!args.some(a => a.startsWith('mcp_servers.content_rsi_')))
     assert.equal(args.at(-1), '-')
   }
