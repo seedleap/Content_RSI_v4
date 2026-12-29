@@ -86,7 +86,7 @@ test('a private movie survives resume without its original, viewer or reference 
   assert.equal(a.source,'example bytes')
   assert.equal(b.source,a.source)
   assert.match(a.prompt,/reference\.mov/)
-  assert.ok(a.prompt.includes('Drop me straight into the action. Keep it fast and satisfying for 30 minutes.'))
+  assert.ok(a.prompt.includes('Drop me straight into the action. Keep it fast and satisfying for an hour.'))
   assert.ok(a.prompt.includes('Fit the visuals to a 400*600 phone aspect ratio.'))
   assert.ok(a.prompt.includes('The 320 coins are the money one person spends over time, not the total price of all the items added together;'))
   assert.doesNotMatch(a.prompt,/\{\{review_url\}\}|foundation|loopit|https?:/i)

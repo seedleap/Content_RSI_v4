@@ -1,8 +1,8 @@
 Review link: {{review_url}}
 
-Turn this video into a real-time multiplayer game. Drop me straight into the action. Keep it fast and satisfying for 30 minutes.
+Turn this video into a real-time multiplayer game. Drop me straight into the action. Keep it fast and satisfying for an hour.
 
-Start easy. As I improve, pick up the pace and mix in fresh mechanics that make me change tactics. No filler or grind. Let what I collect and how I grow change the way I play.
+Start easy. As I improve, pick up the pace and mix in fresh mechanics that make me change tactics. Never have me repeat the same action over and over. No filler or grind. Let what I collect and how I grow change the way I play.
 
 Preserve its best interactions, look, and feel. Bring the world to life with finely detailed models, rich materials, and cinematic lighting. Make every action feel great through motion, sound, and impact.
 
