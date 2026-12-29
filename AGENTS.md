@@ -9,7 +9,7 @@
 - 找选题、查看或调整选题表、给选中的选题备视频时，用 [loopit-select-topics](.agents/skills/loopit-select-topics/SKILL.md)。
 - 只下载视频素材、不做游戏时，用 [loopit-download-material](.agents/skills/loopit-download-material/SKILL.md)。
 - 埋点、查数与缺数诊断、体验优化、提案、同作改版、实验和复盘：先读 [loopit-content-iteration](.agents/skills/loopit-content-iteration/SKILL.md)。
-- 按 UID 添加正式号、导入已有 Key 或核对账号池时，用 [loopit-add-official-accounts](.agents/skills/loopit-add-official-accounts/SKILL.md)。
+- 按 UID 添加正式号、导入已有 Key、核对账号池或确认正式号 API Key 被拒后的删号结果时，用 [loopit-add-official-accounts](.agents/skills/loopit-add-official-accounts/SKILL.md)。
 - 检查更新、升级 Creator，或让底座跟进 RoomKit、Dock 和 Lego 新版时，用 [loopit-update-base](.agents/skills/loopit-update-base/SKILL.md)。
 - 查看 SeedLeap 仓库、核对 Loopit 平台实现或上游变更时，用 [seedleap-repos](.agents/skills/seedleap-repos/SKILL.md) 只读查阅。首轮创作不查阅、不注入。
 
