@@ -572,20 +572,22 @@ test('a changed foundation file is restored before the checks and costs no repai
   assert.match(prompts[2],/工坊已把 src\/events\.ts 恢复为 1214 原版.*build failed/)
   assert.equal(readFileSync(join(dir,'current','src/events.ts'),'utf8'),original)
 })
-test('分步制作首轮带商品设计建议，以不做模拟玩家和代码说明收尾，接入轮等自测结果再交付，一步到位都不带',()=>{
+test('两类首轮提示词各写各的，共同的三条都在，NPC 只有游戏类要求，接入时按首轮的要求保留',()=>{
   const text=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8').replaceAll('\r\n','\n')
-  const products="Where it suits this game's gameplay, give priority to a highly attractive new-user bundle, stat growth, and gacha draws; the styles and number of other items are not limited, so be creative based on the game's content and its distinctive gameplay."
+  const [game,other,integrate,merged]=['create','create-non-game','integrate','merged'].map(text)
+  // 画面比例关系到验收视口，定价说明缺了会把单价压到几个币，都不能只留在一份里。
+  const common=['Fit the visuals to a 400*600 phone aspect ratio.',
+    'not the total price of all the items added together; a typical single top-up is 80 coins, so price the main items at that order of magnitude, and do not push them all down to a few coins',
+    'Split the source code into files by feature, and in CODEMAP.md use a few lines to state what each file is responsible for.']
+  for(const part of common)assert.deepEqual([game,other,integrate,merged].map(body=>body.includes(part)),[true,true,false,false],part)
+  assert.ok(game.includes('Keep it fast and satisfying for 30 minutes.'))
+  assert.match(other,/feels explosively satisfying to play, that never keeps repeating the same action/)
+  const none='Do not make simulated players, except for gameplay that cannot start with a single player.'
+  assert.deepEqual([game.includes('NPCs initiate and join all three'),game.includes(none),other.includes('NPC'),other.includes(none)],[true,false,false,true])
+  assert.match(integrate,/^If the opening prompt of this session asked for NPCs, keep them .*Otherwise, .*there must be no simulated players/)
   const wait='Your work counts as delivered as soon as your reply ends; checks still running in the background will not be waited for. After the last change, run one complete round of self-testing, and wrap up only when all the results are in.'
-  const closing='Do not make simulated players, except for gameplay that cannot start with a single player. Split the source code into files by feature, and in CODEMAP.md use a few lines to state what each file is responsible for.'
-  for(const name of ['create','create-non-game'])assert.ok(text(name).endsWith(products+'\n\n'+closing+'\n'),name)
-  // 两类视频的首轮提示词只有第一句不同，改共同的要求时两份都要改。
-  const [game,other]=['create','create-non-game'].map(name=>text(name).split(/(?<=\.)\s+/))
-  assert.deepEqual(game.slice(1),other.slice(1))
-  assert.match(game[0],/make a game that can keep users playing for an hour, and keep the surprises coming\.$/)
-  assert.match(other[0],/feels explosively satisfying to play, that never keeps repeating the same action, and that constantly turns more of the elements in the picture into new mechanics or new gameplay, so the longer it is played the more unexpected it gets\.$/)
-  assert.ok(text('integrate').split('# Delivery\n')[1].split('\n# ')[0].includes('\n\n'+wait+'\n\n'))
-  assert.deepEqual([text('create').includes(wait),text('integrate').includes(products),text('integrate').includes(closing)],[false,false,false])
-  assert.deepEqual([products,wait,closing].map(part=>text('merged').includes(part)),[false,false,false])
+  assert.ok(integrate.split('# Delivery\n')[1].split('\n# ')[0].includes('\n\n'+wait+'\n\n'))
+  assert.deepEqual([game,other,merged].map(body=>body.includes(wait)),[false,false,false])
 })
 test('a merged round one carries the shop request, the two-round one keeps it for integration',t=>{
   const {root}=setup(t)
@@ -596,9 +598,10 @@ test('a merged round one carries the shop request, the two-round one keeps it fo
     t.after(()=>{if(g.draft)rmSync(dirname(g.draft),{recursive:true,force:true})})
     const {prompt,work}=instructions(dir,g)
     assert.equal(ask.test(prompt),merged)
-    const goal=merged?'make a game that can keep me playing for an hour':'make a game that can keep users playing for an hour'
-    const shop=merged?'Add monetization entry points; the form of the items is not limited':'Add monetization entry points that are kept distinct from the in-game economy'
-    for(const part of [goal,'no splash screen and no start screen',shop])assert.ok(prompt.toLowerCase().includes(part.toLowerCase()),part)
+    const goal=merged?'make a game that can keep me playing for an hour':'Keep it fast and satisfying for 30 minutes'
+    const start=merged?'no splash screen and no start screen':'Drop me straight into the action'
+    const shop=merged?'Add monetization entry points; the form of the items is not limited':'Make the shop easy to find, with irresistible starter offers'
+    for(const part of [goal,start,shop])assert.ok(prompt.includes(part),part)
     assert.equal(prompt.includes('Unless it is separately stated that in-app purchases are enabled, a tap takes effect directly in the game; do not connect a real shop, and do not create public/commerce.json'),merged)
     assert.equal(existsSync(join(work,'loopit')),merged)
     assert.equal(readGame(dir).merged,merged||undefined)

@@ -1,4 +1,4 @@
-Unless the game cannot start with a single player, there must be no simulated players such as NPC, BOT, or COMPUTER in the game.
+If the opening prompt of this session asked for NPCs, keep them the way it described, including the “NPC” labels and stepping back as players arrive. Otherwise, unless the game cannot start with a single player, there must be no simulated players such as NPC, BOT, or COMPUTER in the game.
 
 Add a global leaderboard in a suitable place.
 
