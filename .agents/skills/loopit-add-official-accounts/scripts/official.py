@@ -126,7 +126,7 @@ def pool_homes(cfg):
         require(row["env"] == "prod" and (path/"credentials.json").stat().st_size > 0,
                 "invalid_profile")
         result.append(str(path.resolve()))
-    require(result and len(result) == len(set(result))
+    require(len(result) == len(set(result))
             and str((HOMES/"staging").resolve()) not in result, "profile_collision")
     return result
 

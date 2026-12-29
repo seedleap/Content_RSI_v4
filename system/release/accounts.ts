@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { randomInt } from 'node:crypto'
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -8,7 +9,7 @@ import { check, id, regular } from './loopit.ts'
 type Pool = {
   allocationMode:string
   splitAccounts:string[]
-  accounts:Record<string,{id:string,enabled:boolean,loopitHome:string,env?:string,keyId?:string}>
+  accounts:Record<string,{id:string,enabled:boolean,loopitHome:string,env?:string,uid?:string,keyId?:string}>
 }
 type Selection = {gameId:string,accountId:string,profile:string}
 
@@ -30,14 +31,15 @@ function officialPool(profiles:string) {
   }).filter(row=>row.enabled===true).map(row=>{
     const path=resolve(profiles,row.loopitHome||row.id)
     const home=existsSync(path)?realpathSync(path):path
-    return {accountId:row.id,home,profile:sha(home),path,env:row.env,keyId:row.keyId}
+    return {accountId:row.id,home,profile:sha(home),path,env:row.env,uid:row.uid,keyId:row.keyId}
   })
-  check(pool.length>0 && new Set(pool.map(x=>x.profile)).size===pool.length,'正式号池为空或有重复账号')
+  check(new Set(pool.map(x=>x.profile)).size===pool.length,'正式号池有重复账号')
   return pool
 }
 
 function selectOfficial(profiles:string, expected?:string, alias?:string) {
   const pool=officialPool(profiles)
+  check(pool.length,'正式号池为空')
   const picked=expected ? pool.find(x=>x.profile===expected && (!alias||x.accountId===alias))
     : pool[randomInt(pool.length)]
   check(picked,'原正式号已停用、移除或目录变化，停止发布，不更换账号')
@@ -147,5 +149,13 @@ export function configureAccounts(dir:string, options?:{singleProd?:boolean}) {
     mkdirSync(folder,{recursive:true,mode:0o700})
     writeJSON(file,{gameId,accountId:prod.accountId,profile:prod.profile})
   }
-  return {staging,prod:{accountId:prod.accountId,home:prod.home,profile:prod.profile},binary}
+  const {accountId,home,profile}=prod
+  // 只给默认工具使用的池内正式号提供删除操作。捕获分号当时的身份，不向回执写入账号资料。
+  const removeRefused=!custom && binary===defaultBinary() && 'env' in prod && prod.env==='prod' && prod.uid && prod.keyId
+    ? ()=>spawnSync('python3',['-I','-B',join(import.meta.dirname,'remove_refused.py')],{
+        env:{HOME:homedir(),PATH:process.env.PATH},timeout:10_000,stdio:['pipe','ignore','ignore'],
+        input:JSON.stringify({id:accountId,home,uid:prod.uid,keyId:prod.keyId})
+      }).status===0
+    : undefined
+  return {staging,prod:{accountId,home,profile,removeRefused},binary}
 }

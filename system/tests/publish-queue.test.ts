@@ -26,7 +26,7 @@ const locked = failure('deploy-colyseus','loopit: The API Key was refused. It ma
 const broken = failure('deploy-colyseus','loopit: The game declares an unsupported room')
 // live 发成，bumpy 是中途在原交付里再试过才发成。review 传上去了等审核。cut、stalled 断线和超时。
 // game 是作品自己的问题。held 是原交付还占用着，没有重新上传。dark 是连查询都没成。taken 是写锁已被别的进程拿走。
-type Way = 'live'|'bumpy'|'review'|'cut'|'stalled'|'locked'|'game'|'held'|'dark'|'taken'
+type Way = 'live'|'bumpy'|'review'|'cut'|'stalled'|'locked'|'removed'|'game'|'held'|'dark'|'taken'
 
 function setup(t:TestContext, config:Partial<Config> = {}, ends:Target[] = ['staging','prod']) {
   const library = realpathSync(mkdtempSync(join(tmpdir(),'v4-publish-queue-')))
@@ -60,6 +60,7 @@ function setup(t:TestContext, config:Partial<Config> = {}, ends:Target[] = ['sta
     if (way==='held') { put(id,f.end,{observed:'busy'}); return {code:1,problem:'原交付仍占用项目，没有重传也没有取消'} }
     if (way==='taken') { writeJSON(join(dir(id),'.writer'),{pid:process.pid,token:'manual'}); return {code:1,problem:'原操作仍在运行，进程号 '+process.pid} }
     if (way==='dark') return {code:1,problem:failure('release-status','loopit: Loopit could not be reached (ECONNRESET). (NETWORK)').message}
+    if (way==='removed') return {code:1,problem:'正式号 API Key 被拒绝，已从号池删除。'+locked.message}
     for (const end of ends) if (end!==f.end && ends.indexOf(end)<ends.indexOf(f.end)) put(id,end,{status:'live',step:'release-status',taskId:'t'},true)
     const e = {cut,stalled,locked,game:broken}[way]
     put(id,f.end,{status:'unknown',step:e.diagnostic.command,diagnostic:e.diagnostic,deliveryTaskId:'t'+fresh,...(way==='game' ? {} : {repeat:'allowed' as const})},true)
@@ -73,7 +74,7 @@ function setup(t:TestContext, config:Partial<Config> = {}, ends:Target[] = ['sta
         const seen = {staging:latest(dir(id),'staging'),prod:latest(dir(id),'prod')}
         const all = ends.every(end => seen[end]?.status==='live')
         const row = (r?:Receipt) => r ? {status:r.status,next:nextStep(r)} : null
-        return {code:0,out:{status:'ready',current:{digest:'d'},publication:!all ? 'incomplete' : ends.length>1 ? 'live' : 'staging-live',
+        return {code:0,out:{status:'ready',current:{digest:'d'},publication:!all ? 'incomplete' : ends.includes('prod') ? 'live' : 'staging-live',
           releases:{staging:row(seen.staging),prod:row(seen.prod)}}}
       }
       calls.push(args)
@@ -210,6 +211,19 @@ test('probing goes on for as long as it takes: 15, then 30, then every 60 minute
   for (let n=0; n<3; n++) { const before = f.sent().length; await f.tick(11*minute); seen.push(f.sent().length-before) }
   assert.deepEqual(seen,[1,2,3])
   assert.ok(!f.states().includes('held'))
+})
+
+test('查询原任务发现正式号已被删出号池，只停受影响的作品，其他号继续发',async t=>{
+  const f=setup(t,{},['prod']), games=f.signed(4)
+  for(const game of games.slice(0,3)){
+    f.put(game,'prod',{status:'in_review',step:'release-status',taskId:'t'})
+    f.plan.set(game,['removed'])
+  }
+  await f.ticks(3,11*minute)
+  assert.deepEqual(f.states(),['held','held','held','live'])
+  assert.equal(f.memory.outage,undefined)
+  assert.deepEqual(f.sent(),games)
+  assert.doesNotMatch(f.told.join('\n'),/请重新登录/)
 })
 
 test('a platform account that lost its login stops publishing until a person signs in, and making goes on',async t => {

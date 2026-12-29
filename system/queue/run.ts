@@ -13,7 +13,7 @@ import { safeLine, type Report } from '../workshop/runtime.ts'
 import { browserDown } from '../review/client.ts'
 import { stopRetry } from '../material/index.ts'
 import { idOf, openMaterials, type Materials } from '../material/store.ts'
-import { disrupted, signedOut } from '../release/diagnostics.ts'
+import { disrupted, refusedOfficial, signedOut } from '../release/diagnostics.ts'
 import { latest } from '../release/index.ts'
 import { readPin } from '../release/pin.ts'
 import { local, versionKey } from '../version.ts'
@@ -607,6 +607,11 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     item.publish ??= {since:deps.now(),tries:0}
     // 只有断线、超时、平台或账号的问题才算没发出去。作品自己的问题只留在这一款。
     const cut = sent.find(r => r.status!=='live' && r.status!=='in_review')
+    // 查旧任务时可能没有新回执。已删除的正式号只停本作，其他作品照常分号。
+    if (problem.includes(refusedOfficial) || cut?.diagnostic?.detail?.startsWith(refusedOfficial)) {
+      if (memory.outage?.probe===item.id) { memory.outage.probe = undefined; keep() }
+      return hold(item,reason ? problem : cut?.diagnostic?.detail ?? problem)
+    }
     const down = disrupted(cut?.diagnostic) || (!!s.releases && !sent.length && (barred.test(problem) || signedOut(problem)))
     const hand = down ? lost(item,problem) : undefined
     const o = memory.outage, up = sent.some(r => r.status==='live')

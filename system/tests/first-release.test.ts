@@ -1,12 +1,13 @@
 // 首发中断后的核对、重传和送审。平台由替身模拟：一个项目同时只有一笔交付，未结束的交付占用项目，
 // 平台自己释放后才空闲。全程只用临时目录，不访问真实平台。
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { promisify } from 'node:util'
+import { configureAccounts, recommendationAccounts, stagingAccount } from '../release/accounts.ts'
 import { CommandFailure, type Diagnostic } from '../release/diagnostics.ts'
 import { latest, publishTarget, type Pace, type Product, type Receipt } from '../release/index.ts'
 import { commands, dockPath, type Target } from '../release/loopit.ts'
@@ -46,7 +47,7 @@ function setup(t:TestContext, target:Target='staging', update=false) {
   const projectId = target+'-project'
   // 平台的状态。hold 是还要查询几次，未结束的交付才被平台释放。
   const cloud = {head:null as string|null,active:null as string|null,public:null as string|null,remix:true,made:0,hold:0,refuse:[] as string[],
-    odd:undefined as 'different'|'uncommitted'|undefined}
+    odd:undefined as 'different'|'uncommitted'|undefined,linkError:''}
   if (update) {
     cloud.head = cloud.public = 'task-0'
     const old = {...live,target,profile:target,projectId,taskId:'task-0',digest:'0'.repeat(64)}
@@ -68,6 +69,7 @@ function setup(t:TestContext, target:Target='staging', update=false) {
         : row({status:'draft',publication:{state:'draft'}})
       switch (op) {
         case 'link':
+          if (cloud.linkError) fail(op,cloud.linkError)
           if (args[0]==='--new') { assert.equal(cloud.made,0,'已有项目，不能新建'); cloud.made++ }
           bind(null)
           return ''
@@ -126,15 +128,74 @@ function setup(t:TestContext, target:Target='staging', update=false) {
     },
   })) as typeof commands
   const quick:Pace = {ready:[1,1,1,1],idle:[1],idleMs:2000,upload:[1,1]}
+  const account:Parameters<typeof publishTarget>[2]={home:root,profile:target}
   const send = (pace:Partial<Pace>={}, signal=new AbortController().signal, patch:Partial<Product>={}) =>
-    publishTarget({...product,...patch},target,{home:root,profile:target},undefined,signal,s => log.push(s),0,true,tools,{pace:{...quick,...pace}})
+    publishTarget({...product,...patch},target,account,undefined,signal,s => log.push(s),0,true,tools,{pace:{...quick,...pace}})
   return {root,dir,cloud,plan,calls,uploads,log,send,projectId,file:join(dir,'releases',target+'.json'),
-    receipt:() => latest(dir,target)!,
+    account,receipt:() => latest(dir,target)!,
     count:(op:string) => calls.filter(c => c===op).length,
     rows:() => readFileSync(join(dir,'releases.jsonl'),'utf8').trim().split('\n').map(s => JSON.parse(s) as Receipt)}
 }
 
+test('正式号 Key 明确被拒，直接删出号池，保留原绑定且不重传', {
+  skip:process.platform==='win32'||spawnSync('python3',['--version']).status!==0
+},async t=>{
+  const f=setup(t,'prod'), home=f.root
+  const old={...process.env}
+  for(const key of Object.keys(old))if(key.startsWith('CONTENT_RSI_V4_'))delete process.env[key]
+  process.env.HOME=home
+  t.after(()=>{Object.assign(process.env,old)})
+  assert.equal(homedir(),home)
+  const profiles=join(home,'.loopit-profiles'), priv=join(home,'.loopit-publisher-private')
+  const bin=join(home,'.loopit-ops/toolkits/current/runtime/bin')
+  for(const dir of [priv,bin])mkdirSync(dir,{recursive:true,mode:0o700})
+  writeFileSync(join(bin,'launch-loopit'),'#!/bin/sh\nexit 73\n',{mode:0o700})
+  for(const id of ['a','b','staging']){
+    mkdirSync(join(profiles,id),{recursive:true})
+    writeJSON(join(profiles,id,'credentials.json'),{mock:true})
+  }
+  const file=join(priv,'official-accounts.json')
+  const a={id:'a',uid:'1',keyId:'11',env:'prod',enabled:true,loopitHome:'a'}
+  const b={...a,id:'b',uid:'2',keyId:'12',loopitHome:'b'}
+  const pool={allocationMode:'random',splitAccounts:['a'],tieBreakOrder:['a'],accounts:{a},defaultLegacyAccount:'a'}
+  writeJSON(file,pool)
+  const {prod}=configureAccounts(f.dir)
+  Object.assign(f.account,prod)
+  const binding=join(f.dir,'releases/official.json'), saved=readFileSync(binding,'utf8')
+  // 旧进程的失败不能删除已换 Key 的账号。同期新加入的号也要保留。
+  writeJSON(file,{...pool,accounts:{a:{...a,keyId:'13'}}})
+  assert.equal(prod.removeRefused!(),false)
+  assert.equal(readJSON<typeof pool>(file).accounts.a.keyId,'13')
+  writeJSON(file,{...pool,accounts:{a,b},splitAccounts:['a','b'],tieBreakOrder:['b','a']})
+  f.plan['deploy-colyseus']=[{before:'loopit: The API Key was refused. It may be revoked or expired. (UNAUTHORIZED)'}]
+  await assert.rejects(f.send(),/已从号池删除/)
+  assert.deepEqual(f.calls,['link','deploy-colyseus'])
+  assert.equal(nextStep(f.receipt()),undefined)
+  assert.deepEqual(readJSON(file),{allocationMode:'random',accounts:{b},splitAccounts:['b'],tieBreakOrder:['b']})
+  assert.equal(prod.removeRefused!(),true,'另一款也遇到同一拒绝')
+  assert.throws(()=>configureAccounts(f.dir),/移除/)
+  assert.equal(readFileSync(binding,'utf8'),saved)
+  assert.deepEqual(readJSON(join(prod.home,'credentials.json')),{mock:true})
+  const next=configureAccounts(join(home,'another')).prod
+  assert.equal(next.accountId,'b')
+  assert.equal(next.removeRefused!(),true)
+  assert.deepEqual(recommendationAccounts().homes,[])
+  assert.equal(stagingAccount().staging.home,join(profiles,'staging'))
+  assert.throws(()=>configureAccounts(join(home,'last')),/池为空/)
+})
+
 for (const target of ['staging','prod'] as const) {
+  test(target+' 在 link 时拒绝 Key，只有正式号从池中删除，原失败回执保留',async t=>{
+    const f=setup(t,target)
+    let removed=0
+    f.account.removeRefused=()=>{removed++;return true}
+    f.cloud.linkError='loopit: The API Key was refused. It may be revoked or expired. (UNAUTHORIZED)'
+    await assert.rejects(f.send(),target==='prod' ? /已从号池删除/ : /The API Key was refused/)
+    assert.equal(removed,target==='prod'?1:0)
+    assert.deepEqual(f.calls,['link'])
+    assert.deepEqual([f.receipt().step,f.receipt().status,f.receipt().projectId],['link','unknown',undefined])
+  })
+
   test(target+' first release waits for the same task to become ready and only sends it for review again',async t => {
     const f = setup(t,target)
     f.cloud.refuse = [running,running,pending]
