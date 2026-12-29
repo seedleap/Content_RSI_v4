@@ -119,6 +119,8 @@ function report(library:string, store:Store) {
     running:!!pid,pid:pid || undefined,...outdated(store),paused:store.paused(),strain:strainOf(g,config),
     publishing:sending(config,memory),
     ...(sites.length ? {sites} : {}),
+    ...(memory?.slots ? {slotWaits:Object.entries(memory.slots).map(([slot,{nextAt,probe}]) =>
+      ({slot,...(probe ? {probe} : {nextAt:new Date(nextAt).toISOString()})}))} : {}),
     ...(memory?.waits ? {makingPaused:{...(memory.trial?.item ? {probe:memory.trial.item} : {}),reasons:Object.entries(memory.waits).map(([kind,w]) => stopOf(kind as Trouble,w))}} : {}),
     ...(memory?.cover ? {coverPaused:stopOf(memory.cover.kind,memory.cover)} : {}),
     ...(memory?.creator?.problem ? {creator:{problem:memory.creator.problem,nextAt:new Date(memory.creator.nextAt).toISOString()}} : {}),

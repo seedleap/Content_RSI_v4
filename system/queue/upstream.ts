@@ -1,5 +1,36 @@
 // 会话停下的原因里，哪些是上游、网络或账号的问题。都与作品无关，不算作品失败。
+import { execFileSync } from 'node:child_process'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { readJSON } from '../workshop/files.ts'
+import { hub } from '../workshop/opus.ts'
 import { offline } from '../release/diagnostics.ts'
+
+// Hub 主动收尾只说明原槽位触线。自动选槽没选到，也不代表原会话都不能继续。
+export const wrapped = (problem='') => /^Claude 回合未完成 Slot reached quota wrap threshold\b/i.test(problem)
+export const noSlot = (problem='') => /^Claude 回合未完成 Auto-pick failed: No eligible slot available\b/i.test(problem)
+
+// 已入队作品的工坊版本不变。只按作品的原会话编号读 Hub 的绑定，不查会话内容、不指定或改换槽位。
+export function sessionSlot(id:string) {
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) return
+  try {
+    const file = join(homedir(),'.loopit-ops/control-hub-sessions',id+'.json')
+    const {slotId} = readJSON<{slotId:string}>(file)
+    if (/^\d+$/.test(slotId)) return String(slotId)
+  } catch { /* 缺绑定的按未知槽位试跑 */ }
+}
+
+// 只用 Hub 明示的五小时收尾线，不拿它推算周限额。查不到时仍由原槽位单款试跑。
+export function fullSlots() {
+  const full = new Set<string>()
+  try {
+    const {ok,slots,wrapThreshold} = JSON.parse(execFileSync(process.execPath,[hub(),'slots'],
+      {encoding:'utf8',timeout:3000,stdio:['ignore','pipe','ignore']}))
+    if (ok && wrapThreshold>0) for (const slot of slots)
+      if (slot.fiveHourPct>=wrapThreshold) full.add(String(slot.id))
+  } catch { /* Hub 没响应不阻塞其他环节 */ }
+  return full
+}
 
 // limit 限流或用量到顶　network 断线　overload 上游临时出错（5xx、529）　auth 登录或授权失效
 export type Trouble = 'limit'|'network'|'overload'|'auth'
