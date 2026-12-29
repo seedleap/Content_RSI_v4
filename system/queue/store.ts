@@ -48,6 +48,8 @@ export type Request = {op:'drop'|'retry', item:string, version?:string, stagingO
 export type Memory = {ramp:Ramp, fails:{make:number}, hold?:string,
   // waits 是制作停着的原因，各记各的。trial 是正在试跑的条目，tried 是停着期间各款上次试跑的时间，用来轮换。
   waits?:Partial<Record<Trouble,Wait>>, trial?:{item?:string, tried:Record<string,number>},
+  // 原会话按槽位分别等。auto 表示暂时没有可选的新槽位。到点后各试一款。
+  slots?:Record<string,{nextAt:number,probe?:string}>,
   // 封面停着的原因。画封面用的是另一个账号，和制作分开停、分开恢复。coverAt 是更新前的记法。
   cover?:Wait&{kind:Trouble, tried:Record<string,number>}, coverAt?:number,
   // send 是降速后同时发布的款数，没有表示正常。cuts 是上次发成之后没发出去的条目，sentAt 是上次发成的时间。

@@ -1168,10 +1168,138 @@ test('a limit that names its reset time is tried then, while covers, publishing 
   assert.ok(f.store.list().every(i => i.retries===0 && i.state!=='failed'))
 })
 
-test('a slot out of quota or a passing server error holds only that game, and stops making once a second game meets it',async t => {
-  const f = setup(t), wrap = 'Claude 回合未完成 Slot reached quota wrap threshold; wrap-up prompt sent'
+const wrap = 'Claude 回合未完成 Slot reached quota wrap threshold; wrap-up prompt sent'
+const noSlot = 'Claude 回合未完成 Auto-pick failed: No eligible slot available'
+
+test('旧队列停在收尾保护时，按原绑定拆开等待，重启立即派新作',async t => {
+  const f = setup(t)
+  const home = f.library, sessions = join(home,'.loopit-ops/control-hub-sessions')
+  mkdirSync(sessions,{recursive:true})
+  const id = 'aa000000-0000-0000-0000-000000000001'
+  writeJSON(join(sessions,id+'.json'),{slotId:'9'})
+  const script = join(home,'.codex/skills/claude-control-hub/scripts/hub.mjs')
+  mkdirSync(join(script,'..'),{recursive:true})
+  writeFileSync(script,`if (process.argv[2]!=='slots') process.exit(1)
+    console.log(JSON.stringify({ok:true,wrapThreshold:81,slots:[{id:'9',fiveHourPct:81},{id:'7',fiveHourPct:79}]}))`)
+  // Hub 替身和绑定都放在临时 HOME，测试不访问本机槽位。
+  const result = spawnSync(process.execPath,['--experimental-strip-types','--input-type=module','-e',`
+    import {sessionSlot,fullSlots} from './system/queue/upstream.ts'
+    console.log(JSON.stringify([sessionSlot('${id}'),sessionSlot('../other'),[...fullSlots()]]))`],
+    {cwd:repo,env:{HOME:home,USERPROFILE:home},encoding:'utf8'})
+  assert.equal(result.status,0,result.stderr)
+  const [slot,bad,full] = JSON.parse(result.stdout)
+  assert.deepEqual([slot,bad,full],['9',null,['9']])
+  f.deps.slot = () => slot
+  f.deps.fullSlots = () => new Set(full)
+  f.add(4)
+  await f.ticks(2)
+  for (const n of [1,2]) {
+    const i = f.item(n), dir = f.dir(i.gameId!)
+    logState(dir,{...readGame(dir),threadId:id},'session')
+    f.end(n,stopped(wrap))
+    f.store.save({...i,state:'retry',problem:wrap})
+  }
+  f.store.remember({...f.runner.memory,waits:{limit:{at:f.now,reason:wrap,failed:7,nextAt:f.now+minute}},trial:{tried:{'0001':f.now}}})
+  f.store.request({op:'probe'})
+  f.restart()
+  await f.tick()
+  assert.deepEqual([f.states(),f.trial(),f.runner.memory.waits],[['retry','retry','making','waiting'],0,undefined])
+  await f.tick(minute)
+  assert.deepEqual(f.states(),['retry','retry','making','making'])
+  assert.equal(f.did('resume').length,0)
+})
+
+test('同槽位收尾只等原会话，新作和其他槽位照常，恢复后仍按原编号续办',async t => {
+  const f = setup(t,{max:4})
+  f.add(6)
+  await f.ticks(4)
+  const ids = [1,2,3,4].map(n => f.item(n).gameId!)
+  const full = new Set(['9'])
+  f.deps.slot = id => id===ids[2] ? '7' : '9'
+  f.deps.fullSlots = () => full
+  for (const [i,id] of ids.entries()) {
+    const d = f.dir(id)
+    logState(d,{...readGame(d),threadId:id},'session')
+    f.end(i+1,stopped(i===3 ? '普通中断' : wrap))
+  }
+  await f.ticks(3)
+  assert.deepEqual(f.states(),['retry','retry','retry','retry','making','making'])
+  assert.equal(f.runner.memory.waits,undefined)
+  f.restart()
+  await f.tick(15*minute)
+  assert.deepEqual(f.did('resume'),[['resume',ids[2],'--detach']],'9 号还满着，先试 7 号')
+  await f.tick()
+  writeJSON(join(f.store.dir,'.writer'),{pid:process.pid,token:'queue'})
+  const report = await f.status_()
+  assert.match(report.hold,/槽位/)
+  assert.equal(report.makingPaused,undefined)
+  assert.deepEqual(report.slotWaits,[{slot:'7',probe:'0003'},{slot:'9',nextAt:new Date(f.now+45000).toISOString()}])
+  f.end(3,signed)
+  full.clear()
+  await f.tick(minute)
+  f.restart()
+  await f.ticks(2)
+  assert.deepEqual(f.did('resume').map(c => c[1]),[ids[2],ids[0]],'试跑中途重启，同一槽位也只试一款')
+  f.end(1,stopped(wrap))
+  await f.tick()
+  f.restart()
+  await f.tick(14*minute)
+  assert.equal(f.did('resume').length,2,'试跑没成，不连着试同槽的其他款')
+  await f.tick(minute)
+  const trial = ids.indexOf(f.did('resume').at(-1)![1])+1
+  f.session(trial)
+  await f.tick(3*minute)
+  assert.equal(f.did('resume').length,4)
+  assert.ok([1,2,3].every(n => f.item(n).retries===0 && f.item(n).gameId===ids[n-1]))
+})
+
+test('更新前留下的槽位暂停不挡新作，保留人工暂停和其他原因',async t => {
+  const f = setup(t,{max:2})
+  f.add(4)
+  await f.ticks(2)
+  for (const n of [1,2]) f.end(n,stopped(wrap))
+  await f.tick()
+  const w = {at:f.now,reason:wrap,failed:7,nextAt:f.now+15*minute}
+  f.store.remember({...f.runner.memory,slots:undefined,waits:{limit:w,network:{...w,reason:offline,nextAt:f.now+minute}},trial:{tried:{'0001':f.now}}})
+  f.store.pause({kind:'user',reason:'人工暂停',at:new Date().toISOString()})
+  f.restart()
+  await f.tick()
+  assert.deepEqual(Object.keys(f.runner.memory.waits!),['network'])
+  assert.equal(f.did('make').length,2)
+  f.store.unpause()
+  await f.tick(minute)
+  assert.equal(f.trial(),3,'续办有两款也允许试新作')
+  f.session(3)
+  await f.tick(3*minute)
+  assert.deepEqual(f.states(),['retry','retry','making','making'])
+  assert.equal(f.runner.memory.waits,undefined)
+  assert.equal(f.did('resume').length,0)
+})
+
+test('自动选槽暂时无位不扣重试次数，不拦已有原会话，也不一轮轮重派',async t => {
+  const f = setup(t,{max:2}), make = f.act.make
+  f.add(4)
+  await f.tick()
+  const dir = f.dir(f.item(1).gameId!)
+  logState(dir,{...readGame(dir),threadId:'old'},'session')
+  f.deps.slot = () => '7'
+  f.end(1,stopped('普通中断'))
+  f.act.make = () => ({code:1,problem:noSlot})
+  await f.ticks(2)
+  const reserved = f.item(2).gameId
+  f.restart()
+  await f.tick(6*minute)
+  assert.deepEqual([f.did('make').length,f.did('resume').length,f.item(2).retries],[2,1,0])
+  f.act.make = make
+  await f.tick(10*minute)
+  assert.deepEqual([f.item(2).state,f.item(2).gameId],['making',reserved])
+  assert.equal(f.store.paused(),undefined)
+})
+
+test('a rate limit or a passing server error holds only that game, and stops making once a second game meets it',async t => {
+  const f = setup(t), rate = 'Claude 回合未完成 API Error: 429 rate_limit_error'
   const busy = 'Claude 回合未完成 API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'
-  for (const [kind,problem,first] of [['limit',wrap,15],['overload',busy,2]] as const) {
+  for (const [kind,problem,first] of [['limit',rate,15],['overload',busy,2]] as const) {
     f.add(4)
     f.runner.memory.ramp.level = 15
     const making = () => f.store.list().filter(i => i.state==='making').map(i => Number(i.id))
