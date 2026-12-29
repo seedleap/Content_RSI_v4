@@ -572,19 +572,18 @@ test('a changed foundation file is restored before the checks and costs no repai
   assert.match(prompts[2],/工坊已把 src\/events\.ts 恢复为 1214 原版.*build failed/)
   assert.equal(readFileSync(join(dir,'current','src/events.ts'),'utf8'),original)
 })
-test('两类首轮提示词各写各的，共同的三条都在，NPC 只有游戏类要求，接入时按首轮的要求保留',()=>{
+test('两类首轮提示词各写各的，共同的四条都在，首轮和接入都不要模拟玩家',()=>{
   const text=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8').replaceAll('\r\n','\n')
   const [game,other,integrate,merged]=['create','create-non-game','integrate','merged'].map(text)
   // 画面比例关系到验收视口，定价说明缺了会把单价压到几个币，都不能只留在一份里。
   const common=['Fit the visuals to a 400*600 phone aspect ratio.',
-    'not the total price of all the items added together; a typical single top-up is 80 coins, so price the main items at that order of magnitude, and do not push them all down to a few coins',
+    'not the total price of all the items added together; a typical single top-up is 40 coins, so price the main items at that order of magnitude, and do not push them all down to a few coins',
+    'Do not make simulated players, except for gameplay that cannot start with a single player.',
     'Split the source code into files by feature, and in CODEMAP.md use a few lines to state what each file is responsible for.']
   for(const part of common)assert.deepEqual([game,other,integrate,merged].map(body=>body.includes(part)),[true,true,false,false],part)
   assert.ok(game.includes('Keep it fast and satisfying for 30 minutes.'))
   assert.match(other,/feels explosively satisfying to play, that never keeps repeating the same action/)
-  const none='Do not make simulated players, except for gameplay that cannot start with a single player.'
-  assert.deepEqual([game.includes('NPCs initiate and join all three'),game.includes(none),other.includes('NPC'),other.includes(none)],[true,false,false,true])
-  assert.match(integrate,/^If the opening prompt of this session asked for NPCs, keep them .*Otherwise, .*there must be no simulated players/)
+  assert.match(integrate,/^Unless the game cannot start with a single player, there must be no simulated players such as NPC, BOT, or COMPUTER in the game\.\n/)
   const wait='Your work counts as delivered as soon as your reply ends; checks still running in the background will not be waited for. After the last change, run one complete round of self-testing, and wrap up only when all the results are in.'
   assert.ok(integrate.split('# Delivery\n')[1].split('\n# ')[0].includes('\n\n'+wait+'\n\n'))
   assert.deepEqual([game,other,merged].map(body=>body.includes(wait)),[false,false,false])

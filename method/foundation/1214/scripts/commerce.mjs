@@ -52,12 +52,12 @@ export function prices(catalog) {
   return { products: list.length, lowest: list[0], median: list[Math.floor((list.length - 1) / 2)], highest: list.at(-1),
     total: list.reduce((sum, price) => sum + price, 0) }
 }
-/** 充一次常见是 80 币。中位价远低于它时，多半把一个人的总消耗当成了全部商品的总价。只提醒，不拦。 */
+/** 充一次常见是 40 币。中位价远低于它时，多半把一个人的总消耗当成了全部商品的总价。只提醒，不拦。 */
 export function priceNote(catalog) {
   const p = prices(catalog)
   if (!p) return ''
   return '标价 ' + p.lowest + ' 到 ' + p.highest + ' 币，中位 ' + p.median + ' 币，' + p.products + ' 件各买一次共 ' + p.total + ' 币' +
-    (p.median < 40 ? '。多数商品远低于充一次的 80 币，请核对定价，见 guides/commerce.md' : '')
+    (p.median < 20 ? '。多数商品远低于充一次的 40 币，请核对定价，见 guides/commerce.md' : '')
 }
 
 /** extend.ts 里声明的消耗类资产。 */
