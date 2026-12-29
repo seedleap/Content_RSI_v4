@@ -349,8 +349,9 @@ test('prices are summed the same way for the maker and for status, and a shop pr
     assert.deepEqual(shopPrices(cwd), prices(catalog))
   }
   assert.deepEqual(prices(list(1, 30, 9, 4)), {products:4, lowest:1, median:4, highest:30, total:44})
-  assert.match(priceNote(list(1, 30, 9, 4)), /^标价 1 到 30 币，中位 4 币，4 件各买一次共 44 币。多数商品远低于充一次的 80 币/)
-  assert.doesNotMatch(priceNote(list(49, 79)), /请核对/)
+  assert.match(priceNote(list(1, 30, 9, 4)), /^标价 1 到 30 币，中位 4 币，4 件各买一次共 44 币。多数商品远低于充一次的 40 币/)
+  assert.match(priceNote(list(19)), /请核对/)
+  for (const good of [list(20), list(49, 79)]) assert.doesNotMatch(priceNote(good), /请核对/)
   assert.equal(priceNote(list(40, 320, 80)), '标价 40 到 320 币，中位 80 币，3 件各买一次共 440 币')
   assert.equal(priceNote(list()), '')
 })
