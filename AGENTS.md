@@ -6,6 +6,7 @@
 
 - Claude 当前会话直接创作、用提示词或已有原型接底座、同步独立作品或明确指定 /loopit-create 时，用 [loopit-create](method/loopit-create/SKILL.md)。独立作品与工坊档案分开。
 - 工坊制作新作、仅本地试玩、讲制作计划或按原编号续办时，先读 [loopit-make-game](.agents/skills/loopit-make-game/SKILL.md)。
+- 找选题、查看或调整选题表、给选中的选题备视频时，用 [loopit-select-topics](.agents/skills/loopit-select-topics/SKILL.md)。
 - 只下载视频素材、不做游戏时，用 [loopit-download-material](.agents/skills/loopit-download-material/SKILL.md)。
 - 埋点、查数与缺数诊断、体验优化、提案、同作改版、实验和复盘：先读 [loopit-content-iteration](.agents/skills/loopit-content-iteration/SKILL.md)。
 - 查看 SeedLeap 仓库、核对 Loopit 平台实现或上游变更时，用 [seedleap-repos](.agents/skills/seedleap-repos/SKILL.md) 只读查阅。首轮创作不查阅、不注入。

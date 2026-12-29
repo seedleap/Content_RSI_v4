@@ -1,0 +1,6 @@
+interface:
+  display_name: "Loopit 选题"
+  short_description: "自主搜索海外短视频，整理成本机选题表供抽查，用户指定后备好视频并回填，不启动制作"
+  default_prompt: "请用 $loopit-select-topics 找一批新选题 <条数、方向或其他要求，可不填>"
+policy:
+  allow_implicit_invocation: true
