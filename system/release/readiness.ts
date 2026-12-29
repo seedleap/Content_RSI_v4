@@ -1,9 +1,7 @@
-import { existsSync, realpathSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { sha } from '../workshop/files.ts'
+import { boundOfficial } from './accounts.ts'
 import type { Receipt } from './index.ts'
 
 type Identity={pid:string;account:string;task:string;base:string;parent?:string}
@@ -65,22 +63,39 @@ export async function pollReadiness(expected:Identity,read:Read,signal:AbortSign
   return {stage,observations,waitedMs:Date.now()-start}
 }
 
-// The production host owns the read-only adapter. Never load adapter code from the game.
+// Creator 的只读接口。只查第一页的项目头，不拉整份源码或保留平台响应。
 export async function productionReader(id:string,profile:string,binary:string|undefined){
-  const host=join(homedir(),'.loopit-ops')
-  const module=join(host,'publications/producer-history/lib/accounts.mjs')
-  if(!existsSync(module))return
   try{
-    if(!binary||realpathSync(module)!==module)throw Error()
-    const h=await import(pathToFileURL(module).href)
-    if(realpathSync(binary)!==realpathSync(h.DEFAULT_LOOPIT_BIN))throw Error()
-    const account=await h.resolveOfficialAccount(id)
-    if(account.profileHash!==profile)throw Error()
+    const {home,keyId,lib}=boundOfficial(id,profile,binary)
+    const {LocalApi}=await import(pathToFileURL(join(lib,'api.js')).href)
+    const login=await import(pathToFileURL(join(lib,'browser-login.js')).href)
+    const saved=await login.readSavedCredentials({LOOPIT_HOME:home})
+    const key=String(saved.key??'').trim(), match=/^lpk_prod_(\d+)_[\w-]+$/.exec(key)
+    if(!match || (keyId!=null && match[1]!==String(keyId)))throw Error()
+    const client=new LocalApi(saved.api_url||saved.apiUrl||saved.url||login.DEFAULT_LOCAL_API_URL,key)
+    if(typeof client.call!=='function'||typeof client.publication!=='function'||typeof client.delivery!=='function')throw Error()
     return async (state:Receipt,signal:AbortSignal)=>{
       const expected={account:id,pid:state.projectId!,task:state.taskId!,base:state.baseTaskId!,parent:state.uploadParentTaskId}
+      const {pid,task}=expected
+      if(!pid || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(pid) ||
+        !task || !/^[\w-]{1,128}$/.test(task) || state.profile!==profile || state.target!=='prod')
+        throw Error('正式查态项目、原账号或交付编号不符')
+      const api=client.until?.(Date.now()+60_000)??client
       return pollReadiness(expected,async()=>{
-        const [live,delivery]=await Promise.all([h.probeCreatorLive(account,expected.pid,sha),h.probeDeliveryTask(account,expected.task)])
-        return {live,delivery}
+        const [pull,pub,delivery]=await Promise.all([
+          api.call('POST','/projects/'+pid+'/pull',{cursor:0,limit:1}),
+          api.publication(pid),api.delivery(task).catch(()=>undefined)
+        ])
+        const page=pull?.value??pull
+        const owned=Array.isArray(page?.files)&&page.files.length<=1&&typeof page.total==='number'
+        return {
+          live:{account:id,pid,owned,ok:owned&&!!pub,
+            head:{baseTaskId:String(page?.base_task_id??''),busy:page?.busy,uncommitted:page?.uncommitted},
+            publication:{projectId:String(pub?.project_id??pub?.projectId??pid).trim().toLowerCase(),taskId:String(pub?.task_id??pub?.taskId??''),
+              visibility:pub?.visibility,state:pub?.state,auditStatus:pub?.audit_status??pub?.auditStatus}},
+          delivery:{ok:!!delivery,taskId:String(delivery?.task_id??task),projectId:delivery?.project_id?.trim().toLowerCase(),
+            status:String(delivery?.status??delivery?.state??'').trim().toLowerCase()}
+        }
       },signal)
     }
   }catch{throw Error('正式查态账号或工具不符，未发起交付')}

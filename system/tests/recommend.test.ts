@@ -1,18 +1,29 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { readJSON, repo, sha, writeJSON } from '../workshop/files.ts'
 
-// Fake Loopit and a fake explore_pid_queue.py only. Nothing reaches a real account or list.
+// No test connects to a real account or list.
 const skip={skip:process.platform==='win32' ? 'POSIX executable fixtures' :
   spawnSync('python3',['--version']).status!==0 && 'python3 unavailable'}
 const apply=['--apply'], query=['--status']
 const tail=[{pid:'another-game',vv:87},{pid:'third-game',vv:753}]
 const first={pid:'abcdef01-2345-6789-abcd-0123456789ab',vv:500}
 const direct=['--pid',first.pid]
+
+test('仓内后台客户端在临时 HOME 里核对投放、标签和加号，所有请求均为替身',skip,t=>{
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'v4-admin-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const result=execFileSync(process.execPath,['--experimental-strip-types','--input-type=module','-e',
+    "import {adminTool} from './system/recommend/index.ts';console.log(adminTool().tool)"],
+    {cwd:repo,env:{HOME:root,PATH:process.env.PATH},encoding:'utf8'})
+  assert.equal(result.trim(),join(repo,'system/recommend/admin.py'))
+  execFileSync('python3',['-I','-B',join(repo,'system/tests/admin_test.py')],{cwd:root,
+    env:{HOME:root,TMPDIR:root,PATH:process.env.PATH},timeout:20000})
+})
 
 function fixture(t:TestContext) {
   const root=realpathSync(mkdtempSync(join(tmpdir(),'Content_RSI_v4-recommend-test-')))

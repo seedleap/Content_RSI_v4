@@ -4,6 +4,7 @@ import { assertDigest, sha } from '../workshop/files.ts'
 import type { Game } from '../workshop/ledger.ts'
 import type { Report } from '../workshop/runtime.ts'
 import { configureAccounts, stagingAccount } from './accounts.ts'
+import { productionReader } from './readiness.ts'
 import { readListing } from './listing.ts'
 import { clearance } from './guest.ts'
 import { latest, pace, publishTarget } from './index.ts'
@@ -59,6 +60,10 @@ export async function autoRelease(dir:string,g:Game,signal:AbortSignal,log:Repor
       check(prior.digest===digest,'上次发布未决且成品已变，请人工核对')
     }
   }
+  // 改版要先发测试端。先在本机确认正式号和查态工具可用，正式交付时再按原绑定复核。
+  if(candidate && staging && staging.digest!==digest && prod?.status==='live' &&
+     accounts.prod && accounts.prod.accountId!=='explicit')
+    await productionReader(accounts.prod.accountId,accounts.prod.profile,accounts.binary)
   // 画封面和上传之前。
   await clearance(dir,g,source,signal,log,!candidate)
   let image:{cover?:Buffer, coverDigest?:string}={}

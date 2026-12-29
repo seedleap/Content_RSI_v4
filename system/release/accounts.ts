@@ -1,14 +1,14 @@
 import { randomInt } from 'node:crypto'
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { readJSON, sha, writeJSON } from '../workshop/files.ts'
 import { check, id, regular } from './loopit.ts'
 
 type Pool = {
   allocationMode:string
   splitAccounts:string[]
-  accounts:Record<string,{id:string,enabled:boolean,loopitHome:string}>
+  accounts:Record<string,{id:string,enabled:boolean,loopitHome:string,env?:string,keyId?:string}>
 }
 type Selection = {gameId:string,accountId:string,profile:string}
 
@@ -30,7 +30,7 @@ function officialPool(profiles:string) {
   }).filter(row=>row.enabled===true).map(row=>{
     const path=resolve(profiles,row.loopitHome||row.id)
     const home=existsSync(path)?realpathSync(path):path
-    return {accountId:row.id,home,profile:sha(home)}
+    return {accountId:row.id,home,profile:sha(home),path,env:row.env,keyId:row.keyId}
   })
   check(pool.length>0 && new Set(pool.map(x=>x.profile)).size===pool.length,'正式号池为空或有重复账号')
   return pool
@@ -45,6 +45,19 @@ function selectOfficial(profiles:string, expected?:string, alias?:string) {
   return picked
 }
 
+// 改版查态只接受原绑定，从与首次分配相同的启用池重新核对，不另列名单。
+export function boundOfficial(alias:string,profile:string,binary:string|undefined) {
+  const {profiles,custom}=accountPaths()
+  const current=realpathSync(defaultBinary())
+  check(!custom && binary && realpathSync(binary)===current,'正式查态工具不符')
+  const picked=selectOfficial(profiles,profile,alias)
+  const staging=join(profiles,'staging')
+  check(picked.accountId===alias && picked.profile===profile && picked.env==='prod' &&
+    lstatSync(picked.path).isDirectory() && !/staging|stage|test|sandbox|dev|qa/i.test(basename(picked.home)) &&
+    (!existsSync(staging) || picked.home!==realpathSync(staging)),'正式查态账号不符')
+  return {home:picked.home,keyId:picked.keyId,lib:join(dirname(current),'../dist/localkit')}
+}
+
 function explicit(key:string){
   const path=process.env[key]
   check(path && isAbsolute(path),'请明确指定 '+key+' 账号目录的绝对路径')
@@ -53,12 +66,13 @@ function explicit(key:string){
   return {home,profile:sha(home)}
 }
 
+const defaultBinary=()=>join(homedir(),'.loopit-ops/toolkits/current/runtime/bin/launch-loopit')
 function accountPaths() {
   const env=process.env
   const custom=env.CONTENT_RSI_V4_GAMES_DIR!==undefined ||
     env.CONTENT_RSI_V4_STAGING_HOME!==undefined || env.CONTENT_RSI_V4_PROD_HOME!==undefined
   const profiles=join(homedir(),'.loopit-profiles')
-  const binary=env.CONTENT_RSI_V4_LOOPIT_BIN ?? (custom ? undefined : join(homedir(),'.loopit-ops/toolkits/current/runtime/bin/launch-loopit'))
+  const binary=env.CONTENT_RSI_V4_LOOPIT_BIN ?? (custom ? undefined : defaultBinary())
   return {profiles,custom,binary}
 }
 
@@ -118,5 +132,5 @@ export function configureAccounts(dir:string, options?:{singleProd?:boolean}) {
     mkdirSync(folder,{recursive:true,mode:0o700})
     writeJSON(file,{gameId,accountId:prod.accountId,profile:prod.profile})
   }
-  return {staging,prod,binary}
+  return {staging,prod:{accountId:prod.accountId,home:prod.home,profile:prod.profile},binary}
 }

@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { noRevision } from '../revision.ts'
 import { gamePath, home, readJSON, recoverLock, withLock, writeJSON } from '../workshop/files.ts'
@@ -29,15 +29,17 @@ const problems=new Map([
 // 已确认没有写入名单。其余失败一律视为结果未知。
 class NotSubmitted extends Error {}
 
-// 后台的登录和传输都由本机推荐工具负责，这里只交出它的位置和所需环境。
+// 推荐和标签共用仓内客户端，登录留在 Python 进程。
 export function adminTool() {
   const {PATH,HOME,LANG,LOOPIT_OPS_DATA_DIR,LOOPIT_PROFILES_DIR,CONTENT_RSI_V4_EXPLORE_CONFIG}=process.env
-  const script=process.env.CONTENT_RSI_V4_EXPLORE_TOOL ?? join(home,'.Content_RSI_v4/tools/explore_pid_queue.py')
+  const script=process.env.CONTENT_RSI_V4_EXPLORE_TOOL ?? join(import.meta.dirname,'admin.py')
   check(isAbsolute(script) && existsSync(script),'未找到推荐工具，请设置 CONTENT_RSI_V4_EXPLORE_TOOL 的绝对路径')
   const tool=realpathSync(script)
   regular(tool,'推荐工具')
   if(CONTENT_RSI_V4_EXPLORE_CONFIG!==undefined)check(isAbsolute(CONTENT_RSI_V4_EXPLORE_CONFIG),'推荐配置必须是绝对路径')
-  return {tool,env:{PATH,HOME,LANG,LOOPIT_OPS_DATA_DIR,LOOPIT_PROFILES_DIR,CONTENT_RSI_V4_EXPLORE_CONFIG}}
+  const games=process.env.CONTENT_RSI_V4_GAMES_DIR || join(home,'games')
+  return {tool,env:{PATH,HOME,LANG,LOOPIT_OPS_DATA_DIR,LOOPIT_PROFILES_DIR,CONTENT_RSI_V4_EXPLORE_CONFIG,
+    CONTENT_RSI_V4_GAMES_DIR:resolve(games)}}
 }
 
 // 原始名单不离开 Python，这里只拿到名单版本、本项目额度和两份摘要。

@@ -65,7 +65,7 @@ function trace(product:Product,live:Receipt){
   }
 }
 
-export async function deliveryParent(product:Product, live:Receipt, reader:Reader, signal:AbortSignal){
+export async function deliveryParent(product:Product, live:Receipt, reader:Reader|undefined, signal:AbortSignal){
   if(!product.candidate || !uuid.test(product.runId))return
   const folder=join(product.dir,'revisions',product.runId)
   if(!lstatSync(join(folder,'delivery-parent.json'),{throwIfNoEntry:false}))return
