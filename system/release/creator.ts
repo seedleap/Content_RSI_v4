@@ -6,7 +6,7 @@ import { existsSync, lstatSync, mkdtempSync, readFileSync, readlinkSync, renameS
 import { homedir } from 'node:os'
 import { join, sep } from 'node:path'
 import { promisify } from 'node:util'
-import { repo } from '../workshop/files.ts'
+import { readJSON, repo, writeJSON } from '../workshop/files.ts'
 import { cleanEnv } from '../workshop/runtime.ts'
 import { check } from './loopit.ts'
 
@@ -82,6 +82,9 @@ export async function update(wait:boolean, at=places()):Promise<Update> {
     await prepare(at.kits,latest)
     if (wait) return done({ready:latest})
     point(link,kit)
+    // 本机原有的安装脚本按这份记录回退，跟着写上换下来的是哪一版。
+    const record = join(at.kits,'.active-version.json')
+    if (existsSync(record)) writeJSON(record,{...readJSON<object>(record),current:latest,previous:current})
     // 终端里的命令原来指向工坊这几份时才一起换。
     if (lstatSync(at.command,{throwIfNoEntry:false})?.isSymbolicLink() && readlinkSync(at.command).startsWith(at.kits+sep))
       point(at.command,join(kit,'runtime/bin/launch-loopit'))
