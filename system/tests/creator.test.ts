@@ -71,16 +71,20 @@ cp '${release}/${zip}' '${release}/SHA256SUMS' "$2"
 }
 
 test('a new Creator is patched, checked and then used by the workshop, the terminal and Codex',async t => {
-  const {at,fresh,downloads} = setup(t)
+  const {at,fresh,downloads} = setup(t), record = join(at.kits,'.active-version.json')
+  writeFileSync(record,JSON.stringify({current:'0.2.21',previous:'0.2.20',by:'installer'}))
   assert.deepEqual(await versions(at),{current:'0.2.21',plugin:'0.2.20',latest:'0.2.22'})
   assert.deepEqual(await update(false,at),{current:'0.2.22',plugin:'0.2.22',latest:'0.2.22',updated:true})
   assert.equal(readlinkSync(join(at.kits,'current')),fresh)
   assert.equal(readlinkSync(at.command),join(fresh,'runtime/bin/launch-loopit'))
+  const recorded = {current:'0.2.22',previous:'0.2.21',by:'installer'}
+  assert.deepEqual(JSON.parse(readFileSync(record,'utf8')),recorded,'原有安装脚本能退回刚换下来的那一版')
   assert.match(readFileSync(join(fresh,'runtime/dist/localkit/local-publisher.js'),'utf8'),/sdkConfig/,'补丁已打上')
   assert.equal(readFileSync(join(at.plugin,'linked'),'utf8'),'1','不让官方安装命令改终端里的命令')
   // 旧版留着，临时文件不留。
-  assert.deepEqual(readdirSync(at.kits).sort(),['current','loopit-creator-0.2.21','loopit-creator-0.2.22'])
+  assert.deepEqual(readdirSync(at.kits).sort(),['.active-version.json','current','loopit-creator-0.2.21','loopit-creator-0.2.22'])
   assert.deepEqual(await update(false,at),{current:'0.2.22',plugin:'0.2.22',latest:'0.2.22'})
+  assert.deepEqual(JSON.parse(readFileSync(record,'utf8')),recorded,'没有切换就不改记录')
   assert.equal(downloads(),1)
 })
 
