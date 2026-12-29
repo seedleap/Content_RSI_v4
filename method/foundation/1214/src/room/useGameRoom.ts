@@ -7,7 +7,7 @@ import { assertDockSandboxInvite, dockMatchHeaders, prepareDockSandbox, recordEn
 import { createRoomKitSession, createStandardRoomKitSession, isNativeRoomHost, legacyNativeAutoEntryEnabled, readPlayerToken, type JoinRequest, type RoomKitConnection } from './managedSession.js';
 import type { SessionStatus } from './gameSession.js';
 import { createGameStore, isSeated, isTrustedEndpoint, observeRoomCapabilities, parseRoomId, releaseRoomCapabilities, toRoomView,
-  type GameStore, type GameRoomOptions, type RoomView, type ToView } from './gameRoom.js';
+  type GameStore, type GameRoomOptions, type RoomNoticeEvent, type RoomView, type ToView } from './gameRoom.js';
 
 type Invite = { roomId: string; endpoint: string };
 type Bridge = { prewarmEndpoint?(): Promise<void | string>; resolveEndpoint(options?: { signal: AbortSignal }): Promise<string> };
@@ -166,6 +166,7 @@ export function useGameRoom<V, I, F = V, Action = I>(roomName: string, toView: T
   const [room, setRoomView] = useState<RoomView>(EMPTY_ROOM);
   const [view, setView] = useState<V>();
   const [notice, setNotice] = useState<string>();
+  const [noticeEvent, setNoticeEvent] = useState<RoomNoticeEvent>();
   const [, setPublishVersion] = useState(0);
   const [joined, setJoined] = useState<Invite>();
   /** The invite link this page was opened from: `play` joins that room. */
@@ -243,7 +244,7 @@ export function useGameRoom<V, I, F = V, Action = I>(roomName: string, toView: T
       try { store = createGameStore<V, I, F, Action>(joinedRoom, toView, { adapter, uiIntervalMs: options.uiIntervalMs, canSend: connection?.canSend }); }
       catch (error) { adapter?.dispose(); throw error; }
       const publish = () => {
-        setRoomView(store.getRoom()); setView(store.getView()); setNotice(store.getNotice());
+        setRoomView(store.getRoom()); setView(store.getView()); setNotice(store.getNotice()); setNoticeEvent(store.getNoticeEvent?.());
         setSynchronized(store.isSynchronized());
         // The store already suppresses unchanged snapshots; bump a monotonic counter on real
         // publications so custom views that mutate and reuse one root object still re-render.
@@ -268,7 +269,7 @@ export function useGameRoom<V, I, F = V, Action = I>(roomName: string, toView: T
       if (value.phase !== 'connected') {
         needsProfileName.current = false;
         if (value.phase === 'failed' || value.phase === 'disconnected') profile.current.wantEntry = 0;
-        setJoined(undefined); setRoomView(EMPTY_ROOM); setView(undefined); setNotice(undefined); setSynchronized(false);
+        setJoined(undefined); setRoomView(EMPTY_ROOM); setView(undefined); setNotice(undefined); setNoticeEvent(undefined); setSynchronized(false);
       }
     };
     session.current = createStandardRoomKitSession({
@@ -417,7 +418,11 @@ export function useGameRoom<V, I, F = V, Action = I>(roomName: string, toView: T
     // A typed code joins that room in this player's own Region.
     const join = (input: string, name: string) => {
       try { start({ kind: 'join', name, roomId: parseRoomId(input) }); }
-      catch (error) { setNotice(error instanceof Error ? error.message : 'Invalid room code'); }
+      catch (error) {
+        const reason = error instanceof Error ? error.message : 'Invalid room code';
+        setNotice(reason);
+        setNoticeEvent({ reason, code: 'invalid_room_code' });
+      }
     };
     return {
       /** Call exactly once per animation frame; use the returned plain frame for actors and camera. */
@@ -489,7 +494,7 @@ export function useGameRoom<V, I, F = V, Action = I>(roomName: string, toView: T
   return {
     usesRuntimeEntry: typeof session.current?.requestAutoStart === 'function',
     status: status.phase === 'connected' && !synchronized ? { ...status, reconnecting: true } : status,
-    room, view, notice, autoEntryRevision, autoEntryFailure: autoEntryFailure.current,
+    room, view, notice, noticeEvent, autoEntryRevision, autoEntryFailure: autoEntryFailure.current,
     /** True when the page was opened from an invite link. */
     invited: opened !== undefined,
     /** The current room's ID, which players type to join. Show it unchanged. */

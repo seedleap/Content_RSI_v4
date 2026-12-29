@@ -613,7 +613,7 @@ npm ci
 
 ### RoomKit 与昵称
 
-`method/foundation/1214/` 的 `src/room/` 和 `server/room/` 是平台原版 RoomKit，取自 [codex-agent loopit-toolkit-v0.2.19](https://github.com/seedleap/codex-agent/tree/loopit-toolkit-v0.2.19/resources/skills/loopit-game-colyseus/assets)，逐字节一致，不在本仓修改。发布用的 Creator 已到 0.2.22，其中 `gameRoom.ts`、`useGameRoom.ts` 和 `foundation.ts` 有更新，底座还没有跟进。更新底座时整套替换，测试会核对摘要。
+`method/foundation/1214/` 的 `src/room/` 和 `server/room/` 是平台原版 RoomKit，取自 [codex-agent loopit-toolkit-v0.2.22](https://github.com/seedleap/codex-agent/tree/loopit-toolkit-v0.2.22/resources/skills/loopit-game-colyseus/assets)，逐字节一致，不在本仓修改。更新底座时整套替换，测试会核对摘要。
 
 昵称只走 RoomKit。底座以空名字进房，RoomKit 读到 Loopit 昵称后随进房带上，晚到则入座后补一次。游客、App 外或读取失败时保留 `Player N`。重名由房间加编号，断线后若以新座位重进，旧座位保留期内也会加编号。`src/useSession.ts` 只另取账号 ID，供实验和作品识别本人。
 

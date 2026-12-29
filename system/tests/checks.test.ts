@@ -137,11 +137,11 @@ test('the pinned list matches the foundation and INTEGRATION.md and covers both 
 })
 
 // 昵称、连接和房间都用平台原版。升级时整套替换，同时改这里的摘要和 README 里的版本。
-test('both RoomKits are the platform originals shipped with Creator 0.2.19', () => {
+test('both RoomKits are the platform originals shipped with Creator 0.2.22', () => {
   const base = join(repo, 'method/foundation/1214')
   const rows = ['server/room', 'src/room'].flatMap(dir => readdirSync(join(base, dir)).sort()
     .map(file => dir + '/' + file + ' ' + sha(readFileSync(join(base, dir, file)))))
-  assert.equal(sha(rows.join('\n')), '54ea193111370b04132f2dada38de422b12993298c1f63267ce261cd6f8511e4')
+  assert.equal(sha(rows.join('\n')), '4cddbbb72d10f432116b7dea5451783fb02ae4e8d42884f6c1dce4c3d561abd2')
 })
 
 test('INTEGRATION.md points to the shop and experiment guides instead of repeating them', () => {
