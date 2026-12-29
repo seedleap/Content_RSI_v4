@@ -1,4 +1,4 @@
-"""Content_RSI_v4's narrow adapter to the installed explore_pid_queue.py. No raw queue leaves Python."""
+"""工坊推荐。完整名单留在 Python 进程里，只返回版本、摘要和指定作品的额度。"""
 import hashlib
 import importlib.util
 import json
@@ -21,7 +21,7 @@ def load_tool(script):
 
 
 def http_call(tool, diagnostic):
-    """The installed transport with our client name. Notes why the site refused a request."""
+    """The shared transport with our client name. Notes why the site refused a request."""
     transport = getattr(tool, "_default_http_call", None)
     if transport is None:
         return None
@@ -46,7 +46,7 @@ def http_call(tool, diagnostic):
 
 
 def admin_client(tool, config, diagnostic):
-    # The installed client exposes its transport as a constructor argument.
+    # The shared client exposes its transport as a constructor argument.
     # Keep its authentication, redirect policy, timeouts and response handling.
     request = http_call(tool, diagnostic)
     if request is None:
@@ -89,7 +89,7 @@ def main():
                 return diagnostic
             raise
 
-    # The original tool takes its own lock, backs up, checks the version and preserves the tail.
+    # The client takes its own lock, backs up, checks the version and preserves the tail.
     # Also reject an incomplete GET or a different payload even if a version is reused.
     version, planned = expected
 
