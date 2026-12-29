@@ -82,6 +82,7 @@ test('无 staging 的单正式号作品走同一套 revise() 完成改版、发�
   const checked = await run('--check')
   assert.equal(checked.phase, 'checked')
   assert.equal(checked.candidate, v2)
+  assert.equal(released, 0)
 
   const done = await run('--publish')
   assert.equal(released, 1)
@@ -123,8 +124,7 @@ test('仅测试号的作品可以改版和回退，只发测试号，不碰正�
   assert.equal('releasePlan' in view && view.releasePlan?.mode, 'staging')
   writeFileSync(join(prep.work, 'src/main.ts'), 'export const v = 2\n')
   const v2 = digestSource(prep.work)
-  assert.equal((await run('--check')).phase, 'checked')
-  await assert.rejects(run('--publish'), /paused/)
+  await assert.rejects(run('--check','--publish'), /paused/)
   assert.equal(digestSource(cur), base.digest)
   const done = await run('--publish')
   assert.equal(done.phase, 'done')
@@ -166,6 +166,7 @@ test('localOnly 暂停发布的老作品在 revise --publish 时被直接拦截'
   writeFileSync(join(prep.work, 'src/main.ts'), 'export const v = 2\n')
   await run('--check')
   await assert.rejects(() => run('--publish'), /暂停发布.*colleague_readonly_exclusive_hosting/)
+  await assert.rejects(run('--check','--publish'), /暂停发布.*colleague_readonly_exclusive_hosting/)
   assert.equal(released, 0)
 })
 

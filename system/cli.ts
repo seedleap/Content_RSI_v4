@@ -54,7 +54,9 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        --detach 建档后转入后台制作，立即返回编号、进程号和序号，之后用 wait 等待。
   revise <编号> --card 文件 | --plain | --restore | --restore-from 改版编号    准备实验、普通改版或恢复指定改版前的版本
   revise <编号> --reschedule 起点   移动未送审实验窗口并重新验收
-  revise <编号> --status | --check | --cancel | --publish   --publish 实际提交到原账号
+  revise <编号> --status | --check [--publish] | --cancel | --publish
+       --check 只验收。普通改版和回退用 --check --publish，验收通过后自动发布到原项目。
+       实验改版单独 --check，核对本次标记后用 --publish。续发用 --publish。
   resume <编号> [--staging-only] [--latest] [--detach]
        制作中断后按原会话、原工作区和已完成阶段续作，沿用原发布模式。--detach 转入后台续作
        返修后仍未通过的作品先按当前验收复验，不通过再由原会话返修一次。每条命令最多返修一次。
@@ -640,14 +642,15 @@ async function main([command,value,...args]:string[]) {
   if (command==='revise'){
     const dir=gamePath(root,value)
     if(args.length===1 && args[0]==='--status')return console.log(JSON.stringify(await revise(dir,args,signal,log)))
+    const publishing=args.includes('--publish')
     recoverLock(dir)
     const result=await withLock(dir,async()=>{
       recoverSwitch(dir)
       const row=await revise(dir,args,signal,log)
-      if(args[0]==='--publish' && row.phase==='done' && !readGame(dir).stagingOnly)await autoRecommend(dir)
+      if(publishing && row.phase==='done' && !readGame(dir).stagingOnly)await autoRecommend(dir)
       return row
     })
-    if(args[0]==='--publish' && result.phase==='done' && root===join(home,'games'))refreshCatalog(root,log)
+    if(publishing && result.phase==='done' && root===join(home,'games'))refreshCatalog(root,log)
     return console.log(JSON.stringify(result))
   }
   if (command==='cover') return cover(gamePath(root,value),args)

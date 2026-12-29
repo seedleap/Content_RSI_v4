@@ -3,5 +3,5 @@ interface:
   icon_small: "./assets/icon.png"
   icon_large: "./assets/icon.png"
   brand_color: "#00AE9D"
-  short_description: "从真实行为、试玩和调研定位问题，设计多组实验、修复数据缺口并复盘"
-  default_prompt: "请用 $loopit-content-iteration 制定简短研究计划，核对玩家行为与预期差异，比较改进方案并给出节省流量的验证方式。"
+  short_description: "定位体验和数据问题，设计实验并复盘，实际改版默认验收通过后发布"
+  default_prompt: "请用 $loopit-content-iteration 处理我的作品优化需求，实际改版时按原项目的发布范围完成验收、发布和回执核对。"

@@ -141,15 +141,31 @@ async function validate(path:string,signal:AbortSignal,log:Report,signed:string,
   return {...played,share:'verified',...(dock?{dock:'verified'}:{})}
 }
 
-// 由调用方持有作品写锁。线上中断只续办原交付，本地换目录中断只完成签收。
-export async function revise(dir:string,args:string[],signal:AbortSignal,log:Report,
-    deps={verify:validate,release:autoRelease}){
-  const {values:v}=parseArgs({args,options:{card:{type:'string'},plain:{type:'boolean'},restore:{type:'boolean'},'restore-from':{type:'string'},
+const defaults={verify:validate,release:autoRelease}
+function revisionOptions(args:string[]){
+  return parseArgs({args,options:{card:{type:'string'},plain:{type:'boolean'},restore:{type:'boolean'},'restore-from':{type:'string'},
     reschedule:{type:'string'},retire:{type:'string'},'core-evidence':{type:'string'},check:{type:'boolean'},publish:{type:'boolean'},cancel:{type:'boolean'},status:{type:'boolean'}}})
+    .values
+}
+
+// 由调用方持有作品写锁。验收结束后重新读档，发布前仍要核对暂停指示、基线和回执。
+export async function revise(dir:string,args:string[],signal:AbortSignal,log:Report,deps=defaults){
+  const v=revisionOptions(args)
   const {retire,'core-evidence':manual,...opts}=v
   check(retire===undefined || ((v.plain||v.restore||v['restore-from']) && retire.trim()),'--retire 仅用于普通改版或回退')
   check(manual===undefined || (v.check && manual.trim()),'--core-evidence 和 --check 一起使用，并说明实测操作与证据位置')
-  check(Object.keys(opts).length===1,'revise 只接受 --card 文件、--plain、--restore、--restore-from 改版编号、--reschedule 时间、--check、--publish、--status 或 --cancel')
+  const combined=v.check && v.publish
+  check(Object.keys(opts).length===(combined?2:1),'revise 只接受 --card 文件、--plain、--restore、--restore-from 改版编号、--reschedule 时间、--check、--check --publish、--publish、--status 或 --cancel')
+  if(!combined)return revisionStep(dir,v,signal,log,deps)
+  check(!revisionState(dir)?.cardHash,'实验改版请先单独 --check，核验本次发布标记和实际干预后再 --publish')
+  await revisionStep(dir,{check:true,'core-evidence':manual},signal,log,deps)
+  signal.throwIfAborted()
+  return revisionStep(dir,{publish:true},signal,log,deps)
+}
+
+// 线上中断只续办原交付，本地换目录中断只完成签收。
+async function revisionStep(dir:string,v:ReturnType<typeof revisionOptions>,signal:AbortSignal,log:Report,deps:typeof defaults){
+  const {retire,'core-evidence':manual}=v
   const g=readGame(dir), cur=join(dir,'current')
   let r=revisionState(dir)
   const prior=v['restore-from']
