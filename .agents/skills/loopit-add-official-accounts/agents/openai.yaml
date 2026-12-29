@@ -1,4 +1,4 @@
 interface:
-  display_name: "Loopit 批量添加正式号"
-  short_description: "按 UID 申请 90 天 API Key，核验后加入本机正式号池"
-  default_prompt: "使用 $loopit-add-official-accounts 将我提供的 UID 批量加入 Loopit 产线正式号池。"
+  display_name: "Loopit 正式号管理"
+  short_description: "按 UID 批量加正式号、导入已有 Key，核对号池和 Key 被拒后的删号结果"
+  default_prompt: "使用 $loopit-add-official-accounts 核对本机正式号池，确认 API Key 被拒的正式号是否已从池中删除。"

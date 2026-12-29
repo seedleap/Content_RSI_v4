@@ -100,9 +100,15 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 
 未登录分享页是公开的硬门槛，没有放行选项。`problem` 写明“未登录分享页自测未通过，不能公开”时如实报告，不换别的命令绕过。未签收的按「按原编号续办」返修，已签收的旧作说明原因，交用户决定。
 
+## 正式号 API Key 被拒绝
+
+如果 `problem`、`releases.prod.diagnostic.detail` 或队列的 `attention[].problem` 写明“正式号 API Key 被拒绝”，报告作品编号和删号结果。队列只将受影响的作品标为 `held`，其他可用账号继续发布。保留原绑定和回执，不按普通登录失效处理，不自动换号、`publish` 或 `queue retry`。
+
+“已从号池删除”表示该号已从本机号池移除。“未能从号池删除”或旧版正式号只报 `The API Key was refused` 时，按[正式号管理](../loopit-add-official-accounts/SKILL.md)核对。普通 HTTP 401、403、限流、断网或测试号报错不触发删号。
+
 ## 批量队列
 
-1. **加入**　`npm run -s v4 -- queue add '<链接、素材编号或视频>' '<链接、素材编号或视频>'`，条目多时用 `npm run -s v4 -- queue add --file '<清单路径>'`。不同网站可以混着放，分享文案和连在一起的多条链接整段放进一个单引号即可。同一条视频的长短链会合并，抖音、TikTok 和 B 站的短链除外。按意图追加 `--local-only`、`--staging-only`、`--blind`、`--kind`、`--no-iap` 或 `--no-tag`，对这次加入的全部条目生效。队列暂不支持 `--merged`，用户要求一步到位时逐条 `make`。没有 `--local-only` 或 `--staging-only` 时，验收通过后会自动双号公开，默认开启的内购商品一并真实上架。
+1. **加入**　`npm run -s v4 -- queue add '<链接、素材编号或视频>' '<链接、素材编号或视频>'`，条目多时用 `npm run -s v4 -- queue add --file '<清单路径>'`。不同网站可以混着放，分享文案和连在一起的多条链接整段放进一个单引号即可。同一条视频的长短链会合并，抖音、TikTok 和 B 站的短链除外。按意图追加 `--local-only`、`--staging-only`、`--blind`、`--kind`、`--no-iap` 或 `--no-tag`，对这次加入的全部条目生效。队列暂不支持 `--merged`，用户要求一步到位时逐条 `make`。没有 `--local-only` 或 `--staging-only` 时，新作验收通过后默认只发正式号，默认开启的内购商品一并真实上架。
 2. **运行**　返回里有 `next` 时执行 `npm run -s v4 -- queue run --detach`。同时款数由机器决定，每批先开 15 款，有余量就每三分钟加 3 款，吃紧就减，最多 40 款。签收后先画封面，再直接发正式号，默认同时发 5 款，设过 `--publish` 的沿用原值，每天默认不限量。用户指定时用 `--max`、`--publish`（同时发布的款数，最多 20）、`--draw`（同时画封面的款数，最多 20）、`--daily`（每天最多发布的款数，`none` 为不限）、`--memory` 和 `--load` 调整。
 3. **报告**　告诉用户加入的条目数、跳过的重复输入和 `rejected` 里用不了的输入及原因，然后结束，不逐款等待。用户询问时运行一次 `npm run -s v4 -- queue status`，报告 `counts`、`preparing`（正在备素材）、`login`（登录后素材能更清楚的网站）、`making`、`paused`、`makingPaused` 和 `attention`，后者附 `input` 里的原链接、原因和 `next`。素材取不到的都列在这里，不影响其余条目。有 `sites` 时说明哪个网站连着取不到而暂缓、有几条在等，素材已备好的和其他网站照常，队列到 `nextAt` 会自己再试。有 `hold` 时说明现在为什么没有再开一款。有 `coverPaused` 时说明只停了画封面及原因，到 `nextAt` 自动接着画。有 `staged` 时说明这些作品只公开到测试号，转不转正式号由用户决定。有 `unsure` 时说明这些作品的视频类型拿不准、按非游戏类做了，附 `reason`，只供用户事后看，不用处理。有 `untagged` 时说明这些作品已公开、标签待补交，同样附原因和 `next`。
 4. **处理**　`paused` 有值时先说明 `reason`。`creator` 有值时是新版 Creator 还没装好，说明 `problem`，发布仍用原来那一版，队列会自动再试。`makingPaused` 有值时只是制作在等上游恢复，封面和发布照常：说明 `reasons` 里的原因和 `nextAt`，队列会自动试跑并恢复，不用处理。`makingPaused`、`coverPaused` 和 `publishing.paused` 里没有 `nextAt` 的是登录失效，请用户登录后执行给出的 `next`。`sites` 里的 `reason` 提到登录、cookies 或验证时，请用户运行 `npm run -s v4 -- login '<网址>'` 登录，再执行 `npm run -s v4 -- queue run`，不逐条 `retry`。其余等用户确认已处理后再执行 `npm run -s v4 -- queue run --detach`。电脑重启后同样执行这条接着跑。`publishing.paused` 有值时只是发布停了，制作和封面照常：说明 `reason`、已试发几次和 `nextAt`，队列会一直自动试发到恢复，不用等用户确认。`reason` 提到登录或升级时请用户处理。用户想马上试一款时执行 `npm run -s v4 -- queue run`。重试条目用 `npm run -s v4 -- queue retry <条目>`，移出用 `npm run -s v4 -- queue drop <条目>`。用户说工具已修好、要让停下的条目用上时，重试加 `--latest`。结果里有 `outdated` 时说明调度要重启才更新，经用户同意后按提示重启，在途制作不受影响。带 `--staging-only` 时提示队列还是旧版本，就把原因告诉用户，经同意后按提示重启队列再试，不改用不带选项的命令。用户要求暂停时用 `npm run -s v4 -- queue pause`。
@@ -113,7 +119,7 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 
 ## 按原编号续办
 
-先运行 `npm run -s v4 -- status <编号>`，再按结果选择：
+先运行 `npm run -s v4 -- status <编号>`。正式号 API Key 被拒绝时按上文处理，即使 `publication` 为 `incomplete` 也不自动续发。其余情况按下表选择。
 
 | 情况 | 操作 |
 | --- | --- |
