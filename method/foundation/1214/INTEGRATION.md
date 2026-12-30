@@ -39,6 +39,10 @@ play?.finish()  // 动作结束或取消时
 7. 震动用 `@seedleap/loopit-runtime` 的 `const { vibrate } = useVibration()`，调用 `vibrate('light')`，可选 light、medium、heavy、success、warning、error。玩法用得上分享、复制、存图、选图、拍照、录音、倾斜或跳转时，按 [guides/bridge.md](guides/bridge.md) 接入，用不上就不接。
 8. 沿用原作的 CSS，注意底座 Tailwind 的样式重置，以及原有类名与它的工具类冲突。
 
+## 音效与音乐（按需）
+
+在底座目录运行 `pnpm -s audio "描述想要的声音"`，通过本机 Codex CLI 的 Sound 插件生成原创音效和背景音乐。一次可以描述一个或多个声音。命令会列出 `public/assets/audio/` 下的成品路径，游戏里引用时去掉 `public/` 前缀。
+
 ## 试玩转正式
 
 - 试玩、正式局和断线练习始终是同一个 Game。不要把 game.preview、房间号或 sessionId 用作 Game 或画布的 key，也不要让搭建场景的 effect 依赖它们，否则画面会重建。

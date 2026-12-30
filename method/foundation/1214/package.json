@@ -11,6 +11,7 @@
     "test": "pnpm --dir server test",
     "qa": "node qa/run.mjs",
     "translate": "node scripts/translate.mjs",
+    "audio": "node scripts/audio.mjs",
     "prebuild": "pnpm --dir server install --prod=false --frozen-lockfile && pnpm typecheck && pnpm test && pnpm lint",
     "build": "LP_RUNTIME_MODE=external vite build --logLevel error && node scripts/check-workshop.mjs && pnpm --dir server build"
   },
