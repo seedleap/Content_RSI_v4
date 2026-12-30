@@ -18,7 +18,7 @@ import { latest } from '../release/index.ts'
 import { readPin } from '../release/pin.ts'
 import { local, versionKey } from '../version.ts'
 import { gauge, usage, type Gauge } from './gauge.ts'
-import { calm, lowest, observe, paced, perGame, reopened, rested, restore, roomFor, slipped } from './ramp.ts'
+import { calm, fill, lowest, observe, paced, perGame, reopened, rested, restore, roomFor, slipped } from './ramp.ts'
 import type { Closed, Config, Item, Memory, Outage, Store } from './store.ts'
 import { cutOff, everyone, fullSlots, noSlot, resetAt, sessionSlot, slotQuotas, troubleOf, troubles, wrapped, type SlotQuota, type Trouble } from './upstream.ts'
 
@@ -731,6 +731,10 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       keep()
     }
     for (const r of store.take()) {
+      if (r.op==='fill') {
+        if (r.max===store.config().max) shift(() => fill(memory.ramp,r.max,deps.now()))
+        continue
+      }
       if (r.op==='probe') {
         if (memory.outage) Object.assign(memory.outage,{nextAt:deps.now(),login:undefined})
         for (const stop of [...Object.values(memory.waits ?? {}),...(memory.cover ? [memory.cover] : [])]) stop.nextAt = deps.now()
@@ -842,8 +846,9 @@ export function createRunner(library:string, store:Store, deps:Deps) {
   }
 
   function tick() {
-    const now = deps.now(), config = store.config()
+    const now = deps.now()
     requests()
+    const config = store.config()
     announce()
     const all = [...items.values()]
     if (deps.creator && !jobs.has('creator') && now>=(memory.creator?.nextAt ?? 0) && !(memory.creator?.ready && all.some(i => i.state==='publishing')))
@@ -908,7 +913,12 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     const next = memory.waits ? rotate([...retry,...(few ? fresh.slice(0,1) : [])],memory.trial?.tried ?? {})[0] : retry[0] ?? fresh[0]
     const g = deps.gauge(), strain = strainOf(g,config), {ramp} = memory
     const each = perGame(making.flatMap(i => using.get(i.id) ?? []))
-    const room = roomFor(g.freeGB,config.memory,each,making.map(i => using.get(i.id) ?? 0))
+    // 立即增派时，已测到的制作按实际占用算。正在启动或还没测到的仍留足一份。
+    if (ramp.level!==config.max) delete ramp.fill
+    const reserve = ramp.fill
+      ? making.filter(i => i.state==='starting' || !using.has(i.id)).map(() => 0)
+      : making.map(i => using.get(i.id) ?? 0)
+    const room = roomFor(g.freeGB,config.memory,each,reserve)
     const waiting = !!next && !store.paused() && !memory.waits
     const full = shift(() => observe(ramp,{strain,load:Math.max(g.load,g.lately),limit:config.load,running:making.length,waiting,room,max:config.max,now}))
     if (!memory.waits && !all.some(i => ['waiting','preparing','retry','starting','making'].includes(i.state) && !closedFor(i))) shift(() => rested(ramp,config.max,now))
@@ -925,9 +935,13 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       const open = fetching-all.filter(i => i.state==='preparing').length
       for (const item of sources.slice(0,Math.max(0,open))) job(item,() => prepare(item))
     }
+    let filling = false
     if (!store.paused()) {
       // 每轮最多派一款。
-      if (next && !memory.waits && !strain && room && making.length<ramp.level && !jobs.has(next.id)) job(next,() => start(next))
+      if (next && !memory.waits && !strain && room && making.length<ramp.level && !jobs.has(next.id)) {
+        job(next,() => start(next))
+        filling = !!ramp.fill && making.length+1<ramp.level
+      }
       const today = day(now)
       const lane = lanes(g,config)
       let drawing = all.filter(i => i.state==='covering').length
@@ -963,6 +977,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       }
     }
     store.remember(memory)
+    return filling
   }
   return {tick,requests,idle:async () => { while (jobs.size) await Promise.all(jobs.values()) },items,memory}
 }
@@ -997,7 +1012,8 @@ export async function serve(library:string, store:Store, signal:AbortSignal, log
   runner.memory.version = local()?.id
   while (!signal.aborted) {
     // 一次读写失败不该让整夜的队列停下。
-    try { runner.tick() } catch (e) { log('本轮调度出错，稍后再试：'+safeLine(String((e as Error)?.message ?? e))) }
-    await sleep(every,undefined,{signal}).catch(() => {})
+    let delay = every
+    try { if (runner.tick()) delay = Math.min(every,2000) } catch (e) { log('本轮调度出错，稍后再试：'+safeLine(String((e as Error)?.message ?? e))) }
+    await sleep(delay,undefined,{signal}).catch(() => {})
   }
 }

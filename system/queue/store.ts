@@ -44,7 +44,7 @@ export type Outage = {at:number, reason:string, failed:number, nextAt:number, pr
 // 某个网站连着几条视频都看不了，只暂缓这个网站的条目。failed 是暂缓后又没看成的次数，probe 是正在试的条目。
 export type Closed = {at:number, reason:string, failed:number, nextAt:number, probe?:string}
 // probe 请运行中的队列对停着的制作、封面、发布和暂缓的网站，马上各试一款。
-export type Request = {op:'drop'|'retry', item:string, version?:string, stagingOnly?:true}|{op:'probe'}
+export type Request = {op:'drop'|'retry', item:string, version?:string, stagingOnly?:true}|{op:'probe'}|{op:'fill',max:number}
 // hold 是这一轮没有再开新作的原因。
 export type Memory = {ramp:Ramp, fails:{make:number}, hold?:string,
   // waits 是制作停着的原因，各记各的。trial 是正在试跑的条目，tried 是停着期间各款上次试跑的时间，用来轮换。

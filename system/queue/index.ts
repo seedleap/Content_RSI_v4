@@ -126,7 +126,7 @@ function report(library:string, store:Store) {
     ...(memory?.creator?.problem ? {creator:{problem:memory.creator.problem,nextAt:new Date(memory.creator.nextAt).toISOString()}} : {}),
     // 今天取素材时发现登录后能更清楚的网站。没登录也照常取。
     ...(clearer.length ? {login:clearer} : {}),
-    level:memory?.ramp.level,...(pid && !store.paused() && memory?.hold ? {hold:memory.hold} : {}),config,machine:{freeGB:Math.round(g.freeGB),load:Math.round(g.load*10)/10},
+    level:memory?.ramp.level,fill:memory?.ramp.fill,...(pid && !store.paused() && memory?.hold ? {hold:memory.hold} : {}),config,machine:{freeGB:Math.round(g.freeGB),load:Math.round(g.load*10)/10},
     counts,submittedToday:items.filter(i => i.publish?.day===day(now)).length,
     // 正在备素材的，备好后才占制作名额。
     ...(of('preparing').length ? {preparing:of('preparing').map(i => ({item:i.id,input:i.input}))} : {}),
@@ -170,14 +170,20 @@ async function detach(store:Store) {
 }
 
 async function run(library:string, store:Store, args:string[], signal:AbortSignal, log:Report) {
-  const {values,positionals} = parseArgs({args,allowPositionals:true,options:{detach:{type:'boolean'},
+  const {values,positionals} = parseArgs({args,allowPositionals:true,options:{detach:{type:'boolean'},now:{type:'boolean'},
     max:{type:'string'},publish:{type:'string'},draw:{type:'string'},daily:{type:'string'},memory:{type:'string'},load:{type:'string'}}})
   if (positionals.length) throw new Error('queue run 不接受其他参数')
+  if (values.now) {
+    if (!values.max) throw new Error('--now 需要同时指定 --max 款数')
+    const problem = outdated(store).outdated
+    if (problem) throw new Error(problem)
+  }
   const change = {...number('max',values.max,1,ceiling),...number('publish',values.publish,1,20),...number('draw',values.draw,1,20),
     ...(values.daily==='none' ? {daily:null} : number('daily',values.daily,0,1000)),
     ...number('memory',values.memory,4,1024),...number('load',values.load,1,1024)}
   store.ready()
   store.configure(change)
+  if (values.now) store.request({op:'fill',max:Number(values.max)})
   store.unpause()
   // 因上游、网络或账号停着的制作、封面和发布不会一下放开，马上各试一款，成了才逐步加回。
   // 暂缓的网站也马上各试一条。
