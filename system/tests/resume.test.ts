@@ -736,3 +736,95 @@ test('a merged production that failed after its repair is checked again, then re
   const kept=(name:string)=>readFileSync(join(dir,name,'README.md'),'utf8')
   assert.deepEqual([kept('snapshots/repair-1/loopit'),kept('snapshots/repair-2/loopit'),kept('current')],['made','repair 1','repair 2'])
 })
+
+const b='bb000000-1234-1234-1234-123456789abc'
+test('freshSession before foundation clears half-finished draft and restarts round one in a new session',async t=>{
+  const {dir,g,events,stop}=setup(t)
+  const halt=stop()
+  let oldDraft=''
+  await assert.rejects(runTurns(dir,g,halt.signal,noop,async req=>{
+    req.onThread(a)
+    oldDraft=req.cwd
+    watch(req)
+    writeFileSync(join(req.cwd,'half.js'),'// half')
+    return halt.now()
+  },passed),/任务已停止/)
+  removeDraft(t,oldDraft)
+  assert.ok(existsSync(join(oldDraft,'half.js')))
+  const calls:Request[]=[]
+  const done=await resumeTurns(dir,readGame(dir),signal,noop,async req=>{
+    calls.push(req)
+    req.onThread(b)
+    if(req.phase==='create'){
+      assert.ok(!existsSync(join(req.cwd,'half.js')),'半成品草稿应已清理')
+      watch(req)
+      writeFileSync(join(req.cwd,'index.html'),html)
+    }
+    return {id:b,result:'ok',tokens:undefined}
+  },passed,undefined,true)
+  assert.deepEqual(calls.map(c=>[c.phase,c.thread,c.resumed,c.handoff]),[['create',undefined,false,false],['integrate',b,false,false]])
+  assert.equal(calls[0].prompt,opening,'重开首轮应发完整首轮提示词而非续作前缀')
+  assert.equal(done.status,'ready')
+  assert.equal(done.threadId,b)
+  assert.equal(done.handoff,undefined)
+  assert.ok(events().some(e=>e.action==='session-reset'))
+})
+
+test('freshSession after foundation preserves workspace, hands off integrate to a new session, and survives a failed handoff start',async t=>{
+  const {dir,g,events,stop}=setup(t)
+  const halt=stop()
+  await assert.rejects(runTurns(dir,g,halt.signal,noop,async req=>{
+    req.onThread(a)
+    if(req.phase==='create'){
+      watch(req)
+      writeFileSync(join(req.cwd,'index.html'),html)
+      return {id:a,result:'ok',tokens:undefined}
+    }
+    writeFileSync(join(req.cwd,'loopit','partial.ts'),'// kept work')
+    return halt.now()
+  },passed),/任务已停止/)
+  assert.equal(readGame(dir).run.phase,'integrate')
+  // 首次换会话因暂无可用槽位失败在启动前：handoff 标记落盘，下次普通 resume 也能安全接手。
+  await assert.rejects(resumeTurns(dir,readGame(dir),signal,noop,async()=>{
+    throw Error('Claude 回合未完成 Auto-pick failed: No eligible slot available')
+  },passed,undefined,true),/No eligible slot/)
+  const waiting=readGame(dir)
+  assert.deepEqual([waiting.threadId,waiting.handoff],[undefined,true])
+  const calls:Request[]=[]
+  const done=await resumeTurns(dir,waiting,signal,noop,async req=>{
+    calls.push(req)
+    assert.equal(brief(req).includes('loopit/'),true)
+    assert.equal(readFileSync(join(req.cwd,'loopit','partial.ts'),'utf8'),'// kept work')
+    req.onThread(b)
+    return {id:b,result:'ok',tokens:undefined}
+  },passed)
+  assert.deepEqual(calls.map(c=>[c.phase,c.thread,c.resumed,c.handoff]),[['integrate',undefined,false,true]])
+  assert.ok(continued(calls[0],integration))
+  assert.equal(done.status,'ready')
+  assert.equal(done.threadId,b)
+  assert.equal(done.handoff,undefined)
+  assert.ok(events().some(e=>e.action==='session-reset'))
+})
+
+test('freshSession during repair preserves workspace and repair count under a new session',async t=>{
+  const {dir,g,author,stop}=setup(t)
+  const halt=stop()
+  await assert.rejects(runTurns(dir,g,halt.signal,noop,async req=>{
+    if(req.phase==='integrate' && readGame(dir).run.repairs>0){
+      writeFileSync(join(req.cwd,'loopit','fixing.ts'),'// repair wip')
+      return halt.now()
+    }
+    return author(req)
+  },async()=>{throw Error('check failed')}),/任务已停止/)
+  assert.equal(readGame(dir).run.repairs,1)
+  const calls:Request[]=[]
+  const done=await resumeTurns(dir,readGame(dir),signal,noop,async req=>{
+    calls.push(req)
+    assert.equal(readFileSync(join(req.cwd,'loopit','fixing.ts'),'utf8'),'// repair wip')
+    req.onThread(b)
+    return {id:b,result:'ok',tokens:undefined}
+  },passed,undefined,true)
+  assert.deepEqual(calls.map(c=>[c.phase,c.thread,c.handoff]),[['integrate',undefined,true]])
+  assert.match(calls[0].prompt,/check failed/)
+  assert.deepEqual([done.status,done.threadId,done.run.repairs],['ready',b,1])
+})

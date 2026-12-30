@@ -59,8 +59,9 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   revise <编号> --status | --check [--publish] | --cancel | --publish
        --check 只验收。普通改版和回退用 --check --publish，验收通过后自动发布到原项目。
        实验改版单独 --check，核对本次标记后用 --publish。续发用 --publish。
-  resume <编号> [--staging-only] [--latest] [--detach]
+  resume <编号> [--staging-only] [--fresh-session] [--latest] [--detach]
        制作中断后按原会话、原工作区和已完成阶段续作，沿用原发布模式。--detach 转入后台续作
+       --fresh-session 原槽位遇长期限额时换新会话续作：未进底座清草稿重开首轮，已进底座保留工作区由新会话接手
        返修后仍未通过的作品先按当前验收复验，不通过再由原会话返修一次。每条命令最多返修一次。
        --staging-only 把还没发过正式号的作品改为仅测试号，再续作
        --latest 本作改用 GitHub main 最新的一版工坊，check 和 publish 也可用。不带时沿用建档时那一版
@@ -406,7 +407,7 @@ async function begin(dir:string, g:Game) {
 // make 和 resume 的 --detach：把余下的制作交给脱离本终端的后台进程，自己立即返回。
 // 后台进程自成会话，调用方退出、终端关闭或所在进程组被结束都不影响它，输出追加到本作的 detached.log。
 // 停止用 kill -TERM <进程号>，本作记为 interrupted，之后照常 resume。
-async function detach(dir:string, kind:'make'|'resume') {
+async function detach(dir:string, kind:'make'|'resume', extra:string[]=[]) {
   const gameId = basename(dir), file = join(dir,'detached.log')
   const from = existsSync(file) ? statSync(file).size : 0
   // 序号取在启动之前，后台进程写下的任何节点都排在它之后。
@@ -416,7 +417,7 @@ async function detach(dir:string, kind:'make'|'resume') {
   let code:number|undefined
   let child
   try {
-    child = spawn(process.execPath,[...process.execArgv,process.argv[1],'__work',kind,gameId],
+    child = spawn(process.execPath,[...process.execArgv,process.argv[1],'__work',kind,gameId,...extra],
       {detached:true,stdio:['ignore',out,out],windowsHide:true})
   } finally { closeSync(out) }
   child.once('exit',(status,killed) => { code = killed ? 1 : status ?? 1 })
@@ -486,7 +487,7 @@ async function limitResume(dir:string) {
 
 // Continue from the last durable stage under the original writer lock. A finished
 // build goes straight to the recorded mode, so receipts decide what is left to publish.
-async function resume(dir:string) {
+async function resume(dir:string, freshSession=false) {
   recoverLock(dir)
   await withLock(dir,async () => {
     noRevision(dir)
@@ -502,7 +503,7 @@ async function resume(dir:string) {
         // 以前按链接制作、首轮没做完的，照旧先试看。
         if (g.url && g.run.phase==='create' && !g.prototype && !finished(dir,g,'create')) await watchable(g.url)
       }
-      print(await finish(dir,g.current ? g : await resumeTurns(dir,g,signal,log)))
+      print(await finish(dir,g.current ? g : await resumeTurns(dir,g,signal,log,undefined,undefined,undefined,freshSession)))
     } catch (e) {
       print(failure(dir,g,e))
     }
@@ -672,14 +673,14 @@ async function main([command,value,...args]:string[]) {
   if (command==='restore') return restore(gamePath(root,value),args)
   if (command==='wait') return wait(gamePath(root,value),args)
   // --detach 启动的后台进程：make 建档后的制作，或与前台相同的续作。
-  if (command==='__work' && args.length===1 && (value==='make' || value==='resume')) {
-    const dir = gamePath(root,args[0])
+  if (command==='__work' && (value==='make' || value==='resume') && (args.length===1 || (value==='resume' && args.length===2 && args[1]==='--fresh-session'))) {
+    const dir = gamePath(root,args[0]), fresh = args[1]==='--fresh-session'
     const note:Background = {kind:value,pid:process.pid,startedAt:new Date().toISOString()}
     log(note.startedAt+' 后台'+(value==='make' ? '制作 ' : '续作 ')+args[0]+'，进程 '+process.pid)
     noteBackground(dir,note)
     // 结果连同没有进制作记录的原因留给 wait。
     let refusal:string|undefined
-    try { await (value==='make' ? begin(dir,readGame(dir)) : resume(dir)) }
+    try { await (value==='make' ? begin(dir,readGame(dir)) : resume(dir,fresh)) }
     catch (e) { refusal = message(e); throw e }
     finally {
       noteBackground(dir,{...note,endedAt:new Date().toISOString(),exitCode:refusal ? 1 : Number(process.exitCode ?? 0),
@@ -688,14 +689,14 @@ async function main([command,value,...args]:string[]) {
     return
   }
   if (command==='resume') {
-    if (new Set(args).size!==args.length || args.some(a => a!=='--detach' && a!=='--staging-only')) throw new Error(help)
-    const dir = gamePath(root,value)
+    if (new Set(args).size!==args.length || args.some(a => a!=='--detach' && a!=='--staging-only' && a!=='--fresh-session')) throw new Error(help)
+    const dir = gamePath(root,value), fresh = args.includes('--fresh-session')
     if (args.includes('--staging-only')) await limitResume(dir)
-    if (!args.includes('--detach')) return resume(dir)
+    if (!args.includes('--detach')) return resume(dir,fresh)
     // 原操作仍在运行或档案有误时当场报出，不留给后台。
     recoverLock(dir)
     readGame(dir)
-    return detach(dir,'resume')
+    return detach(dir,'resume',fresh ? ['--fresh-session'] : [])
   }
   const allowed=command==='publish' ? ['--expired-control','--no-tag','--staging-only','--prod'] : []
   if (args.some(a => !allowed.includes(a)) || !['status','play','publish','check'].includes(command)) throw new Error(help)

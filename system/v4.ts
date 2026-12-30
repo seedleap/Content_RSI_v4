@@ -1,6 +1,7 @@
 // npm run v4 的入口，只决定这条命令用哪一版工坊，其余交给那一版的 cli.ts。
 // 新作用 GitHub main 上通过固定样例的最新一版，建档后一直用到公开。没有记录版本的旧作和不属于某款作品的命令用主目录现行代码。
 import { spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { gamePath, home, readJSON } from './workshop/files.ts'
 import { safeLine } from './workshop/runtime.ts'
@@ -43,7 +44,10 @@ async function route(args:string[]):Promise<string|undefined> {
     if (r) await adopt(dir,r.version)
   }
   const version = readJSON<{version?:{id:string,commit:string}}>(join(dir,'game.json')).version
-  return version && entry(install(version))
+  const target = version && entry(install(version))
+  // 较早固定版本的 cli 不认识 --fresh-session，退回现行代码执行换会话续作，仍沿用本作的方法与自存底座。
+  if (target && command==='resume' && args.includes('--fresh-session') && !readFileSync(target,'utf8').includes('--fresh-session')) return
+  return target
 }
 
 const args = process.argv.slice(2)

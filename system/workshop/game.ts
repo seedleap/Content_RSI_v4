@@ -58,6 +58,7 @@ export function bind(g:Game, id?:string){
     throw new Error('制作会话编号无效')
   if(g.threadId && g.threadId!==id)throw new Error('会话与原制作记录不一致')
   g.threadId=id
+  delete g.handoff
 }
 
 // 素材库备好的一条。有原视频的交原视频制作，抖音这类只能顺播的交按时间排好的画面。两种都有画面，判断视频类型时用。
@@ -108,7 +109,7 @@ export function create(root:string,from:string|Reference,actor:Actor,opts:{id?:s
 // intact prototype, and the foundation only with it. A merged production has one prompt
 // for both, so its round one also gets what would have come with integration.
 // A forged ledger or a reopened round one is refused.
-export function instructions(dir:string,g:Game){
+export function instructions(dir:string,g:Game,handoff=false){
   const method=readMethod(dir,g.run.methodId)
   const {actor}=method
   const phase=g.run.phase
@@ -127,7 +128,7 @@ export function instructions(dir:string,g:Game){
     return {phase,work:workPath(dir,g),prompt:g.merged?prompt+extra():prompt,actor}
   }
   if(!g.prototype)throw new Error('原型尚未封存，不开放后续要求')
-  if(!g.threadId)throw new Error('缺少原会话，停止制作')
+  if(!g.threadId && !handoff && !g.handoff)throw new Error('缺少原会话，停止制作')
   assertDigest(join(dir,'prototype'),g.prototype.digest)
   const work=workPath(dir,g)
   if(!lstatSync(work,{throwIfNoEntry:false})?.isDirectory())throw new Error('工作副本缺失，停止制作')
@@ -161,9 +162,9 @@ function checkPrototype(folder:string,merged?:boolean){
   if(!merged && loopit)throw new Error('原型包含预留的 loopit/，请移开该目录')
 }
 
-export function savePrototype(dir:string,g:Game) {
+export function savePrototype(dir:string,g:Game,handoff=false) {
   if(g.prototype || g.run.phase!=='create')throw new Error('每款游戏的原型只保留一次')
-  bind(g,g.threadId)
+  if(g.threadId || (!handoff && !g.handoff))bind(g,g.threadId)
   const tmp=mkdtempSync(join(dir,'.prototype-'))
   try{
     const draft=workPath(dir,g)
@@ -221,9 +222,9 @@ export function untouchedFoundation(dir:string,g:Game,work:string){
   }finally{rmSync(temp,{recursive:true,force:true})}
 }
 
-export function integrate(dir:string,g:Game) {
+export function integrate(dir:string,g:Game,handoff=false) {
   if(!g.prototype || g.run.phase!=='create' || g.current)throw new Error('仅可接入已封存的新作原型')
-  bind(g,g.threadId)
+  if(g.threadId || (!handoff && !g.handoff))bind(g,g.threadId)
   keepFoundation(dir,g)
   copyPrototype(dir,g,folder=>{
     if(!g.merged)addFoundation(dir,g,folder)
@@ -238,8 +239,8 @@ export function integrate(dir:string,g:Game) {
 // 记录证据并停在本机，由人工决定是否公开。底座固定文件有改动时先放回原版再验收，
 // 不单独占用返修。验收仍失败时，返修说明附上恢复过的文件。
 export type Verifier=(cwd:string,signal:AbortSignal,log:Report)=>Promise<Evidence>
-export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,verifier?:Verifier,final=true) {
-  if(!g.prototype || !g.threadId || g.run.phase!=='integrate' || g.current)throw new Error('当前没有待验收的接入版本')
+export async function check(dir:string,g:Game,signal:AbortSignal,log:Report,verifier?:Verifier,final=true,handoff=false) {
+  if(!g.prototype || (!g.threadId && !handoff && !g.handoff) || g.run.phase!=='integrate' || g.current)throw new Error('当前没有待验收的接入版本')
   const input=join(dir,'work','loopit')
   g.status='checking'
   delete g.problem

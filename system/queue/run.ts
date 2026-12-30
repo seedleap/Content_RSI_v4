@@ -20,10 +20,12 @@ import { local, versionKey } from '../version.ts'
 import { gauge, usage, type Gauge } from './gauge.ts'
 import { lowest, observe, paced, perGame, reopened, rested, restore, roomFor, slipped } from './ramp.ts'
 import type { Closed, Config, Item, Memory, Outage, Store } from './store.ts'
-import { cutOff, everyone, fullSlots, noSlot, resetAt, sessionSlot, troubleOf, troubles, wrapped, type Trouble } from './upstream.ts'
+import { cutOff, everyone, fullSlots, noSlot, resetAt, sessionSlot, slotQuotas, troubleOf, troubles, wrapped, type SlotQuota, type Trouble } from './upstream.ts'
 
 const minute = 60*1000
 const retries = 2, strikes = 3
+// 原槽位距离限额重置超过 5 小时（典型 7d 周限额）时不等原槽，换健康槽位新开会话续办。
+const handoffWait = 5*60*minute
 // 同时备几条素材。每条占一个浏览器窗口，不占制作名额。
 const fetching = 4
 // 封面没画成多半是绘制服务一时不通，隔几次再试。
@@ -54,7 +56,7 @@ type Reply = {code:number|null, out?:any, problem?:string, stopped?:true}
 export type Deps = {
   call:(args:string[], name:string, env?:Record<string,string>) => Promise<Reply>,
   gauge:() => Gauge, usage:typeof usage, now:() => number, log:Report,
-  materials?:Materials, slot?:typeof sessionSlot, fullSlots?:typeof fullSlots,
+  materials?:Materials, slot?:typeof sessionSlot, fullSlots?:typeof fullSlots, slotQuotas?:typeof slotQuotas,
   // 要让人知道的变化：停发、试发间隔拉长、恢复，和要人处理的发布。
   notify?:Report,
   // 自动跟进 Creator 新版。只有真实的队列才开，测试用的库不碰本机工具。
@@ -365,15 +367,23 @@ export function createRunner(library:string, store:Store, deps:Deps) {
 
   // 只有自动选槽时才受 auto 影响。查不到绑定的收尾会话一起限速，不影响新作。
   function slotOf(item:Item, problem=item.problem) {
-    if (noSlot(problem)) return 'auto'
-    const thread = ours(item) && readGame(dirOf(item)).threadId
+    if (item.fresh || noSlot(problem)) return 'auto'
+    const game = ours(item) ? readGame(dirOf(item)) : undefined
+    if (game?.handoff) return 'auto'
+    const thread = game?.threadId
     const slot = thread && deps.slot?.(thread)
     if (slot) return slot
     if (wrapped(problem)) return 'unknown'
     return thread ? 'bound' : 'auto'
   }
-  function park(item:Item, problem:string, nextAt:number) {
-    const key = slotOf(item,problem)
+  function readQuotas():Map<string,SlotQuota>|undefined {
+    if (deps.slotQuotas) return deps.slotQuotas()
+    if (!deps.fullSlots) return
+    return new Map([...deps.fullSlots()].map(id => [id,{blocked:true}]))
+  }
+  const longLimit = (info:SlotQuota|undefined, now:number) =>
+    !!info?.blocked && info.resetsAt!==undefined && info.resetsAt-now>handoffWait
+  function park(item:Item, problem:string, nextAt:number, key=slotOf(item,problem)) {
     const slots = memory.slots ??= {}
     slots[key] = {nextAt:Math.max(slots[key]?.nextAt ?? 0,nextAt)}
   }
@@ -383,10 +393,27 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     // 素材已经备好，以前版本的 make 仍说看不了的，按平常的中断计次。
     if (unwatchable(problem) && bare(item)) return unseen(item,problem)
     if (wrapped(problem) || noSlot(problem)) {
-      park(item,problem,deps.now()+limitRest)
+      const now = deps.now()
+      if (wrapped(problem)) {
+        const key = slotOf({...item,fresh:undefined},problem)
+        const info = /^\d+$/.test(key) ? readQuotas()?.get(key) : undefined
+        if (longLimit(info,now)) {
+          if (memory.trial) delete memory.trial.tried[item.id]
+          note(item,'原槽位 '+key+' 长期限额，换新会话续办：'+problem)
+          keep()
+          return save(item,{state,problem,fresh:true,cuts:undefined,nextAt:undefined})
+        }
+        const until = info?.resetsAt && info.resetsAt>now ? info.resetsAt+minute : now+limitRest
+        park(item,problem,until,key)
+        if (memory.trial) delete memory.trial.tried[item.id]
+        note(item,'原槽位已收尾，'+(info?.resetsAt && info.resetsAt>now ? clock(until)+' 后再查' : '15 分钟后再查')+'：'+problem)
+        keep()
+        return save(item,{state,problem,cuts:undefined,nextAt:undefined})
+      }
+      park(item,problem,now+limitRest,'auto')
       // 同时在试全局故障的，不能拿这次被收尾的回合当作恢复依据。
       if (memory.trial) delete memory.trial.tried[item.id]
-      note(item,(noSlot(problem) ? '暂无可选制作槽位' : '原槽位已收尾')+'，15 分钟后再查：'+problem)
+      note(item,'暂无可选制作槽位，15 分钟后再查：'+problem)
       keep()
       return save(item,{state,problem,cuts:undefined,nextAt:undefined})
     }
@@ -473,12 +500,13 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     // 传给 make 的还是原链接，它从素材库里找到备好的那份。固定用以前版本的条目不认识素材编号，也能照旧做。
     // 内购的选择在加入队列时已定，两种都写明，不随 make 的默认值改变。
     const {localOnly,blind,iap,noTag,kind} = item.options
-    const reply = await deps.call(resuming ? ['resume',item.gameId!,...scope(item,true),'--detach'] :
+    const fresh = item.fresh
+    const reply = await deps.call(resuming ? ['resume',item.gameId!,...(fresh ? ['--fresh-session'] : []),...scope(item,true),'--detach'] :
       ['make',item.input,'--id',item.gameId!,'--queue',item.id,'--detach',
         ...(localOnly ? ['--local-only'] : []),...scope(item,false),...(blind ? ['--blind'] : []),iap ? '--iap' : '--no-iap',...(noTag ? ['--no-tag'] : []),...(kind ? ['--kind',kind] : [])],item.id+'-start',
       !resuming && item.version ? {[versionKey]:item.version} : undefined)
     if (reply.stopped) return
-    if (ours(item)) return save(item,{state:'making'})
+    if (ours(item)) return save(item,{state:'making',fresh:undefined})
     if (existsSync(dirOf(item))) {
       // 编号刚被手动制作占用，换一个重来。
       item.gameId = undefined
@@ -499,8 +527,12 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     overran(item,late)
     save(item,{turns,late})
     // 重启打断的不算作品的失败，不占续办次数。返修后仍未通过的不自动再返修，等人决定。
-    if (!s.current) return s.resume && !needsDecision(dir,readGame(dir)) ? again(item,left?.problem ?? s.problem,!!left && !left.endedAt && Date.parse(left.startedAt)<bootedAt(),left?.endedAt ? Date.parse(left.endedAt) : undefined)
-      : fail(item,safeLine(s.problem ?? left?.problem ?? '制作没有完成'))
+    // 人工重试后先查是否已签收，若仍未签收直接入待续办，不再把重试前的旧报错算到当前槽位头上。
+    if (!s.current) {
+      if (!item.startedAt && s.resume && !needsDecision(dir,readGame(dir))) return save(item,{state:'retry',problem:undefined,nextAt:undefined})
+      return s.resume && !needsDecision(dir,readGame(dir)) ? again(item,left?.problem ?? s.problem,!!left && !left.endedAt && Date.parse(left.startedAt)<bootedAt(),left?.endedAt ? Date.parse(left.endedAt) : undefined)
+        : fail(item,safeLine(s.problem ?? left?.problem ?? '制作没有完成'))
+    }
     memory.fails.make = 0
     if (!item.signedAt && pace!==undefined) paced(memory.ramp,pace)
     const signedAt = item.signedAt ?? deps.now()
@@ -718,7 +750,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
         const state = !ours(item) ? 'waiting' : handed || needsDecision(dirOf(item),readGame(dirOf(item))) ? 'retry' : 'making'
         const closed = state==='waiting' && memory.sites?.[siteOf(item.input) ?? '']
         if (closed) closed.nextAt = deps.now()
-        save(item,{state,...(state==='waiting' ? {material:undefined} : {}),retries:0,nextAt:undefined,problem:undefined,cover:undefined,cuts:undefined,unseen:undefined,
+        save(item,{state,...(state==='waiting' ? {material:undefined} : {}),retries:0,startedAt:undefined,fresh:undefined,nextAt:undefined,problem:undefined,cover:undefined,cuts:undefined,unseen:undefined,
           publish:item.publish && {...item.publish,since:deps.now(),tries:0,stuck:undefined,fails:undefined,failedAt:undefined}})
       }
     }
@@ -773,11 +805,21 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     keep()
   }
 
-  // 每个槽位到点只放一款。有交付或实际写入才恢复同槽其余作品。
+  // 每个槽位到点只放一款。有交付或实际写入才恢复同槽其余作品。遇长期限额（>5h）的直接换新会话，不再干等或空转。
   function checkSlots(now:number) {
     const slots = memory.slots
     if (!slots) return
-    let full:Set<string>|undefined
+    let quotas:Map<string,SlotQuota>|undefined
+    const getQuotas = () => quotas ??= readQuotas()
+    for (const item of items.values()) {
+      if (item.state!=='retry' || item.fresh) continue
+      const key = slotOf(item)
+      if (!/^\d+$/.test(key) || !slots[key]) continue
+      if (longLimit(getQuotas()?.get(key),now)) {
+        note(item,'原槽位 '+key+' 长期限额，切为换新会话续办')
+        save(item,{fresh:true,nextAt:undefined})
+      }
+    }
     const pending = new Set([...items.values()].filter(i => i.state==='waiting' || i.state==='retry').map(i => slotOf(i)))
     for (const [key,stop] of Object.entries(slots)) {
       const trial = stop.probe && items.get(stop.probe)
@@ -788,7 +830,10 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       if ((trial && trial.signedAt) || !pending.has(key)) { delete slots[key]; continue }
       stop.probe = undefined
       if (now<stop.nextAt) continue
-      if (deps.fullSlots && /^\d+$/.test(key) && (full ??= deps.fullSlots()).has(key)) stop.nextAt = now+minute
+      if (/^\d+$/.test(key)) {
+        const info = getQuotas()?.get(key)
+        if (info?.blocked) stop.nextAt = Math.max(now+minute,info.resetsAt && info.resetsAt>now ? info.resetsAt+minute : now+minute)
+      }
     }
     if (!Object.keys(slots).length) memory.slots = undefined
   }
@@ -945,7 +990,7 @@ export async function serve(library:string, store:Store, signal:AbortSignal, log
   const every = Number(process.env.CONTENT_RSI_V4_QUEUE_TICK_MS) || 15*1000
   const localTools = !process.env.CONTENT_RSI_V4_GAMES_DIR && !process.env.CONTENT_RSI_V4_LOOPIT_BIN
   const runner = createRunner(library,store,{call:caller(store,signal),gauge,usage,now:Date.now,log,notify,materials:openMaterials(),
-    creator:localTools,...(localTools ? {slot:sessionSlot,fullSlots} : {})})
+    creator:localTools,...(localTools ? {slot:sessionSlot,slotQuotas} : {})})
   runner.memory.version = local()?.id
   while (!signal.aborted) {
     // 一次读写失败不该让整夜的队列停下。
