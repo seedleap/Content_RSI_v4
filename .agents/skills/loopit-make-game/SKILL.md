@@ -1,6 +1,6 @@
 ---
 name: loopit-make-game
-description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链接或本地视频要求做成游戏、只想本地试玩、先听制作计划、登录测评网站，或要按原编号续办中断的制作、复验与发布时使用。外层只运行 `npm run -s v4` 命令并报告结果，不看测评、不改作品。已签收作品的同作改版、埋点、查数和实验改用 loopit-content-iteration。制作会话内部不使用。
+description: 调度 Content_RSI_v4 新游戏制作与局域网看板。用户给出公开测评链接、本地视频或飞书表格链接要求做成游戏、只想本地试玩、先听制作计划、登录测评网站、打开或管理制作进度与查收看板，或要按原编号续办中断的制作、复验与发布时使用。外层只运行 `npm run -s v4` 命令并报告结果，不看测评、不改作品。已签收作品的同作改版、埋点、查数和实验改用 loopit-content-iteration。制作会话内部不使用。
 ---
 
 # Loopit 新游戏制作调度
@@ -43,6 +43,7 @@ description: 调度 Content_RSI_v4 新游戏制作。用户给出公开测评链
 | 只备素材、不做游戏，或批量下载素材 | 改用 [loopit-download-material](../loopit-download-material/SKILL.md) |
 | 用户明确要求登录测评网站 | `npm run -s v4 -- login`，由用户在工坊浏览器窗口中登录 B 站。其他网站用 `npm run -s v4 -- login '<网址>'` |
 | 试玩已签收的作品 | `npm run -s v4 -- play <编号>`，按 Ctrl+C 停止 |
+| 打开、查看或重启局域网制作进度与查收看板 | `npm run -s v4 -- board --detach`（后台启动并返回本机与局域网地址，可用 `--port`、`--host` 指定）；查状态用 `npm run -s v4 -- board --status`，停止用 `npm run -s v4 -- board --stop`。看板顶部可直接粘贴飞书多维表格、电子表格或文档链接，预览去重后批量导入视频链接与视频附件入队并自动开工 |
 | 改版或回退已公开的作品 | 改用 [loopit-content-iteration](../loopit-content-iteration/SKILL.md)。普通改版与回退默认用 `revise <编号> --check --publish` 验收后更新原项目。仅本地验收用 `--check` |
 
 链接、手机分享文案或路径原样放进单引号，含单引号时写成 `'\''`，不用自己挑出链接。一次 `make` 只接收一条视频，文案里有几条不同的视频时按「批量队列」处理。两者都没有时再向用户要。`--id` 只在用户指定新编号时使用。
