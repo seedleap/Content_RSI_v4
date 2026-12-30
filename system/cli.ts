@@ -26,7 +26,7 @@ import { shopPrices } from './workshop/shop.ts'
 import { recommend, recommendPublished } from './recommend/index.ts'
 import { autoTag, configureTag, queryTag, submitTag, tagOf, tagSettings } from './recommend/tag.ts'
 import { defaultPublish, queue } from './queue/index.ts'
-import { ceiling } from './queue/ramp.ts'
+import { ceiling, defaultMax } from './queue/ramp.ts'
 import { inputOf, material, obtain } from './material/index.ts'
 import { openMaterials } from './material/store.ts'
 import { settled, tidy } from './workshop/tidy.ts'
@@ -100,8 +100,8 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        放入批量队列。分享文案和几条连在一起的链接都行，清单按行读取，# 开头的行忽略。用不了的列在 rejected，
        其余照常加入。还没做完的相同视频不重复加入。选项对整批生效。链接由队列先备成素材再制作，不占制作名额
   queue run [--detach] [--max 款数 [--now]] [--publish 款数] [--draw 款数] [--daily 款数|none] [--memory GB] [--load 负载]
-       运行队列，也用来解除暂停和在重启后接着跑。每批先开 15 款，跑满三分钟仍有余量就加 3 款，吃紧就减，最多 ${ceiling} 款。
-       --max 款数 --now 让当前批次立即按上限补位。已测到的制作按实际内存算，保留内存底线和负载保护。
+       运行队列，也用来解除暂停和在重启后接着跑。每批先开 15 款，跑满三分钟仍有余量就加 3 款，吃紧就减。默认上限 ${defaultMax} 款，--max 最多 ${ceiling} 款。
+       --max 款数 --now 让当前批次立即按上限补位。上游暂停时等试跑有进展再补。已测到的制作按实际内存算，保留内存底线和负载保护。
        --publish 同时发布的款数，默认 ${defaultPublish}，最多 20。--draw 同时画封面的款数，默认 6，最多 20。--daily 每天最多发布的款数，
        默认不限，设过后用 none 取消。可用内存低于 --memory（默认 32）或负载超过 --load（默认核数）时
        不派新作，内存不够时封面和发布还各退回 2 款，负载高时发布减半。模型用量到顶时每 15 分钟、

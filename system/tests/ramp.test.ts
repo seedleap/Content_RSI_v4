@@ -10,9 +10,9 @@ const see = (r:Ramp, at:number, s:Partial<Reading> = {}) =>
 test('a batch opens with fifteen and gets three more every three minutes, up to the ceiling',() => {
   const r = fresh(ceiling,0), seen:number[] = []
   for (let at=0; at<=35; at+=0.25) { see(r,at); if (r.level!==seen.at(-1)) seen.push(r.level) }
-  assert.deepEqual(seen,[15,18,21,24,27,30,33,36,39,40])
+  assert.deepEqual(seen,[15,18,21,24,27,30,33,36,39,42,43])
   assert.equal(r.history[1].at,new Date(6.25*minute).toISOString())
-  assert.match(see(r,200)!,/上限 40 款/)
+  assert.match(see(r,200)!,/上限 43 款/)
   // 调低上限立刻收紧，在途作品不归它管。调高后接着加。
   see(r,201,{max:8})
   assert.equal(r.level,8)
@@ -112,7 +112,7 @@ test('making reopens with three and grows as usual, and an old record starts aga
   assert.equal(r.level,6)
   // 一直有余量时每三分钟加三款，直到上限。
   for (let at=5; at<60; at++) see(r,at)
-  assert.equal(r.level,40)
+  assert.equal(r.level,43)
   assert.equal(restore(r,ceiling,0),r,'按现行起步款数记的照原样接着用')
   // 旧记录低于 15 款的重新起步，更高的保留。
   const history = [{at:'2026-12-25T15:40:18.942Z',from:3,to:10,why:'人工调整'}]
