@@ -1,5 +1,5 @@
 // 同时制作的款数随本机余量变化：每批先开 15 款，跑满三分钟仍有余量就加三款，吃紧或在忙时出现超时就减。纯规则，不读本机状态。
-export const ceiling = 40
+export const defaultMax = 40, ceiling = 43
 const opening = 15, floor = 3, more = 3, fewer = 2
 const minute = 60*1000
 const fullFor = 3*minute
@@ -31,7 +31,7 @@ export function restore(old:Omit<Partial<Ramp>,'full'>&{full?:number|boolean}|un
 }
 
 function move(r:Ramp, to:number, why:string, now:number) {
-  // 降档、上游恢复或换批时回到常规预留，即使目标款数恰好没变。
+  // 降档、重新起步或换批时回到常规预留，即使目标款数恰好没变。
   delete r.fill
   if (to===r.level) return
   r.history = [...r.history,{at:new Date(now).toISOString(),from:r.level,to,why}].slice(-40)
