@@ -2,7 +2,7 @@
 import { createReadStream, existsSync, statSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { networkInterfaces } from 'node:os'
-import { enqueueFeishuVideos, previewFeishuVideos } from './feishu.ts'
+import { BoardError, enqueueFeishuVideos, previewFeishuVideos } from './feishu.ts'
 import { renderPage } from './page.ts'
 import { buildSnapshot, resolveCoverFile, type BoardSnapshot } from './state.ts'
 
@@ -38,11 +38,19 @@ async function readBody(req: IncomingMessage, maxBytes = 256 * 1024): Promise<Re
   for await (const chunk of req) {
     const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
     total += buf.length
-    if (total > maxBytes) throw new Error('请求体过大')
+    if (total > maxBytes) throw new BoardError('请求体过大')
     chunks.push(buf)
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim()
-  return raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
+  try {
+    return raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
+  } catch {
+    throw new BoardError('请求 JSON 格式无效')
+  }
+}
+
+function userError(e: unknown, fallback: string): string {
+  return e instanceof BoardError ? e.message : fallback
 }
 
 export async function startBoardServer(opts: BoardServerOptions) {
@@ -75,7 +83,7 @@ export async function startBoardServer(opts: BoardServerOptions) {
         cached = undefined
         return sendJson(res, 200, result)
       } catch (e) {
-        return sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) })
+        return sendJson(res, 400, { error: userError(e, '入队失败，请检查队列日志或重试') })
       } finally {
         enqueuing = false
       }
@@ -122,7 +130,7 @@ export async function startBoardServer(opts: BoardServerOptions) {
         }, opts.library)
         return sendJson(res, 200, preview)
       } catch (e) {
-        return sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) })
+        return sendJson(res, 400, { error: userError(e, '飞书链接解析失败，请确认链接有效且已登录 lark-cli') })
       }
     }
 
@@ -130,8 +138,8 @@ export async function startBoardServer(opts: BoardServerOptions) {
   }
 
   const server = createServer((req, res) => {
-    handle(req, res).catch(e => {
-      if (!res.headersSent) sendJson(res, 500, { error: e instanceof Error ? e.message : '服务内部错误' })
+    handle(req, res).catch(() => {
+      if (!res.headersSent) sendJson(res, 500, { error: '服务内部错误' })
     })
   })
 

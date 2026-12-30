@@ -66,10 +66,12 @@ const V4_ENTRY = resolve(import.meta.dirname, '..', 'v4.ts')
 const previews = new Map<string, { at: number; preview: FeishuPreview }>()
 const PREVIEW_TTL_MS = 15 * 60_000
 
+export class BoardError extends Error {}
+
 export function validateFeishuUrl(raw: string): URL {
   const url = URL.parse(raw.trim())
   if (!url || url.protocol !== 'https:' || !FEISHU_HOST.test(url.hostname)) {
-    throw new Error('请输入有效的飞书链接（feishu.cn / larkoffice.com / larksuite.com）')
+    throw new BoardError('请输入有效的飞书链接（feishu.cn / larkoffice.com / larksuite.com）')
   }
   return url
 }
@@ -90,21 +92,21 @@ async function runLark(args: string[], cwd?: string, timeout = 60_000): Promise<
     stderr = res.stderr
   } catch (e) {
     const err = e as { stdout?: string; stderr?: string; message?: string; code?: string }
-    if (err.code === 'ENOENT') throw new Error('本机未找到 lark-cli，无法读取飞书文档')
+    if (err.code === 'ENOENT') throw new BoardError('本机未找到 lark-cli，无法读取飞书文档')
     stdout = err.stdout ?? ''
     stderr = err.stderr ?? ''
     try {
       const parsed = JSON.parse(stdout || stderr) as { error?: { message?: string } }
-      if (parsed?.error?.message) throw new Error('飞书读取失败：' + parsed.error.message)
+      if (parsed?.error?.message) throw new BoardError('飞书读取失败：' + parsed.error.message.slice(0, 180))
     } catch (inner) {
-      if (inner instanceof Error && inner.message.startsWith('飞书读取失败')) throw inner
+      if (inner instanceof BoardError) throw inner
     }
-    throw new Error('飞书读取失败：' + (err.message || 'lark-cli 执行异常').slice(0, 180))
+    throw new BoardError('飞书读取失败，请确认本机 lark-cli 已登录且对该文档有读取权限')
   }
   const parsed = JSON.parse(stdout) as Record<string, unknown>
   if (parsed.ok === false) {
     const err = parsed.error as { message?: string } | undefined
-    throw new Error('飞书返回错误：' + (err?.message ?? '无权限或文档不存在'))
+    throw new BoardError('飞书返回错误：' + (err?.message ? String(err.message).slice(0, 180) : '无权限或文档不存在'))
   }
   return parsed
 }
@@ -181,7 +183,7 @@ async function fetchBitableCandidates(token: string, tableHint?: string, viewHin
   const tables: FeishuOption[] = (tData.items ?? tData.tables ?? [])
     .map(t => ({ id: t.table_id ?? t.id ?? '', name: t.name ?? t.table_id ?? t.id ?? '' }))
     .filter(t => t.id)
-  if (!tables.length) throw new Error('多维表格下没有可读取的数据表')
+  if (!tables.length) throw new BoardError('多维表格下没有可读取的数据表')
 
   const selectedTable = (tableHint && tables.find(t => t.id === tableHint || t.name === tableHint)?.id) ?? tables[0].id
   let views: FeishuOption[] = []
@@ -280,7 +282,7 @@ async function fetchSheetCandidates(token: string, sheetHint?: string) {
   }
   const sheetInfos = (wbData.sheets ?? []).filter(s => s.sheet_id)
   const sheets: FeishuOption[] = sheetInfos.map(s => ({ id: s.sheet_id!, name: s.sheet_name || s.title || s.sheet_id! }))
-  if (!sheets.length) throw new Error('电子表格没有可读取的工作表')
+  if (!sheets.length) throw new BoardError('电子表格没有可读取的工作表')
 
   const chosen = (sheetHint && sheetInfos.find(s => s.sheet_id === sheetHint || s.sheet_name === sheetHint || s.title === sheetHint)) || sheetInfos[0]
   const selectedSheet = chosen.sheet_id!
@@ -420,7 +422,7 @@ export async function previewFeishuVideos(
   const docType = (info.obj_type ?? info.type ?? '').toLowerCase()
   const token = info.obj_token ?? info.token ?? ''
   let title = info.title ?? info.name ?? '飞书文档'
-  if (!token) throw new Error('未能解析出飞书文档 token')
+  if (!token) throw new BoardError('未能解析出飞书文档 token')
 
   let rawCandidates: Omit<VideoCandidate, 'duplicate' | 'dupReason'>[] = []
   let tables: FeishuOption[] | undefined
@@ -450,7 +452,7 @@ export async function previewFeishuVideos(
     normType = 'docx'
     rawCandidates = (await fetchDocxCandidates(token)).candidates
   } else {
-    throw new Error(`暂不支持该飞书文档类型：${docType || '未知'}（支持多维表格、电子表格与云文档）`)
+    throw new BoardError(`暂不支持该飞书文档类型：${docType || '未知'}（支持多维表格、电子表格与云文档）`)
   }
 
   const items = dedupCandidates(rawCandidates, library)
@@ -513,13 +515,13 @@ export async function enqueueFeishuVideos(
 ): Promise<EnqueueResult> {
   const entry = previews.get(previewId)
   if (!entry || Date.now() - entry.at > PREVIEW_TTL_MS) {
-    throw new Error('预览已过期，请重新粘贴飞书链接解析')
+    throw new BoardError('预览已过期，请重新粘贴飞书链接解析')
   }
   const { preview } = entry
   const picked = selectedIds?.length
     ? preview.items.filter(i => selectedIds.includes(i.id))
     : preview.items.filter(i => !i.duplicate)
-  if (!picked.length) throw new Error('没有可加入队列的视频条目')
+  if (!picked.length) throw new BoardError('没有可加入队列的视频条目')
 
   const baseDir = dirname(library)
   const tag = ([preview.selectedTable || preview.token.slice(0, 12), preview.selectedView || preview.selectedSheet]
@@ -537,12 +539,12 @@ export async function enqueueFeishuVideos(
       continue
     }
     if (!cand.baseToken || !cand.tableId || !cand.recordId || !cand.fileToken) {
-      throw new Error(`附件 ${cand.value} 缺少下载定位信息`)
+      throw new BoardError(`附件 ${cand.value} 缺少下载定位信息`)
     }
     mkdirSync(videoDir, { recursive: true })
     const fileName = safeFileName(cand.value, i, cand.fileToken)
     const fullPath = resolve(videoDir, fileName)
-    if (!fullPath.startsWith(videoDir + sep)) throw new Error('附件文件名非法')
+    if (!fullPath.startsWith(videoDir + sep)) throw new BoardError('附件文件名非法')
     if (!existsSync(fullPath) || statSync(fullPath).size === 0) {
       await runLark([
         'base', '+record-download-attachment',
@@ -557,7 +559,7 @@ export async function enqueueFeishuVideos(
       ], videoDir, 180_000)
     }
     if (!existsSync(fullPath) || statSync(fullPath).size === 0) {
-      throw new Error(`附件下载失败或为空：${cand.value}`)
+      throw new BoardError(`附件下载失败或为空：${cand.value}`)
     }
     downloaded++
     inputs.push({ input: fullPath, cand })
