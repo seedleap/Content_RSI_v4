@@ -1,0 +1,398 @@
+play_type_path_id,l0_id,l0_name,l1_id,l1_name,l2_id,l2_name,l3_id,l3_name
+game|action_timing|unknown|unknown,game,Game,action_timing,Action & Timing,unknown,Unknown,unknown,Unknown
+game|action_timing|rhythm_sequence|unknown,game,Game,action_timing,Action & Timing,rhythm_sequence,Rhythm Sequence,unknown,Unknown
+game|action_timing|rhythm_sequence|rhythm_master,game,Game,action_timing,Action & Timing,rhythm_sequence,Rhythm Sequence,rhythm_master,Rhythm Tapping
+game|action_timing|rhythm_sequence|piano_tiles,game,Game,action_timing,Action & Timing,rhythm_sequence,Rhythm Sequence,piano_tiles,Piano Tiles
+game|action_timing|dodge_collect|unknown,game,Game,action_timing,Action & Timing,dodge_collect,Dodge & Collect,unknown,Unknown
+game|action_timing|dodge_collect|falling_object_dodge,game,Game,action_timing,Action & Timing,dodge_collect,Dodge & Collect,falling_object_dodge,Dodge Falling Objects
+game|action_timing|dodge_collect|catch_falling_items,game,Game,action_timing,Action & Timing,dodge_collect,Dodge & Collect,catch_falling_items,Catch Falling Items
+game|action_timing|dodge_collect|projectile_dodging,game,Game,action_timing,Action & Timing,dodge_collect,Dodge & Collect,projectile_dodging,Dodge Projectiles
+game|action_timing|dodge_collect|snake_game,game,Game,action_timing,Action & Timing,dodge_collect,Dodge & Collect,snake_game,Snake Game
+game|action_timing|dodge_collect|fish_eating_growth,game,Game,action_timing,Action & Timing,dodge_collect,Dodge & Collect,fish_eating_growth,Fish-Eating Growth
+game|action_timing|dodge_collect|black_hole_growth,game,Game,action_timing,Action & Timing,dodge_collect,Dodge & Collect,black_hole_growth,Black Hole Growth
+game|action_timing|dodge_collect|chase_escape,game,Game,action_timing,Action & Timing,dodge_collect,Dodge & Collect,chase_escape,Chase or Escape
+game|action_timing|dodge_collect|free_movement_collection,game,Game,action_timing,Action & Timing,dodge_collect,Dodge & Collect,free_movement_collection,Free-Movement Collection
+game|action_timing|runner_obstacle|unknown,game,Game,action_timing,Action & Timing,runner_obstacle,Runner Obstacle,unknown,Unknown
+game|action_timing|runner_obstacle|runner_game,game,Game,action_timing,Action & Timing,runner_obstacle,Runner Obstacle,runner_game,Runner Game
+game|action_timing|runner_obstacle|obstacle_course,game,Game,action_timing,Action & Timing,runner_obstacle,Runner Obstacle,obstacle_course,Obstacle Course
+game|action_timing|runner_obstacle|math_gate_runner,game,Game,action_timing,Action & Timing,runner_obstacle,Runner Obstacle,math_gate_runner,Math Gate Runner
+game|action_timing|runner_obstacle|flappy_bird,game,Game,action_timing,Action & Timing,runner_obstacle,Runner Obstacle,flappy_bird,Flappy Bird
+game|action_timing|runner_obstacle|helix_descent,game,Game,action_timing,Action & Timing,runner_obstacle,Runner Obstacle,helix_descent,Helix Descent
+game|action_timing|runner_obstacle|auto_bounce_tower_climb,game,Game,action_timing,Action & Timing,runner_obstacle,Runner Obstacle,auto_bounce_tower_climb,Auto-Bounce Tower Climb
+game|action_timing|runner_obstacle|ragdoll_tower_climb,game,Game,action_timing,Action & Timing,runner_obstacle,Runner Obstacle,ragdoll_tower_climb,Ragdoll Tower Climb
+game|action_timing|precision_control|unknown,game,Game,action_timing,Action & Timing,precision_control,Precision Control,unknown,Unknown
+game|action_timing|precision_control|jump_charge_distance,game,Game,action_timing,Action & Timing,precision_control,Precision Control,jump_charge_distance,Charged Jump
+game|action_timing|precision_control|bridge_length_control,game,Game,action_timing,Action & Timing,precision_control,Precision Control,bridge_length_control,Bridge Length Control
+game|action_timing|precision_control|block_stacking_alignment,game,Game,action_timing,Action & Timing,precision_control,Precision Control,block_stacking_alignment,Stacking Alignment
+game|action_timing|precision_control|click_to_stop,game,Game,action_timing,Action & Timing,precision_control,Precision Control,click_to_stop,Click to Stop
+game|action_timing|precision_control|charge_release,game,Game,action_timing,Action & Timing,precision_control,Precision Control,charge_release,Charge and Release
+game|action_timing|precision_control|shape_cutting,game,Game,action_timing,Action & Timing,precision_control,Precision Control,shape_cutting,Shape Cutting
+game|action_timing|precision_control|claw_machine,game,Game,action_timing,Action & Timing,precision_control,Precision Control,claw_machine,Claw Machine
+game|action_timing|precision_control|balance_control,game,Game,action_timing,Action & Timing,precision_control,Precision Control,balance_control,Balance Control
+game|action_timing|precision_control|brick_breaker,game,Game,action_timing,Action & Timing,precision_control,Precision Control,brick_breaker,Brick Breaker
+game|action_timing|timing_window|unknown,game,Game,action_timing,Action & Timing,timing_window,Timing Window,unknown,Unknown
+game|action_timing|timing_window|red_light_green_light,game,Game,action_timing,Action & Timing,timing_window,Timing Window,red_light_green_light,"Red Light, Green Light"
+game|action_timing|timing_window|time_limited_repetition,game,Game,action_timing,Action & Timing,timing_window,Timing Window,time_limited_repetition,Time-Limited Repetition
+game|action_timing|timing_window|danger_meter_control,game,Game,action_timing,Action & Timing,timing_window,Timing Window,danger_meter_control,Danger Meter Control
+game|action_timing|timing_window|hold_to_inflate,game,Game,action_timing,Action & Timing,timing_window,Timing Window,hold_to_inflate,Inflate and Avoid
+game|action_timing|timing_window|fruit_slicing,game,Game,action_timing,Action & Timing,timing_window,Timing Window,fruit_slicing,Fruit Slicing
+game|action_timing|timing_window|moving_button_challenge,game,Game,action_timing,Action & Timing,timing_window,Timing Window,moving_button_challenge,Moving Button Challenge
+game|action_timing|timing_window|web_swinging,game,Game,action_timing,Action & Timing,timing_window,Timing Window,web_swinging,Web Swinging
+game|action_timing|timing_window|rotating_pin_insertion,game,Game,action_timing,Action & Timing,timing_window,Timing Window,rotating_pin_insertion,Rotating Pin Insertion
+game|action_timing|timing_window|timed_cue_matching,game,Game,action_timing,Action & Timing,timing_window,Timing Window,timed_cue_matching,Timed Cue Matching
+game|action_timing|action_combat|unknown,game,Game,action_timing,Action & Timing,action_combat,Action Combat,unknown,Unknown
+game|action_timing|action_combat|draw_weapon_combat,game,Game,action_timing,Action & Timing,action_combat,Action Combat,draw_weapon_combat,Draw-Weapon Combat
+game|action_timing|action_combat|survivor_combat,game,Game,action_timing,Action & Timing,action_combat,Action Combat,survivor_combat,Survivor Combat
+game|action_timing|action_combat|arena_combat,game,Game,action_timing,Action & Timing,action_combat,Action Combat,arena_combat,Arena Combat
+game|action_timing|action_combat|base_defense,game,Game,action_timing,Action & Timing,action_combat,Action Combat,base_defense,Base Defense
+game|action_timing|action_combat|pose_path_combat,game,Game,action_timing,Action & Timing,action_combat,Action Combat,pose_path_combat,Pose-Path Combat
+game|navigation_physics|unknown|unknown,game,Game,navigation_physics,Navigation & Physics,unknown,Unknown,unknown,Unknown
+game|navigation_physics|physics_construction|unknown,game,Game,navigation_physics,Navigation & Physics,physics_construction,Physics Construction,unknown,Unknown
+game|navigation_physics|physics_construction|bridge_building,game,Game,navigation_physics,Navigation & Physics,physics_construction,Physics Construction,bridge_building,Physics Bridge Building
+game|navigation_physics|trajectory_control|unknown,game,Game,navigation_physics,Navigation & Physics,trajectory_control,Trajectory Control,unknown,Unknown
+game|navigation_physics|trajectory_control|projectile_aiming,game,Game,navigation_physics,Navigation & Physics,trajectory_control,Trajectory Control,projectile_aiming,Projectile Aiming
+game|navigation_physics|trajectory_control|billiards,game,Game,navigation_physics,Navigation & Physics,trajectory_control,Trajectory Control,billiards,Billiards Collision
+game|navigation_physics|trajectory_control|paddle_ball,game,Game,navigation_physics,Navigation & Physics,trajectory_control,Trajectory Control,paddle_ball,Paddle Ball
+game|navigation_physics|driving_flight|unknown,game,Game,navigation_physics,Navigation & Physics,driving_flight,Driving & Flight,unknown,Unknown
+game|navigation_physics|driving_flight|obstacle_driving,game,Game,navigation_physics,Navigation & Physics,driving_flight,Driving & Flight,obstacle_driving,Technical Driving
+game|navigation_physics|driving_flight|racing,game,Game,navigation_physics,Navigation & Physics,driving_flight,Driving & Flight,racing,Speed Racing
+game|navigation_physics|driving_flight|flight_control,game,Game,navigation_physics,Navigation & Physics,driving_flight,Driving & Flight,flight_control,Flight Control
+game|puzzle_logic|unknown|unknown,game,Game,puzzle_logic,Puzzle & Logic,unknown,Unknown,unknown,Unknown
+game|puzzle_logic|path_puzzle|unknown,game,Game,puzzle_logic,Puzzle & Logic,path_puzzle,Path Puzzle,unknown,Unknown
+game|puzzle_logic|path_puzzle|maze,game,Game,puzzle_logic,Puzzle & Logic,path_puzzle,Path Puzzle,maze,Maze
+game|puzzle_logic|path_puzzle|path_connection,game,Game,puzzle_logic,Puzzle & Logic,path_puzzle,Path Puzzle,path_connection,Path Connection
+game|puzzle_logic|path_puzzle|one_stroke_puzzle,game,Game,puzzle_logic,Puzzle & Logic,path_puzzle,Path Puzzle,one_stroke_puzzle,One-Stroke Puzzle
+game|puzzle_logic|path_puzzle|pipe_connection,game,Game,puzzle_logic,Puzzle & Logic,path_puzzle,Path Puzzle,pipe_connection,Pipe Connection
+game|puzzle_logic|path_puzzle|physics_line_guide,game,Game,puzzle_logic,Puzzle & Logic,path_puzzle,Path Puzzle,physics_line_guide,Draw-to-Guide Physics
+game|puzzle_logic|path_puzzle|directional_exit_puzzle,game,Game,puzzle_logic,Puzzle & Logic,path_puzzle,Path Puzzle,directional_exit_puzzle,Directional Exit Puzzle
+game|puzzle_logic|mechanism_puzzle|unknown,game,Game,puzzle_logic,Puzzle & Logic,mechanism_puzzle,Mechanism Puzzle,unknown,Unknown
+game|puzzle_logic|mechanism_puzzle|escape_room_puzzle,game,Game,puzzle_logic,Puzzle & Logic,mechanism_puzzle,Mechanism Puzzle,escape_room_puzzle,Escape Room
+game|puzzle_logic|word_trivia|unknown,game,Game,puzzle_logic,Puzzle & Logic,word_trivia,Word & Trivia,unknown,Unknown
+game|puzzle_logic|word_trivia|knowledge_quiz,game,Game,puzzle_logic,Puzzle & Logic,word_trivia,Word & Trivia,knowledge_quiz,Knowledge Quiz
+game|puzzle_logic|word_trivia|brain_teaser,game,Game,puzzle_logic,Puzzle & Logic,word_trivia,Word & Trivia,brain_teaser,Brain Teaser
+game|puzzle_logic|word_trivia|word_guessing,game,Game,puzzle_logic,Puzzle & Logic,word_trivia,Word & Trivia,word_guessing,Word Guessing
+game|puzzle_logic|word_trivia|word_search,game,Game,puzzle_logic,Puzzle & Logic,word_trivia,Word & Trivia,word_search,Word Search
+game|puzzle_logic|word_trivia|word_connection,game,Game,puzzle_logic,Puzzle & Logic,word_trivia,Word & Trivia,word_connection,Connect Letters to Form Words
+game|puzzle_logic|word_trivia|input_restriction_puzzle,game,Game,puzzle_logic,Puzzle & Logic,word_trivia,Word & Trivia,input_restriction_puzzle,Restricted-Input Puzzle
+game|puzzle_logic|word_trivia|word_semantic_interaction,game,Game,puzzle_logic,Puzzle & Logic,word_trivia,Word & Trivia,word_semantic_interaction,Semantic Word Interaction
+game|puzzle_logic|word_trivia|constraint_seating,game,Game,puzzle_logic,Puzzle & Logic,word_trivia,Word & Trivia,constraint_seating,Constraint-Based Seating
+game|puzzle_logic|spatial_puzzle|unknown,game,Game,puzzle_logic,Puzzle & Logic,spatial_puzzle,Spatial Puzzle,unknown,Unknown
+game|puzzle_logic|spatial_puzzle|jigsaw_puzzle,game,Game,puzzle_logic,Puzzle & Logic,spatial_puzzle,Spatial Puzzle,jigsaw_puzzle,Jigsaw Puzzle
+game|puzzle_logic|spatial_puzzle|klotski_puzzle,game,Game,puzzle_logic,Puzzle & Logic,spatial_puzzle,Spatial Puzzle,klotski_puzzle,Klotski / Sliding-Block Puzzle
+game|puzzle_logic|spatial_puzzle|draw_protection,game,Game,puzzle_logic,Puzzle & Logic,spatial_puzzle,Spatial Puzzle,draw_protection,Draw to Protect
+game|puzzle_logic|spatial_puzzle|hanoi_tower,game,Game,puzzle_logic,Puzzle & Logic,spatial_puzzle,Spatial Puzzle,hanoi_tower,Tower of Hanoi
+game|puzzle_logic|spatial_puzzle|rubiks_cube,game,Game,puzzle_logic,Puzzle & Logic,spatial_puzzle,Spatial Puzzle,rubiks_cube,Rubik's Cube
+game|puzzle_logic|spatial_puzzle|pose_matching,game,Game,puzzle_logic,Puzzle & Logic,spatial_puzzle,Spatial Puzzle,pose_matching,Pose Matching
+game|puzzle_logic|spatial_puzzle|minesweeper,game,Game,puzzle_logic,Puzzle & Logic,spatial_puzzle,Spatial Puzzle,minesweeper,Minesweeper
+game|puzzle_logic|spatial_puzzle|fold_angle_alignment,game,Game,puzzle_logic,Puzzle & Logic,spatial_puzzle,Spatial Puzzle,fold_angle_alignment,Fold-Angle Alignment
+game|puzzle_logic|spatial_puzzle|limited_slot_matching,game,Game,puzzle_logic,Puzzle & Logic,spatial_puzzle,Spatial Puzzle,limited_slot_matching,Limited-Slot Matching
+game|puzzle_logic|visual_inspection|unknown,game,Game,puzzle_logic,Puzzle & Logic,visual_inspection,Visual Inspection,unknown,Unknown
+game|puzzle_logic|visual_inspection|hidden_object,game,Game,puzzle_logic,Puzzle & Logic,visual_inspection,Visual Inspection,hidden_object,Hidden Object
+game|puzzle_logic|visual_inspection|spot_the_difference,game,Game,puzzle_logic,Puzzle & Logic,visual_inspection,Visual Inspection,spot_the_difference,Spot the Difference
+game|puzzle_logic|visual_inspection|inspect_and_judge,game,Game,puzzle_logic,Puzzle & Logic,visual_inspection,Visual Inspection,inspect_and_judge,Inspect and Decide
+game|puzzle_logic|visual_inspection|color_matching,game,Game,puzzle_logic,Puzzle & Logic,visual_inspection,Visual Inspection,color_matching,Color Matching
+game|puzzle_logic|visual_inspection|shell_game_tracking,game,Game,puzzle_logic,Puzzle & Logic,visual_inspection,Visual Inspection,shell_game_tracking,Shell Game Tracking
+game|puzzle_logic|visual_inspection|color_sorting,game,Game,puzzle_logic,Puzzle & Logic,visual_inspection,Visual Inspection,color_sorting,Color Sorting
+game|puzzle_logic|math_puzzle|unknown,game,Game,puzzle_logic,Puzzle & Logic,math_puzzle,Math Puzzle,unknown,Unknown
+game|puzzle_logic|math_puzzle|target_sum,game,Game,puzzle_logic,Puzzle & Logic,math_puzzle,Math Puzzle,target_sum,Target Sum
+game|puzzle_logic|memory_game|unknown,game,Game,puzzle_logic,Puzzle & Logic,memory_game,Memory Game,unknown,Unknown
+game|puzzle_logic|memory_game|position_memory,game,Game,puzzle_logic,Puzzle & Logic,memory_game,Memory Game,position_memory,Position Memory
+game|puzzle_logic|memory_game|memory_pair_matching,game,Game,puzzle_logic,Puzzle & Logic,memory_game,Memory Game,memory_pair_matching,Memory Pair Matching
+game|puzzle_logic|multi_stage_challenge|unknown,game,Game,puzzle_logic,Puzzle & Logic,multi_stage_challenge,Multi-Stage Challenge,unknown,Unknown
+game|puzzle_logic|multi_stage_challenge|multi_stage_challenge,game,Game,puzzle_logic,Puzzle & Logic,multi_stage_challenge,Multi-Stage Challenge,multi_stage_challenge,Multi-Stage Challenge
+game|strategy_tactics|unknown|unknown,game,Game,strategy_tactics,Strategy & Tactics,unknown,Unknown,unknown,Unknown
+game|strategy_tactics|board_game|unknown,game,Game,strategy_tactics,Strategy & Tactics,board_game,Board Game,unknown,Unknown
+game|strategy_tactics|board_game|tic_tac_toe,game,Game,strategy_tactics,Strategy & Tactics,board_game,Board Game,tic_tac_toe,Tic-Tac-Toe
+game|strategy_tactics|board_game|gomoku,game,Game,strategy_tactics,Strategy & Tactics,board_game,Board Game,gomoku,Gomoku
+game|strategy_tactics|board_game|chess,game,Game,strategy_tactics,Strategy & Tactics,board_game,Board Game,chess,Chess
+game|strategy_tactics|board_game|cat_and_mouse,game,Game,strategy_tactics,Strategy & Tactics,board_game,Board Game,cat_and_mouse,Trap the Cat
+game|strategy_tactics|board_game|block_and_advance,game,Game,strategy_tactics,Strategy & Tactics,board_game,Board Game,block_and_advance,Quoridor / Block and Advance
+game|strategy_tactics|board_game|checkers,game,Game,strategy_tactics,Strategy & Tactics,board_game,Board Game,checkers,Checkers
+game|strategy_tactics|board_game|connect_four,game,Game,strategy_tactics,Strategy & Tactics,board_game,Board Game,connect_four,Connect Four
+game|strategy_tactics|board_game|dots_and_boxes,game,Game,strategy_tactics,Strategy & Tactics,board_game,Board Game,dots_and_boxes,Dots and Boxes
+game|strategy_tactics|board_game|hex,game,Game,strategy_tactics,Strategy & Tactics,board_game,Board Game,hex,Hex
+game|strategy_tactics|board_game|reversi,game,Game,strategy_tactics,Strategy & Tactics,board_game,Board Game,reversi,Reversi
+game|strategy_tactics|math_game|unknown,game,Game,strategy_tactics,Strategy & Tactics,math_game,Math Game,unknown,Unknown
+game|strategy_tactics|math_game|nim_game,game,Game,strategy_tactics,Strategy & Tactics,math_game,Math Game,nim_game,Nim Game
+game|strategy_tactics|identity_deduction|unknown,game,Game,strategy_tactics,Strategy & Tactics,identity_deduction,Identity Deduction,unknown,Unknown
+game|strategy_tactics|identity_deduction|solo_werewolf,game,Game,strategy_tactics,Strategy & Tactics,identity_deduction,Identity Deduction,solo_werewolf,Single-Player Werewolf / Social Deduction
+game|strategy_tactics|card_battle|unknown,game,Game,strategy_tactics,Strategy & Tactics,card_battle,Card Battle,unknown,Unknown
+game|strategy_tactics|card_battle|poker_hand_building,game,Game,strategy_tactics,Strategy & Tactics,card_battle,Card Battle,poker_hand_building,Poker Hand Building
+game|strategy_tactics|card_battle|uno,game,Game,strategy_tactics,Strategy & Tactics,card_battle,Card Battle,uno,UNO
+game|strategy_tactics|tower_defense|unknown,game,Game,strategy_tactics,Strategy & Tactics,tower_defense,Tower Defense,unknown,Unknown
+game|strategy_tactics|tower_defense|fixed_path_td,game,Game,strategy_tactics,Strategy & Tactics,tower_defense,Tower Defense,fixed_path_td,Fixed-Path Tower Defense
+game|strategy_tactics|tower_defense|unit_deployment_td,game,Game,strategy_tactics,Strategy & Tactics,tower_defense,Tower Defense,unit_deployment_td,Unit-Deployment Tower Defense
+game|strategy_tactics|luck_game|unknown,game,Game,strategy_tactics,Strategy & Tactics,luck_game,Luck Game,unknown,Unknown
+game|strategy_tactics|luck_game|rock_paper_scissors,game,Game,strategy_tactics,Strategy & Tactics,luck_game,Luck Game,rock_paper_scissors,Rock Paper Scissors
+game|incremental_idle|unknown|unknown,game,Game,incremental_idle,Incremental & Idle,unknown,Unknown,unknown,Unknown
+game|incremental_idle|trading|unknown,game,Game,incremental_idle,Incremental & Idle,trading,Trading,unknown,Unknown
+game|incremental_idle|trading|trading,game,Game,incremental_idle,Incremental & Idle,trading,Trading,trading,Item Trading
+game|incremental_idle|clicker_upgrade|unknown,game,Game,incremental_idle,Incremental & Idle,clicker_upgrade,Clicker Upgrade,unknown,Unknown
+game|incremental_idle|clicker_upgrade|clicker_upgrade,game,Game,incremental_idle,Incremental & Idle,clicker_upgrade,Clicker Upgrade,clicker_upgrade,Clicker Upgrade
+game|incremental_idle|bump_upgrade|unknown,game,Game,incremental_idle,Incremental & Idle,bump_upgrade,Bump Upgrade,unknown,Unknown
+game|incremental_idle|bump_upgrade|bump_upgrade,game,Game,incremental_idle,Incremental & Idle,bump_upgrade,Bump Upgrade,bump_upgrade,Collision Upgrade
+game|incremental_idle|loop_enclosure|unknown,game,Game,incremental_idle,Incremental & Idle,loop_enclosure,Loop Enclosure,unknown,Unknown
+game|incremental_idle|loop_enclosure|loop_enclosure,game,Game,incremental_idle,Incremental & Idle,loop_enclosure,Loop Enclosure,loop_enclosure,Loop Enclosure
+game|business_management|unknown|unknown,game,Game,business_management,Business Management,unknown,Unknown,unknown,Unknown
+game|business_management|farming|unknown,game,Game,business_management,Business Management,farming,Farming,unknown,Unknown
+game|business_management|farming|crop_farming,game,Game,business_management,Business Management,farming,Farming,crop_farming,Crop Farming
+game|business_management|farming|livestock_farming,game,Game,business_management,Business Management,farming,Farming,livestock_farming,Livestock Farming
+game|business_management|farming|aquaculture_farming,game,Game,business_management,Business Management,farming,Farming,aquaculture_farming,Aquaculture
+game|business_management|farming|farm_processing,game,Game,business_management,Business Management,farming,Farming,farm_processing,Farm-Product Processing
+game|business_management|restaurant_management|unknown,game,Game,business_management,Business Management,restaurant_management,Restaurant Management,unknown,Unknown
+game|business_management|restaurant_management|fast_food_shop,game,Game,business_management,Business Management,restaurant_management,Restaurant Management,fast_food_shop,Fast-Food Shop
+game|business_management|restaurant_management|beverage_shop,game,Game,business_management,Business Management,restaurant_management,Restaurant Management,beverage_shop,Beverage Shop
+game|business_management|restaurant_management|bakery_shop,game,Game,business_management,Business Management,restaurant_management,Restaurant Management,bakery_shop,Bakery and Dessert Shop
+game|business_management|shop_management|unknown,game,Game,business_management,Business Management,shop_management,Shop Management,unknown,Unknown
+game|business_management|shop_management|supermarket_management,game,Game,business_management,Business Management,shop_management,Shop Management,supermarket_management,Supermarket / Convenience Store
+game|business_management|shop_management|clothing_store_management,game,Game,business_management,Business Management,shop_management,Shop Management,clothing_store_management,Clothing Store
+game|business_management|workplace_management|unknown,game,Game,business_management,Business Management,workplace_management,Workplace Management,unknown,Unknown
+game|business_management|workplace_management|company_management,game,Game,business_management,Business Management,workplace_management,Workplace Management,company_management,Company Management
+game|business_management|workplace_management|factory_management,game,Game,business_management,Business Management,workplace_management,Workplace Management,factory_management,Factory Management
+game|business_management|workplace_management|hotel_management,game,Game,business_management,Business Management,workplace_management,Workplace Management,hotel_management,Hotel Management
+game|business_management|urban_management|unknown,game,Game,business_management,Business Management,urban_management,Urban Management,unknown,Unknown
+game|business_management|urban_management|urban_management,game,Game,business_management,Business Management,urban_management,Urban Management,urban_management,Urban Development Management
+game|collection_merge|unknown|unknown,game,Game,collection_merge,Collection & Merge,unknown,Unknown,unknown,Unknown
+game|collection_merge|merge_eliminate|unknown,game,Game,collection_merge,Collection & Merge,merge_eliminate,Merge & Eliminate,unknown,Unknown
+game|collection_merge|merge_eliminate|match_3,game,Game,collection_merge,Collection & Merge,merge_eliminate,Merge & Eliminate,match_3,Match-3
+game|collection_merge|merge_eliminate|2048,game,Game,collection_merge,Collection & Merge,merge_eliminate,Merge & Eliminate,2048,2048
+game|collection_merge|merge_eliminate|tetris,game,Game,collection_merge,Collection & Merge,merge_eliminate,Merge & Eliminate,tetris,Tetris
+game|collection_merge|merge_eliminate|link_matching,game,Game,collection_merge,Collection & Merge,merge_eliminate,Merge & Eliminate,link_matching,Link Matching
+game|collection_merge|merge_eliminate|watermelon_merge,game,Game,collection_merge,Collection & Merge,merge_eliminate,Merge & Eliminate,watermelon_merge,Watermelon Merge
+game|collection_merge|set_collection|unknown,game,Game,collection_merge,Collection & Merge,set_collection,Set Collection,unknown,Unknown
+game|collection_merge|set_collection|color_mixing_collection,game,Game,collection_merge,Collection & Merge,set_collection,Set Collection,color_mixing_collection,Color-Mixing Collection
+game|collection_merge|set_collection|element_mixing_collection,game,Game,collection_merge,Collection & Merge,set_collection,Set Collection,element_mixing_collection,Element-Mixing Collection
+game|collection_merge|set_collection|collection_album,game,Game,collection_merge,Collection & Merge,set_collection,Set Collection,collection_album,Collection Album
+game|collection_merge|gacha_collect|unknown,game,Game,collection_merge,Collection & Merge,gacha_collect,Gacha Collect,unknown,Unknown
+game|collection_merge|gacha_collect|gacha_collection,game,Game,collection_merge,Collection & Merge,gacha_collect,Gacha Collect,gacha_collection,Gacha Collection
+toy_experience|media_viewing|unknown|unknown,toy_experience,Toy & Experience,media_viewing,Media Viewing,unknown,Unknown,unknown,Unknown
+toy_experience|media_viewing|image_text_viewing|unknown,toy_experience,Toy & Experience,media_viewing,Media Viewing,image_text_viewing,Image Text Viewing,unknown,Unknown
+toy_experience|media_viewing|image_text_viewing|image_only,toy_experience,Toy & Experience,media_viewing,Media Viewing,image_text_viewing,Image Text Viewing,image_only,Image Only
+toy_experience|media_viewing|image_text_viewing|text_only,toy_experience,Toy & Experience,media_viewing,Media Viewing,image_text_viewing,Image Text Viewing,text_only,Text Only
+toy_experience|media_viewing|video_viewing|unknown,toy_experience,Toy & Experience,media_viewing,Media Viewing,video_viewing,Video Viewing,unknown,Unknown
+toy_experience|media_viewing|video_viewing|pure_video,toy_experience,Toy & Experience,media_viewing,Media Viewing,video_viewing,Video Viewing,pure_video,Video Only
+toy_experience|media_viewing|video_viewing|interactive_video,toy_experience,Toy & Experience,media_viewing,Media Viewing,video_viewing,Video Viewing,interactive_video,Interactive Video
+toy_experience|media_viewing|video_viewing|video_effects,toy_experience,Toy & Experience,media_viewing,Media Viewing,video_viewing,Video Viewing,video_effects,Video Effects
+toy_experience|media_viewing|video_viewing|fake_live_stream,toy_experience,Toy & Experience,media_viewing,Media Viewing,video_viewing,Video Viewing,fake_live_stream,Fake Livestream
+toy_experience|digital_art|unknown|unknown,toy_experience,Toy & Experience,digital_art,Digital Art,unknown,Unknown,unknown,Unknown
+toy_experience|digital_art|particle_and_fluid_art|unknown,toy_experience,Toy & Experience,digital_art,Digital Art,particle_and_fluid_art,Particle & Fluid Art,unknown,Unknown
+toy_experience|digital_art|particle_and_fluid_art|particles,toy_experience,Toy & Experience,digital_art,Digital Art,particle_and_fluid_art,Particle & Fluid Art,particles,Particle Interaction
+toy_experience|digital_art|particle_and_fluid_art|fluid_interaction,toy_experience,Toy & Experience,digital_art,Digital Art,particle_and_fluid_art,Particle & Fluid Art,fluid_interaction,Fluid Interaction
+toy_experience|digital_art|abstract_visual_interaction|unknown,toy_experience,Toy & Experience,digital_art,Digital Art,abstract_visual_interaction,Abstract Visual Interaction,unknown,Unknown
+toy_experience|digital_art|abstract_visual_interaction|abstract_visual_interaction,toy_experience,Toy & Experience,digital_art,Digital Art,abstract_visual_interaction,Abstract Visual Interaction,abstract_visual_interaction,Abstract Visual Interaction
+toy_experience|digital_art|ambient_environment|unknown,toy_experience,Toy & Experience,digital_art,Digital Art,ambient_environment,Ambient Environment,unknown,Unknown
+toy_experience|digital_art|ambient_environment|ambient_environment,toy_experience,Toy & Experience,digital_art,Digital Art,ambient_environment,Ambient Environment,ambient_environment,Ambient Environment
+toy_experience|digital_art|ambient_environment|artistic_hourglass,toy_experience,Toy & Experience,digital_art,Digital Art,ambient_environment,Ambient Environment,artistic_hourglass,Artistic Hourglass
+toy_experience|reactive_play|unknown|unknown,toy_experience,Toy & Experience,reactive_play,Reactive Play,unknown,Unknown,unknown,Unknown
+toy_experience|reactive_play|physics_deform|unknown,toy_experience,Toy & Experience,reactive_play,Reactive Play,physics_deform,Physics Deform,unknown,Unknown
+toy_experience|reactive_play|physics_deform|photo_effects,toy_experience,Toy & Experience,reactive_play,Reactive Play,physics_deform,Physics Deform,photo_effects,Image Effects
+toy_experience|reactive_play|physics_deform|slime,toy_experience,Toy & Experience,reactive_play,Reactive Play,physics_deform,Physics Deform,slime,Slime Interaction
+toy_experience|reactive_play|physics_deform|portrait_transform,toy_experience,Toy & Experience,reactive_play,Reactive Play,physics_deform,Physics Deform,portrait_transform,Portrait Transformation
+toy_experience|reactive_play|physics_deform|body_care_interaction,toy_experience,Toy & Experience,reactive_play,Reactive Play,physics_deform,Physics Deform,body_care_interaction,Body-Care Interaction
+toy_experience|reactive_play|physics_deform|stickman_deformation,toy_experience,Toy & Experience,reactive_play,Reactive Play,physics_deform,Physics Deform,stickman_deformation,Stickman Deformation
+toy_experience|reactive_play|physics_deform|grid_deformation,toy_experience,Toy & Experience,reactive_play,Reactive Play,physics_deform,Physics Deform,grid_deformation,Grid Deformation
+toy_experience|reactive_play|physics_deform|shape_splitting,toy_experience,Toy & Experience,reactive_play,Reactive Play,physics_deform,Physics Deform,shape_splitting,Shape Splitting
+toy_experience|reactive_play|physics_deform|page_deformation,toy_experience,Toy & Experience,reactive_play,Reactive Play,physics_deform,Physics Deform,page_deformation,Page Deformation
+toy_experience|reactive_play|sensor_play|unknown,toy_experience,Toy & Experience,reactive_play,Reactive Play,sensor_play,Sensor Play,unknown,Unknown
+toy_experience|reactive_play|sensor_play|face_filter_play,toy_experience,Toy & Experience,reactive_play,Reactive Play,sensor_play,Sensor Play,face_filter_play,Face Filter
+toy_experience|reactive_play|sensor_play|breath_interaction,toy_experience,Toy & Experience,reactive_play,Reactive Play,sensor_play,Sensor Play,breath_interaction,Breath Interaction
+toy_experience|reactive_play|sensor_play|gravity_sensor_play,toy_experience,Toy & Experience,reactive_play,Reactive Play,sensor_play,Sensor Play,gravity_sensor_play,Motion-Sensor Play
+toy_experience|reactive_play|asmr_relaxation|unknown,toy_experience,Toy & Experience,reactive_play,Reactive Play,asmr_relaxation,ASMR Relaxation,unknown,Unknown
+toy_experience|reactive_play|asmr_relaxation|cleaning,toy_experience,Toy & Experience,reactive_play,Reactive Play,asmr_relaxation,ASMR Relaxation,cleaning,Cleaning
+toy_experience|reactive_play|asmr_relaxation|toy_asmr,toy_experience,Toy & Experience,reactive_play,Reactive Play,asmr_relaxation,ASMR Relaxation,toy_asmr,ASMR Toy
+toy_experience|reactive_play|asmr_relaxation|cutting,toy_experience,Toy & Experience,reactive_play,Reactive Play,asmr_relaxation,ASMR Relaxation,cutting,Cutting
+toy_experience|reactive_play|counter|unknown,toy_experience,Toy & Experience,reactive_play,Reactive Play,counter,Counter,unknown,Unknown
+toy_experience|reactive_play|counter|tap_counter,toy_experience,Toy & Experience,reactive_play,Reactive Play,counter,Counter,tap_counter,Tap Counter
+toy_experience|reactive_play|counter|button_tap_counter,toy_experience,Toy & Experience,reactive_play,Reactive Play,counter,Counter,button_tap_counter,Tap-to-Clear Counter
+toy_experience|reactive_play|counter|hold_counter,toy_experience,Toy & Experience,reactive_play,Reactive Play,counter,Counter,hold_counter,Hold Counter
+toy_experience|reactive_play|state_accumulation|unknown,toy_experience,Toy & Experience,reactive_play,Reactive Play,state_accumulation,State Accumulation,unknown,Unknown
+toy_experience|reactive_play|state_accumulation|breath_hold_challenge,toy_experience,Toy & Experience,reactive_play,Reactive Play,state_accumulation,State Accumulation,breath_hold_challenge,Breath-Holding Challenge
+toy_experience|reactive_play|state_accumulation|emotion_accumulation,toy_experience,Toy & Experience,reactive_play,Reactive Play,state_accumulation,State Accumulation,emotion_accumulation,Emotion Accumulation
+toy_experience|reactive_play|state_switch|unknown,toy_experience,Toy & Experience,reactive_play,Reactive Play,state_switch,State Switch,unknown,Unknown
+toy_experience|reactive_play|state_switch|action_switch,toy_experience,Toy & Experience,reactive_play,Reactive Play,state_switch,State Switch,action_switch,Action Switching
+toy_experience|reactive_play|state_switch|voice_switch,toy_experience,Toy & Experience,reactive_play,Reactive Play,state_switch,State Switch,voice_switch,Voice Switching
+toy_experience|reactive_play|state_switch|form_switch,toy_experience,Toy & Experience,reactive_play,Reactive Play,state_switch,State Switch,form_switch,Form Switching
+toy_experience|reactive_play|state_switch|tap_reaction,toy_experience,Toy & Experience,reactive_play,Reactive Play,state_switch,State Switch,tap_reaction,Tap Reaction
+toy_experience|reactive_play|state_switch|environment_switch,toy_experience,Toy & Experience,reactive_play,Reactive Play,state_switch,State Switch,environment_switch,Environment Switching
+toy_experience|surprise_reveal|unknown|unknown,toy_experience,Toy & Experience,surprise_reveal,Surprise & Reveal,unknown,Unknown,unknown,Unknown
+toy_experience|surprise_reveal|gradual_reveal|unknown,toy_experience,Toy & Experience,surprise_reveal,Surprise & Reveal,gradual_reveal,Gradual Reveal,unknown,Unknown
+toy_experience|surprise_reveal|gradual_reveal|tap_to_reveal,toy_experience,Toy & Experience,surprise_reveal,Surprise & Reveal,gradual_reveal,Gradual Reveal,tap_to_reveal,Tap to Reveal
+toy_experience|surprise_reveal|gradual_reveal|scratch_reveal,toy_experience,Toy & Experience,surprise_reveal,Surprise & Reveal,gradual_reveal,Gradual Reveal,scratch_reveal,Scratch to Reveal
+toy_experience|surprise_reveal|jump_scare|unknown,toy_experience,Toy & Experience,surprise_reveal,Surprise & Reveal,jump_scare,Jump Scare,unknown,Unknown
+toy_experience|surprise_reveal|jump_scare|jumpscare,toy_experience,Toy & Experience,surprise_reveal,Surprise & Reveal,jump_scare,Jump Scare,jumpscare,Jump Scare
+toy_experience|surprise_reveal|blind_box|unknown,toy_experience,Toy & Experience,surprise_reveal,Surprise & Reveal,blind_box,Blind Box,unknown,Unknown
+toy_experience|surprise_reveal|blind_box|guess_blind_box,toy_experience,Toy & Experience,surprise_reveal,Surprise & Reveal,blind_box,Blind Box,guess_blind_box,Guess the Blind Box
+toy_experience|surprise_reveal|blind_box|random_blind_box,toy_experience,Toy & Experience,surprise_reveal,Surprise & Reveal,blind_box,Blind Box,random_blind_box,Random Blind Box
+toy_experience|surprise_reveal|blind_box|witch_poison,toy_experience,Toy & Experience,surprise_reveal,Surprise & Reveal,blind_box,Blind Box,witch_poison,Witch's Poison
+toy_experience|surprise_reveal|random_gen_reveal|unknown,toy_experience,Toy & Experience,surprise_reveal,Surprise & Reveal,random_gen_reveal,Random Gen Reveal,unknown,Unknown
+toy_experience|surprise_reveal|random_gen_reveal|fortune_reveal,toy_experience,Toy & Experience,surprise_reveal,Surprise & Reveal,random_gen_reveal,Random Gen Reveal,fortune_reveal,Fortune Reveal
+toy_experience|surprise_reveal|random_gen_reveal|tarot_reveal,toy_experience,Toy & Experience,surprise_reveal,Surprise & Reveal,random_gen_reveal,Random Gen Reveal,tarot_reveal,Tarot Reveal
+toy_experience|surprise_reveal|random_gen_reveal|lottery_reveal,toy_experience,Toy & Experience,surprise_reveal,Surprise & Reveal,random_gen_reveal,Random Gen Reveal,lottery_reveal,Lottery Reveal
+toy_experience|surprise_reveal|random_gen_reveal|random_ball_drop,toy_experience,Toy & Experience,surprise_reveal,Surprise & Reveal,random_gen_reveal,Random Gen Reveal,random_ball_drop,Random Ball Drop
+toy_experience|surprise_reveal|random_gen_reveal|tournament_outcome_prediction,toy_experience,Toy & Experience,surprise_reveal,Surprise & Reveal,random_gen_reveal,Random Gen Reveal,tournament_outcome_prediction,Tournament Outcome Prediction
+toy_experience|choice_test|unknown|unknown,toy_experience,Toy & Experience,choice_test,Choice Test,unknown,Unknown,unknown,Unknown
+toy_experience|choice_test|personal_attribute_test|unknown,toy_experience,Toy & Experience,choice_test,Choice Test,personal_attribute_test,Personal Attribute Test,unknown,Unknown
+toy_experience|choice_test|personal_attribute_test|personality_test,toy_experience,Toy & Experience,choice_test,Choice Test,personal_attribute_test,Personal Attribute Test,personality_test,Personality / Character Test
+toy_experience|choice_test|personal_attribute_test|compatibility_test,toy_experience,Toy & Experience,choice_test,Choice Test,personal_attribute_test,Personal Attribute Test,compatibility_test,Compatibility Test
+toy_experience|choice_test|personal_attribute_test|hobby_test,toy_experience,Toy & Experience,choice_test,Choice Test,personal_attribute_test,Personal Attribute Test,hobby_test,Hobby Test
+toy_experience|choice_test|personal_attribute_test|fashion_test,toy_experience,Toy & Experience,choice_test,Choice Test,personal_attribute_test,Personal Attribute Test,fashion_test,Fashion Test
+toy_experience|choice_test|personal_attribute_test|appearance_test,toy_experience,Toy & Experience,choice_test,Choice Test,personal_attribute_test,Personal Attribute Test,appearance_test,Appearance Test
+toy_experience|choice_test|personal_attribute_test|age_guessing,toy_experience,Toy & Experience,choice_test,Choice Test,personal_attribute_test,Personal Attribute Test,age_guessing,Age Guessing
+toy_experience|choice_test|personal_attribute_test|name_guessing,toy_experience,Toy & Experience,choice_test,Choice Test,personal_attribute_test,Personal Attribute Test,name_guessing,Name Guessing
+toy_experience|choice_test|preference_choice|unknown,toy_experience,Toy & Experience,choice_test,Choice Test,preference_choice,Preference Choice,unknown,Unknown
+toy_experience|choice_test|preference_choice|image_swipe,toy_experience,Toy & Experience,choice_test,Choice Test,preference_choice,Preference Choice,image_swipe,Image Swiping
+toy_experience|choice_test|preference_choice|kiss_or_kill,toy_experience,Toy & Experience,choice_test,Choice Test,preference_choice,Preference Choice,kiss_or_kill,Preference Choice
+toy_experience|choice_test|preference_choice|composite_choice,toy_experience,Toy & Experience,choice_test,Choice Test,preference_choice,Preference Choice,composite_choice,Composite Choice
+toy_experience|choice_test|preference_choice|tier_list_ranking,toy_experience,Toy & Experience,choice_test,Choice Test,preference_choice,Preference Choice,tier_list_ranking,Tier List Ranking
+toy_experience|choice_test|vote|unknown,toy_experience,Toy & Experience,choice_test,Choice Test,vote,Vote,unknown,Unknown
+toy_experience|choice_test|vote|local_vote,toy_experience,Toy & Experience,choice_test,Choice Test,vote,Vote,local_vote,Local Vote
+toy_experience|choice_test|vote|online_vote,toy_experience,Toy & Experience,choice_test,Choice Test,vote,Vote,online_vote,Online Vote
+toy_experience|narrative_dialogue|unknown|unknown,toy_experience,Toy & Experience,narrative_dialogue,Narrative & Dialogue,unknown,Unknown,unknown,Unknown
+toy_experience|narrative_dialogue|choice_narrative|unknown,toy_experience,Toy & Experience,narrative_dialogue,Narrative & Dialogue,choice_narrative,Choice Narrative,unknown,Unknown
+toy_experience|narrative_dialogue|choice_narrative|choice_narrative,toy_experience,Toy & Experience,narrative_dialogue,Narrative & Dialogue,choice_narrative,Choice Narrative,choice_narrative,Choice Narrative
+toy_experience|narrative_dialogue|linear_narrative|unknown,toy_experience,Toy & Experience,narrative_dialogue,Narrative & Dialogue,linear_narrative,Linear Narrative,unknown,Unknown
+toy_experience|narrative_dialogue|linear_narrative|interaction_driven_story,toy_experience,Toy & Experience,narrative_dialogue,Narrative & Dialogue,linear_narrative,Linear Narrative,interaction_driven_story,Interaction-Driven Story
+toy_experience|narrative_dialogue|visual_novel|unknown,toy_experience,Toy & Experience,narrative_dialogue,Narrative & Dialogue,visual_novel,Visual Novel,unknown,Unknown
+toy_experience|narrative_dialogue|visual_novel|visual_novel,toy_experience,Toy & Experience,narrative_dialogue,Narrative & Dialogue,visual_novel,Visual Novel,visual_novel,Visual Novel
+toy_experience|narrative_dialogue|role_playing|unknown,toy_experience,Toy & Experience,narrative_dialogue,Narrative & Dialogue,role_playing,Role Playing,unknown,Unknown
+toy_experience|narrative_dialogue|role_playing|virtual_chat,toy_experience,Toy & Experience,narrative_dialogue,Narrative & Dialogue,role_playing,Role Playing,virtual_chat,Virtual Chat
+toy_experience|simulation_nurture|unknown|unknown,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,unknown,Unknown,unknown,Unknown
+toy_experience|simulation_nurture|life_nurture|unknown,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,life_nurture,Life Nurture,unknown,Unknown
+toy_experience|simulation_nurture|life_nurture|pet_nurture,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,life_nurture,Life Nurture,pet_nurture,Pet Nurturing
+toy_experience|simulation_nurture|life_nurture|baby_care,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,life_nurture,Life Nurture,baby_care,Baby Care
+toy_experience|simulation_nurture|life_nurture|life_simulation,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,life_nurture,Life Nurture,life_simulation,Life Simulation
+toy_experience|simulation_nurture|life_nurture|plant_nurture,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,life_nurture,Life Nurture,plant_nurture,Plant Nurturing
+toy_experience|simulation_nurture|device_simulation|unknown,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,device_simulation,Device Simulation,unknown,Unknown
+toy_experience|simulation_nurture|device_simulation|app_collection,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,device_simulation,Device Simulation,app_collection,App Collection
+toy_experience|simulation_nurture|device_simulation|password_guess,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,device_simulation,Device Simulation,password_guess,Password Guessing
+toy_experience|simulation_nurture|device_simulation|media_app_simulator,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,device_simulation,Device Simulation,media_app_simulator,Image / Video App Simulator
+toy_experience|simulation_nurture|device_simulation|mobile_game_simulator,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,device_simulation,Device Simulation,mobile_game_simulator,Mobile Game Simulator
+toy_experience|simulation_nurture|device_simulation|computer_simulator,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,device_simulation,Device Simulation,computer_simulator,Computer Simulator
+toy_experience|simulation_nurture|device_simulation|elderly_phone_simulator,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,device_simulation,Device Simulation,elderly_phone_simulator,Senior Phone Simulator
+toy_experience|simulation_nurture|device_simulation|tablet_simulator,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,device_simulation,Device Simulation,tablet_simulator,Tablet Simulator
+toy_experience|simulation_nurture|device_simulation|game_console_simulator,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,device_simulation,Device Simulation,game_console_simulator,Game Console Simulator
+toy_experience|simulation_nurture|device_simulation|appliance_simulator,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,device_simulation,Device Simulation,appliance_simulator,Smart Appliance Simulator
+toy_experience|simulation_nurture|device_simulation|flashlight_simulator,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,device_simulation,Device Simulation,flashlight_simulator,Flashlight Simulator
+toy_experience|simulation_nurture|app_emulation|unknown,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,app_emulation,App Emulation,unknown,Unknown
+toy_experience|simulation_nurture|app_emulation|youtube_emulator,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,app_emulation,App Emulation,youtube_emulator,YouTube
+toy_experience|simulation_nurture|app_emulation|tiktok_emulator,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,app_emulation,App Emulation,tiktok_emulator,TikTok
+toy_experience|simulation_nurture|app_emulation|google_emulator,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,app_emulation,App Emulation,google_emulator,Google
+toy_experience|simulation_nurture|app_emulation|instagram_emulator,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,app_emulation,App Emulation,instagram_emulator,Instagram
+toy_experience|simulation_nurture|app_emulation|roblox_emulator,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,app_emulation,App Emulation,roblox_emulator,Roblox
+toy_experience|simulation_nurture|app_emulation|live_stream_simulator,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,app_emulation,App Emulation,live_stream_simulator,Livestream Simulator
+toy_experience|simulation_nurture|profession_simulation|unknown,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,profession_simulation,Profession Simulation,unknown,Unknown
+toy_experience|simulation_nurture|profession_simulation|healthcare_simulation,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,profession_simulation,Profession Simulation,healthcare_simulation,Healthcare Simulation
+toy_experience|simulation_nurture|profession_simulation|teacher_simulation,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,profession_simulation,Profession Simulation,teacher_simulation,Teacher Simulation
+toy_experience|simulation_nurture|profession_simulation|repair_simulation,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,profession_simulation,Profession Simulation,repair_simulation,Repair Worker Simulation
+toy_experience|simulation_nurture|profession_simulation|cashier_simulation,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,profession_simulation,Profession Simulation,cashier_simulation,Cashier Simulation
+toy_experience|simulation_nurture|profession_simulation|florist_simulation,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,profession_simulation,Profession Simulation,florist_simulation,Florist Simulation
+toy_experience|simulation_nurture|profession_simulation|cinema_projection_simulation,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,profession_simulation,Profession Simulation,cinema_projection_simulation,Cinema Projectionist Simulation
+toy_experience|simulation_nurture|daily_activity_simulation|unknown,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,daily_activity_simulation,Daily Activity Simulation,unknown,Unknown
+toy_experience|simulation_nurture|daily_activity_simulation|drink_making,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,daily_activity_simulation,Daily Activity Simulation,drink_making,Drink Making
+toy_experience|simulation_nurture|daily_activity_simulation|home_cooking,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,daily_activity_simulation,Daily Activity Simulation,home_cooking,Home Cooking
+toy_experience|simulation_nurture|daily_activity_simulation|baking,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,daily_activity_simulation,Daily Activity Simulation,baking,Baking
+toy_experience|simulation_nurture|daily_activity_simulation|house_cleaning,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,daily_activity_simulation,Daily Activity Simulation,house_cleaning,Household Cleaning
+toy_experience|simulation_nurture|daily_activity_simulation|room_organizing,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,daily_activity_simulation,Daily Activity Simulation,room_organizing,Organizing and Storage
+toy_experience|simulation_nurture|daily_activity_simulation|pet_daily_care,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,daily_activity_simulation,Daily Activity Simulation,pet_daily_care,Daily Pet Care
+toy_experience|simulation_nurture|daily_activity_simulation|mock_shopping,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,daily_activity_simulation,Daily Activity Simulation,mock_shopping,Mock Shopping
+toy_experience|simulation_nurture|daily_activity_simulation|eating_simulation,toy_experience,Toy & Experience,simulation_nurture,Simulation & Nurture,daily_activity_simulation,Daily Activity Simulation,eating_simulation,Eating Simulation
+toy_experience|sandbox_exploration|unknown|unknown,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,unknown,Unknown,unknown,Unknown
+toy_experience|sandbox_exploration|open_building|unknown,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,open_building,Open Building,unknown,Unknown
+toy_experience|sandbox_exploration|open_building|minecraft,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,open_building,Open Building,minecraft,Minecraft Building
+toy_experience|sandbox_exploration|open_building|terrain_editing,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,open_building,Open Building,terrain_editing,Terrain Editing
+toy_experience|sandbox_exploration|open_building|roller_coaster_building,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,open_building,Open Building,roller_coaster_building,Roller-Coaster Building
+toy_experience|sandbox_exploration|open_building|road_track_building,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,open_building,Open Building,road_track_building,Road and Track Building
+toy_experience|sandbox_exploration|free_explore|unknown,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,free_explore,Free Explore,unknown,Unknown
+toy_experience|sandbox_exploration|free_explore|free_exploration,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,free_explore,Free Explore,free_exploration,Free Exploration
+toy_experience|sandbox_exploration|object_sandbox|unknown,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,object_sandbox,Object Sandbox,unknown,Unknown
+toy_experience|sandbox_exploration|object_sandbox|object_sandbox,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,object_sandbox,Object Sandbox,object_sandbox,Object Sandbox
+toy_experience|sandbox_exploration|character_sandbox|unknown,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,character_sandbox,Character Sandbox,unknown,Unknown
+toy_experience|sandbox_exploration|character_sandbox|stickman_sandbox,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,character_sandbox,Character Sandbox,stickman_sandbox,Stickman Sandbox
+toy_experience|sandbox_exploration|character_sandbox|doll_sandbox,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,character_sandbox,Character Sandbox,doll_sandbox,Doll Sandbox
+toy_experience|sandbox_exploration|ecosystem_sandbox|unknown,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,ecosystem_sandbox,Ecosystem Sandbox,unknown,Unknown
+toy_experience|sandbox_exploration|ecosystem_sandbox|nature_sandbox,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,ecosystem_sandbox,Ecosystem Sandbox,nature_sandbox,Nature Sandbox
+toy_experience|sandbox_exploration|ecosystem_sandbox|town_sandbox,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,ecosystem_sandbox,Ecosystem Sandbox,town_sandbox,Town Sandbox
+toy_experience|sandbox_exploration|combat_sandbox|unknown,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,combat_sandbox,Combat Sandbox,unknown,Unknown
+toy_experience|sandbox_exploration|combat_sandbox|nature_combat,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,combat_sandbox,Combat Sandbox,nature_combat,Nature Combat
+toy_experience|sandbox_exploration|combat_sandbox|zombie_combat,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,combat_sandbox,Combat Sandbox,zombie_combat,Zombie Combat
+toy_experience|sandbox_exploration|combat_sandbox|cops_and_robbers,toy_experience,Toy & Experience,sandbox_exploration,Sandbox & Exploration,combat_sandbox,Combat Sandbox,cops_and_robbers,Cops and Robbers
+toy_experience|appearance_and_decoration|unknown|unknown,toy_experience,Toy & Experience,appearance_and_decoration,Appearance & Decoration,unknown,Unknown,unknown,Unknown
+toy_experience|appearance_and_decoration|avatar_creation|unknown,toy_experience,Toy & Experience,appearance_and_decoration,Appearance & Decoration,avatar_creation,Avatar Creation,unknown,Unknown
+toy_experience|appearance_and_decoration|avatar_creation|face_customization,toy_experience,Toy & Experience,appearance_and_decoration,Appearance & Decoration,avatar_creation,Avatar Creation,face_customization,Face Customization
+toy_experience|appearance_and_decoration|avatar_creation|character_creator,toy_experience,Toy & Experience,appearance_and_decoration,Appearance & Decoration,avatar_creation,Avatar Creation,character_creator,Character Creator
+toy_experience|appearance_and_decoration|character_styling|unknown,toy_experience,Toy & Experience,appearance_and_decoration,Appearance & Decoration,character_styling,Character Styling,unknown,Unknown
+toy_experience|appearance_and_decoration|character_styling|avatar_dress_up,toy_experience,Toy & Experience,appearance_and_decoration,Appearance & Decoration,character_styling,Character Styling,avatar_dress_up,Avatar Dress-Up
+toy_experience|appearance_and_decoration|character_styling|hair_styling,toy_experience,Toy & Experience,appearance_and_decoration,Appearance & Decoration,character_styling,Character Styling,hair_styling,Hair Styling
+toy_experience|appearance_and_decoration|character_styling|makeup,toy_experience,Toy & Experience,appearance_and_decoration,Appearance & Decoration,character_styling,Character Styling,makeup,Makeup
+toy_experience|appearance_and_decoration|character_styling|nail_art,toy_experience,Toy & Experience,appearance_and_decoration,Appearance & Decoration,character_styling,Character Styling,nail_art,Nail Art
+toy_experience|appearance_and_decoration|character_styling|doll_dress_up,toy_experience,Toy & Experience,appearance_and_decoration,Appearance & Decoration,character_styling,Character Styling,doll_dress_up,Doll Dress-Up
+toy_experience|appearance_and_decoration|character_styling|pet_dress_up,toy_experience,Toy & Experience,appearance_and_decoration,Appearance & Decoration,character_styling,Character Styling,pet_dress_up,Pet Dress-Up
+toy_experience|appearance_and_decoration|space_decoration|unknown,toy_experience,Toy & Experience,appearance_and_decoration,Appearance & Decoration,space_decoration,Space Decoration,unknown,Unknown
+toy_experience|appearance_and_decoration|space_decoration|room_customization,toy_experience,Toy & Experience,appearance_and_decoration,Appearance & Decoration,space_decoration,Space Decoration,room_customization,Room Decoration
+toy_experience|creative_expression|unknown|unknown,toy_experience,Toy & Experience,creative_expression,Creative Expression,unknown,Unknown,unknown,Unknown
+toy_experience|creative_expression|drawing_creation|unknown,toy_experience,Toy & Experience,creative_expression,Creative Expression,drawing_creation,Drawing Creation,unknown,Unknown
+toy_experience|creative_expression|drawing_creation|drawing,toy_experience,Toy & Experience,creative_expression,Creative Expression,drawing_creation,Drawing Creation,drawing,Free Drawing
+toy_experience|creative_expression|drawing_creation|draw_to_facial_animation,toy_experience,Toy & Experience,creative_expression,Creative Expression,drawing_creation,Drawing Creation,draw_to_facial_animation,Facial Animation
+toy_experience|creative_expression|drawing_creation|draw_to_body_animation,toy_experience,Toy & Experience,creative_expression,Creative Expression,drawing_creation,Drawing Creation,draw_to_body_animation,Body Animation
+toy_experience|creative_expression|drawing_creation|precision_drawing,toy_experience,Toy & Experience,creative_expression,Creative Expression,drawing_creation,Drawing Creation,precision_drawing,Precision Drawing
+toy_experience|creative_expression|drawing_creation|drawing_guess,toy_experience,Toy & Experience,creative_expression,Creative Expression,drawing_creation,Drawing Creation,drawing_guess,Drawing Guess
+toy_experience|creative_expression|drawing_creation|sand_drawing,toy_experience,Toy & Experience,creative_expression,Creative Expression,drawing_creation,Drawing Creation,sand_drawing,Sand Drawing
+toy_experience|creative_expression|drawing_creation|symmetry_drawing,toy_experience,Toy & Experience,creative_expression,Creative Expression,drawing_creation,Drawing Creation,symmetry_drawing,Symmetry Drawing
+toy_experience|creative_expression|drawing_creation|shape_optimization,toy_experience,Toy & Experience,creative_expression,Creative Expression,drawing_creation,Drawing Creation,shape_optimization,Shape Optimization
+toy_experience|creative_expression|drawing_creation|shape_composition,toy_experience,Toy & Experience,creative_expression,Creative Expression,drawing_creation,Drawing Creation,shape_composition,Shape Composition
+toy_experience|creative_expression|drawing_creation|color_by_number,toy_experience,Toy & Experience,creative_expression,Creative Expression,drawing_creation,Drawing Creation,color_by_number,Color by Number
+toy_experience|creative_expression|handcrafting|unknown,toy_experience,Toy & Experience,creative_expression,Creative Expression,handcrafting,Handcrafting,unknown,Unknown
+toy_experience|creative_expression|handcrafting|pottery_and_clay,toy_experience,Toy & Experience,creative_expression,Creative Expression,handcrafting,Handcrafting,pottery_and_clay,Pottery and Clay
+toy_experience|creative_expression|handcrafting|carving,toy_experience,Toy & Experience,creative_expression,Creative Expression,handcrafting,Handcrafting,carving,Carving
+toy_experience|creative_expression|handcrafting|paper_craft,toy_experience,Toy & Experience,creative_expression,Creative Expression,handcrafting,Handcrafting,paper_craft,Paper Craft
+toy_experience|creative_expression|handcrafting|collage_decoration,toy_experience,Toy & Experience,creative_expression,Creative Expression,handcrafting,Handcrafting,collage_decoration,Collage Decoration
+toy_experience|creative_expression|handcrafting|jewelry_making,toy_experience,Toy & Experience,creative_expression,Creative Expression,handcrafting,Handcrafting,jewelry_making,Jewelry Making
+toy_experience|creative_expression|handcrafting|textile_craft,toy_experience,Toy & Experience,creative_expression,Creative Expression,handcrafting,Handcrafting,textile_craft,Knitting and Embroidery
+toy_experience|creative_expression|handcrafting|model_building,toy_experience,Toy & Experience,creative_expression,Creative Expression,handcrafting,Handcrafting,model_building,Model Assembly
+toy_experience|creative_expression|music_interaction|unknown,toy_experience,Toy & Experience,creative_expression,Creative Expression,music_interaction,Music Interaction,unknown,Unknown
+toy_experience|creative_expression|music_interaction|instrument_playing,toy_experience,Toy & Experience,creative_expression,Creative Expression,music_interaction,Music Interaction,instrument_playing,Instrument Playing
+toy_experience|creative_expression|music_interaction|sound_playback,toy_experience,Toy & Experience,creative_expression,Creative Expression,music_interaction,Music Interaction,sound_playback,Sound Playback
+toy_experience|creative_expression|music_interaction|beat_making,toy_experience,Toy & Experience,creative_expression,Creative Expression,music_interaction,Music Interaction,beat_making,Beat Making
+toy_experience|creative_expression|music_interaction|music_driven_performance,toy_experience,Toy & Experience,creative_expression,Creative Expression,music_interaction,Music Interaction,music_driven_performance,Music-Driven Performance
+toy_experience|creative_expression|meme_creation|unknown,toy_experience,Toy & Experience,creative_expression,Creative Expression,meme_creation,Meme Creation,unknown,Unknown
+toy_experience|creative_expression|meme_creation|meme_creation,toy_experience,Toy & Experience,creative_expression,Creative Expression,meme_creation,Meme Creation,meme_creation,Meme Creation
+toy_experience|creative_expression|meme_creation|kaomoji_creation,toy_experience,Toy & Experience,creative_expression,Creative Expression,meme_creation,Meme Creation,kaomoji_creation,Kaomoji Creation
+toy_experience|creative_expression|meme_creation|random_copy,toy_experience,Toy & Experience,creative_expression,Creative Expression,meme_creation,Meme Creation,random_copy,Random Generation and Copy
+toy_experience|creative_expression|meme_creation|preset_copy,toy_experience,Toy & Experience,creative_expression,Creative Expression,meme_creation,Meme Creation,preset_copy,Preset Library Copy
+toy_experience|creative_expression|meme_creation|custom_text_copy,toy_experience,Toy & Experience,creative_expression,Creative Expression,meme_creation,Meme Creation,custom_text_copy,Custom Text Creation
+tool|utility_widget|unknown|unknown,tool,Tool,utility_widget,Utility & Widget,unknown,Unknown,unknown,Unknown
+tool|utility_widget|generative_tool|unknown,tool,Tool,utility_widget,Utility & Widget,generative_tool,Generative Tool,unknown,Unknown
+tool|utility_widget|generative_tool|text_to_image,tool,Tool,utility_widget,Utility & Widget,generative_tool,Generative Tool,text_to_image,Text to Image
+tool|utility_widget|generative_tool|ai_writing,tool,Tool,utility_widget,Utility & Widget,generative_tool,Generative Tool,ai_writing,Text Generation
+tool|utility_widget|generative_tool|image_style_transfer,tool,Tool,utility_widget,Utility & Widget,generative_tool,Generative Tool,image_style_transfer,Image Style Transfer
+tool|utility_widget|efficiency_tool|unknown,tool,Tool,utility_widget,Utility & Widget,efficiency_tool,Efficiency Tool,unknown,Unknown
+tool|utility_widget|efficiency_tool|music_player,tool,Tool,utility_widget,Utility & Widget,efficiency_tool,Efficiency Tool,music_player,Music Player
+tool|utility_widget|efficiency_tool|calculation,tool,Tool,utility_widget,Utility & Widget,efficiency_tool,Efficiency Tool,calculation,Calculator
+tool|utility_widget|efficiency_tool|note_taking,tool,Tool,utility_widget,Utility & Widget,efficiency_tool,Efficiency Tool,note_taking,Note Taking
+tool|utility_widget|efficiency_tool|date_countdown,tool,Tool,utility_widget,Utility & Widget,efficiency_tool,Efficiency Tool,date_countdown,Date Countdown
+tool|utility_widget|efficiency_tool|audio_recorder,tool,Tool,utility_widget,Utility & Widget,efficiency_tool,Efficiency Tool,audio_recorder,Audio Recorder
+tool|utility_widget|efficiency_tool|stopwatch,tool,Tool,utility_widget,Utility & Widget,efficiency_tool,Efficiency Tool,stopwatch,Stopwatch
+tool|utility_widget|info_tool|unknown,tool,Tool,utility_widget,Utility & Widget,info_tool,Info Tool,unknown,Unknown
+tool|utility_widget|info_tool|app_link,tool,Tool,utility_widget,Utility & Widget,info_tool,Info Tool,app_link,External App Link
+tool|utility_widget|info_tool|name_lookup,tool,Tool,utility_widget,Utility & Widget,info_tool,Info Tool,name_lookup,Name Lookup
+tool|utility_widget|learning_tool|unknown,tool,Tool,utility_widget,Utility & Widget,learning_tool,Learning Tool,unknown,Unknown
+tool|utility_widget|learning_tool|vocabulary_learning,tool,Tool,utility_widget,Utility & Widget,learning_tool,Learning Tool,vocabulary_learning,Vocabulary Learning
+tool|utility_widget|device_tool|unknown,tool,Tool,utility_widget,Utility & Widget,device_tool,Device Tool,unknown,Unknown
+tool|utility_widget|device_tool|speaker_cleaner,tool,Tool,utility_widget,Utility & Widget,device_tool,Device Tool,speaker_cleaner,Speaker Cleaner
+tool|in_person_social_tool|unknown|unknown,tool,Tool,in_person_social_tool,In-Person Social Tool,unknown,Unknown,unknown,Unknown
+tool|in_person_social_tool|party_game|unknown,tool,Tool,in_person_social_tool,In-Person Social Tool,party_game,Party Game,unknown,Unknown
+tool|in_person_social_tool|party_game|truth_or_dare,tool,Tool,in_person_social_tool,In-Person Social Tool,party_game,Party Game,truth_or_dare,Truth or Dare
+tool|in_person_social_tool|party_game|who_is_the_spy,tool,Tool,in_person_social_tool,In-Person Social Tool,party_game,Party Game,who_is_the_spy,Who Is the Spy
+tool|in_person_social_tool|party_game|offline_werewolf,tool,Tool,in_person_social_tool,In-Person Social Tool,party_game,Party Game,offline_werewolf,Offline Werewolf
+tool|in_person_social_tool|party_game|blind_time_guess,tool,Tool,in_person_social_tool,In-Person Social Tool,party_game,Party Game,blind_time_guess,Blind Time Guess
+tool|in_person_social_tool|random_picker|unknown,tool,Tool,in_person_social_tool,In-Person Social Tool,random_picker,Random Picker,unknown,Unknown
+tool|in_person_social_tool|random_picker|spin_the_wheel,tool,Tool,in_person_social_tool,In-Person Social Tool,random_picker,Random Picker,spin_the_wheel,Spin the Wheel
+tool|in_person_social_tool|random_picker|random_picker,tool,Tool,in_person_social_tool,In-Person Social Tool,random_picker,Random Picker,random_picker,Random Picker
+tool|in_person_social_tool|random_picker|dice_roller,tool,Tool,in_person_social_tool,In-Person Social Tool,random_picker,Random Picker,dice_roller,Dice Roller
+tool|online_social_tool|unknown|unknown,tool,Tool,online_social_tool,Online Social Tool,unknown,Unknown,unknown,Unknown
+tool|online_social_tool|community_wall|unknown,tool,Tool,online_social_tool,Online Social Tool,community_wall,Community Wall,unknown,Unknown
+tool|online_social_tool|community_wall|message_wall,tool,Tool,online_social_tool,Online Social Tool,community_wall,Community Wall,message_wall,Message Wall
+tool|online_social_tool|community_wall|group_chat,tool,Tool,online_social_tool,Online Social Tool,community_wall,Community Wall,group_chat,Group Chat
+tool|online_social_tool|matching|unknown,tool,Tool,online_social_tool,Online Social Tool,matching,Matching,unknown,Unknown
+tool|online_social_tool|matching|online_matching,tool,Tool,online_social_tool,Online Social Tool,matching,Matching,online_matching,Online Matching
+tool|online_social_tool|matching|voice_room,tool,Tool,online_social_tool,Online Social Tool,matching,Matching,voice_room,Voice Room
