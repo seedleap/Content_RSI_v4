@@ -356,9 +356,47 @@ test('prices are summed the same way for the maker and for status, and a shop pr
   assert.equal(priceNote(list()), '')
 })
 
+test('a verified refusal leaves the product available for another tap', async t => {
+  const unsupported = Object.freeze(Object.assign(new Error('old app'), {code:'UNKNOWN_MODULE', submitted:false}))
+  const timeout = Object.assign(new Error('auth'), {code:'TIMEOUT', submitted:false})
+  const {shop, buys} = shopWith([unsupported, timeout, new DockClientError('COMMERCE_UNAVAILABLE', 'no bridge'),
+    new DockClientError('COMMERCE_BINDING_REQUIRED', 'no binding'), 'closed'])
+  t.after(() => shop.destroy())
+  await shop.open()
+  const seen:string[] = []
+  for (const outcome of ['unavailable', 'failed', 'unavailable', 'unavailable', 'cancelled']) {
+    assert.equal(await shop.buy('coin_pouch', (code:string) => seen.push(code)), outcome)
+    assert.deepEqual(shop.snapshot().waiting, {})
+  }
+  assert.equal(buys(), 5)
+  assert.deepEqual(seen, ['UNKNOWN_MODULE', 'TIMEOUT', 'COMMERCE_UNAVAILABLE', 'COMMERCE_BINDING_REQUIRED'])
+})
+
+test('a bridge error code alone or an existing operation cannot rule out an order', async t => {
+  const operation = {operationId:'order', status:'pending'}
+  for (const error of [
+    Object.assign(new Error('after dispatch'), {code:'UNKNOWN_MODULE'}),
+    Object.assign(new Error('after dispatch'), {code:'PURCHASE_NOT_SUBMITTED'}),
+    Object.assign(new Error('after dispatch'), {code:'VERSION_MISMATCH', submitted:true}),
+    Object.assign(new Error('after dispatch'), {code:'COMMERCE_UNAVAILABLE', submitted:'false'}),
+    Object.assign(new Error('recovery'), {code:'UNKNOWN_MODULE', submitted:false, operation}),
+    new DockClientError('PURCHASE_NOT_SUBMITTED', 'server reply', 403, operation),
+    new DockClientError('COMMERCE_BINDING_REQUIRED', 'reload failed', 403),
+  ]) {
+    const {shop, buys} = shopWith([error, 'delivered'])
+    t.after(() => shop.destroy())
+    await shop.open()
+    assert.equal(await shop.buy('coin_pouch'), 'unknown')
+    await shop.refresh(false)
+    assert.equal(await shop.buy('coin_pouch'), 'unknown')
+    assert.equal(buys(), 1)
+  }
+})
+
 test('an unknown result is not retried until the player refreshes, a refused one says so', async () => {
   const lost = new Error('Original commerce document is no longer active')
-  const {shop, buys} = shopWith([lost, new DockClientError('VERSION_MISMATCH', 'old app'), new DockClientError('PURCHASE_NOT_SUBMITTED', 'dialog failed')])
+  const oldApp = Object.assign(new Error('old app'), {code:'VERSION_MISMATCH', submitted:false})
+  const {shop, buys} = shopWith([lost, oldApp, new DockClientError('PURCHASE_NOT_SUBMITTED', 'dialog failed')])
   await shop.open()
   assert.equal(await shop.buy('gold_crown'), 'unknown')
   await shop.refresh(false)
