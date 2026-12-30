@@ -207,25 +207,25 @@ test('立即补位只在本批生效，按实测占用补到 40，仍为未测�
   const f = setup(t,{memory:12})
   f.add(41)
   f.deps.usage = jobs => new Map(jobs.map(j => [j.id,{memoryMB:500,cores:1}]))
-  await f.ticks(15)
+  await f.ticks(10)
   f.machine.freeGB = 16
   await f.tick()
-  assert.equal(f.did('make').length,15)
+  assert.equal(f.did('make').length,10)
   f.store.request({op:'fill',max:40})
   f.machine.load = 19
   await f.tick()
   assert.equal(f.runner.memory.ramp.level,40)
-  assert.equal(f.did('make').length,15,'仍受负载保护')
+  assert.equal(f.did('make').length,10,'仍受负载保护')
   f.machine.load = 2
   f.machine.freeGB = 14
   await f.tick()
-  assert.equal(f.did('make').length,15,'扣掉底线后仍需够一款')
+  assert.equal(f.did('make').length,10,'扣掉底线后仍需够一款')
   f.machine.freeGB = 16
   await f.tick()
   await f.tick(2000)
-  assert.equal(f.did('make').length,16,'还没测到新派作品的占用')
+  assert.equal(f.did('make').length,11,'还没测到新派作品的占用')
   f.restart()
-  await f.ticks(25,30000)
+  await f.ticks(30,30000)
   assert.equal(f.did('make').length,40)
   assert.equal(new Set(f.did('make').map(c => c[3])).size,40)
   assert.equal((await f.status_()).fill,true)
@@ -1680,61 +1680,81 @@ test('stopped making is forgotten once no game is left to try',async t => {
   assert.deepEqual([!!f.runner.memory.waits,f.item(1).state],[true,'live'],'发布不等它')
   f.store.request({op:'drop',item:'0002'})
   await f.ticks(4,16*minute)
-  assert.deepEqual([f.runner.memory.waits,f.runner.memory.ramp.level],[undefined,15])
+  assert.deepEqual([f.runner.memory.waits,f.runner.memory.ramp.level],[undefined,10])
 })
 
-test('a batch opens with fifteen games, adds three every three minutes, and a timeout in a running game takes two back only while the machine is busy',async t => {
+test('a batch opens with ten games, paces fresh starts to one every four minutes without delaying resumes, and a timeout only lowers while busy',async t => {
   const f = setup(t,{max:20})
-  // 旧版队列减到 3 款后留下的记录，还在二十分钟不加款的时间里。更新后重新从 15 款起步，历史保留。
+  // 旧版队列减到 3 款后留下的记录，还在二十分钟不加款的时间里。更新后重新从 10 款起步，历史保留。
   const history = [{at:'2026-12-26T03:03:57.675Z',from:5,to:3,why:'负载 27.6，超过 18'}]
   const old = {level:3,since:f.now-minute,full:f.now,first:[100],recent:[],loweredAt:f.now-minute,holdUntil:f.now+19*minute,history}
   writeJSON(join(f.store.dir,'state.json'),{ramp:old,fails:{make:1,publish:0}})
   f.restart()
   const {ramp,fails} = f.runner.memory
-  assert.deepEqual([ramp.level,ramp.holdUntil,fails.make],[15,undefined,1])
-  assert.deepEqual(ramp.history.map(h => h.why),[history[0].why,'起步款数改为 15'])
+  assert.deepEqual([ramp.level,ramp.holdUntil,fails.make],[10,undefined,1])
+  assert.deepEqual(ramp.history.map(h => h.why),[history[0].why,'起步款数改为 10'])
   f.add(26)
   const making = () => f.states().filter(s => s==='making').length
-  await f.ticks(15)
-  assert.equal(making(),15,'每轮派一款，不到四分钟派满')
+  await f.ticks(10)
+  assert.equal(making(),10,'起步 10 款每轮派一款，不到三分钟派满')
   await f.ticks(12)
-  assert.equal(making(),15)
-  assert.match(f.runner.memory.hold!,/^同时 15 款，\d\d:\d\d 后再看能不能加$/)
+  assert.equal(making(),10)
+  assert.match(f.runner.memory.hold!,/^同时 10 款，\d\d:\d\d 后再看能不能加$/)
+  // 跑满 3 分钟后上限升到 13，但距第 10 款刚过 3 分多钟，仍按 4 分钟错峰等待。
+  await f.tick()
+  assert.deepEqual([f.runner.memory.ramp.level,making()],[13,10])
+  assert.match(f.runner.memory.hold!,/^错峰发车，.* 后再开新款$/)
+  // 再等 45 秒满 4 分钟，放行第 11 款；4 分钟内不再新开第 12 款。
   await f.ticks(3)
-  assert.deepEqual([f.runner.memory.ramp.level,making()],[18,18])
+  assert.equal(making(),11,'过 4 分钟后放行第 11 款')
+  await f.ticks(2)
+  assert.equal(making(),11,'4 分钟内不再新开')
+  // 中断一款后，在 4 分钟错峰期内：第 12 款到 4 分钟点发出，紧接着 1 分钟后老作品续办不受 4 分钟限制立即发出。
+  f.end(1,{status:'integrating',resume:'resume',problem:'中断'})
+  await f.tick()
+  assert.equal(f.item(1).state,'retry')
+  // 队列重启后仍保留错峰间隔，不会立刻连发。
+  f.restart()
+  await f.tick(30000)
+  assert.equal(making(),10)
+  await f.tick(3*minute)
+  assert.equal(making(),11,'满 4 分钟新开第 12 款')
+  await f.tick(2*minute)
+  assert.deepEqual([f.item(1).state,making()],['making',12],'续办不受 4 分钟新开间隔限制，立即发出')
+  await f.tick(2*minute)
+  assert.equal(making(),13,'再满 4 分钟新开第 13 款')
   // 刚忙起来，5 分钟平均还没显出来，也停在这里。
   f.machine.lately = 13
   await f.ticks(3,10*minute)
-  assert.equal(making(),18)
+  assert.equal(making(),13)
   assert.match(f.runner.memory.hold!,/负载 13\.0，低于 12 才加款/)
   f.machine.lately = 5
-  await f.ticks(3)
-  assert.equal(making(),20)
-  assert.match(f.runner.memory.hold!,/上限 20 款/)
+  await f.ticks(3,4*minute)
+  assert.equal(making(),16)
   // 第 3 款验收超时重试，制作还在继续。负载低于加款线时只记录。
   const late = () => appendFileSync(join(f.dir(f.item(3).gameId!),'runs.jsonl'),JSON.stringify({action:'check-retry',at:new Date(f.now).toISOString()})+'\n')
   late()
   await f.tick(31000)
-  assert.deepEqual([f.item(3).late,f.runner.memory.ramp.level,f.runner.memory.ramp.holdUntil],[1,20,undefined])
+  assert.deepEqual([f.item(3).late,f.runner.memory.ramp.level,f.runner.memory.ramp.holdUntil],[1,16,undefined])
   assert.match(f.log.at(-1)!,/条目 0003 .* 出现超时，负载 5\.0，低于 12，不减同时款数/)
   // 忙的时候再超时才减。
   f.machine.lately = 12
   late()
   await f.tick(31000)
-  assert.deepEqual([f.item(3).late,f.runner.memory.ramp.level,making()],[2,18,20])
-  assert.match(f.log.at(-1)!,/20 → 18：条目 0003 .* 出现超时/)
+  assert.deepEqual([f.item(3).late,f.runner.memory.ramp.level,making()],[2,14,16])
+  assert.match(f.log.at(-1)!,/16 → 14：条目 0003 .* 出现超时/)
   await f.ticks(3,31000)
-  assert.equal(f.runner.memory.ramp.level,18,'同一次超时只算一回')
+  assert.equal(f.runner.memory.ramp.level,14,'同一次超时只算一回')
   f.machine.lately = 5
-  // 队列重启沿用已经跑出来的款数，全部做完后下一批重新从 15 款起步。
+  // 队列重启沿用已经跑出来的款数，全部做完后下一批重新从 10 款起步。
   f.restart()
-  assert.equal(f.runner.memory.ramp.level,18)
+  assert.equal(f.runner.memory.ramp.level,14)
   for (let left=26; left>0;) {
     f.states().forEach((state,i) => { if (state==='making') { f.end(i+1,{...signed,localOnly:true}); left-- } })
-    await f.ticks(20)
+    await f.ticks(12,4*minute)
   }
-  assert.deepEqual([new Set(f.states()),f.runner.memory.ramp.level,f.runner.memory.ramp.holdUntil],[new Set(['done']),15,undefined])
-  assert.match(f.log.at(-1)!,/18 → 15：新一批重新起步/)
+  assert.deepEqual([new Set(f.states()),f.runner.memory.ramp.level,f.runner.memory.ramp.holdUntil,f.runner.memory.lastFreshAt],[new Set(['done']),10,undefined,undefined])
+  assert.match(f.log.at(-1)!,/14 → 10：新一批重新起步/)
 })
 
 test('turn lengths, timeouts and the peak use of each game are kept, and memory is reserved by what running games use now',async t => {

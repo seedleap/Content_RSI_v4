@@ -1,6 +1,7 @@
-// 同时制作的款数随本机余量变化：每批先开 15 款，跑满三分钟仍有余量就加三款，吃紧或在忙时出现超时就减。纯规则，不读本机状态。
+// 同时制作的款数随本机余量变化：每批先开 10 款，跑满三分钟仍有余量就加三款，吃紧或在忙时出现超时就减。纯规则，不读本机状态。
 export const ceiling = 40
-const opening = 15, floor = 3, more = 3, fewer = 2
+export const opening = 10
+const floor = 3, more = 3, fewer = 2
 const minute = 60*1000
 const fullFor = 3*minute
 // 超线持续一分钟才算数。减过之后十分钟内不再减，二十分钟内不加，先看在途作品收尾后的情况。
@@ -11,7 +12,7 @@ const slower = 1.3, early = opening, lately = 6
 // 负载低于停派线的三分之二才加款，给在途作品后面的接入和自测留余地。
 export const calm = (load:number) => load*2/3
 
-// full 是在当前款数下跑满的时刻，pace 是单款首轮加接入的分钟数：first 为本批最先做完的 15 款，recent 为之后最近的几款。
+// full 是在当前款数下跑满的时刻，pace 是单款首轮加接入的分钟数：first 为本批最先做完的 10 款，recent 为之后最近的几款。
 // opening 是这份记录采用的起步款数，更新后和现行的不同就重新起步。
 export type Ramp = {
   level:number, opening:number, since:number, full?:number, first:number[], recent:number[],
@@ -90,7 +91,7 @@ export function paced(r:Ramp, pace:number) {
   if (r.first.length<early) r.first = [...r.first,pace]
   else r.recent = [...r.recent,pace].slice(-lately)
 }
-// 队列做空后，下一批重新从 15 款起步，也重新记用时。上一批减款留下的等待时间随之作废。
+// 队列做空后，下一批重新从 10 款起步，也重新记用时。上一批减款留下的等待时间随之作废。
 export function rested(r:Ramp, max:number, now:number) {
   move(r,Math.min(opening,max),'新一批重新起步',now)
   r.first = []

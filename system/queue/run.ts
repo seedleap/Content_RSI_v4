@@ -18,12 +18,14 @@ import { latest } from '../release/index.ts'
 import { readPin } from '../release/pin.ts'
 import { local, versionKey } from '../version.ts'
 import { gauge, usage, type Gauge } from './gauge.ts'
-import { calm, fill, lowest, observe, paced, perGame, reopened, rested, restore, roomFor, slipped } from './ramp.ts'
+import { calm, fill, lowest, observe, opening, paced, perGame, reopened, rested, restore, roomFor, slipped } from './ramp.ts'
 import type { Closed, Config, Item, Memory, Outage, Store } from './store.ts'
 import { cutOff, everyone, fullSlots, limited, namedSlot, noSlot, resetAt, sessionSlot, slotQuotas, troubleOf, troubles, wrapped, type SlotQuota, type Trouble } from './upstream.ts'
 
 const minute = 60*1000
 const retries = 2, strikes = 3
+// 起步 10 款之后，每 4 分钟最多新开 1 款，避免首轮同步扎堆转入接入；续办和人工立即补位不受限。
+const freshGap = 4*minute
 // 原槽位距离限额重置超过 5 小时（典型 7d 周限额）时不等原槽，换健康槽位新开会话续办。
 const handoffWait = 5*60*minute
 // 同时备几条素材。每条占一个浏览器窗口，不占制作名额。
@@ -122,7 +124,7 @@ export function timings(dir:string) {
 export function createRunner(library:string, store:Store, deps:Deps) {
   const items = new Map<string,Item>(), jobs = new Map<string,Promise<void>>()
   const before = store.memory()
-  const memory:Memory = {stagingOnly:true,kind:true,fails:{make:before?.fails?.make ?? 0},waits:before?.waits,trial:before?.trial,slots:before?.slots,notice:before?.notice,
+  const memory:Memory = {stagingOnly:true,kind:true,fails:{make:before?.fails?.make ?? 0},lastFreshAt:before?.lastFreshAt,waits:before?.waits,trial:before?.trial,slots:before?.slots,notice:before?.notice,
     cover:before?.cover ?? (before?.coverAt ? {kind:'limit',at:before.coverAt-coverRest,reason:troubles.limit,failed:0,nextAt:before.coverAt,tried:{}} : undefined),
     outage:before?.outage,creator:before?.creator,send:before?.send,cuts:before?.cuts,sentAt:before?.sentAt,
     sites:before?.sites,misses:before?.misses,breaks:before?.breaks,login:before?.login,ramp:restore(before?.ramp,store.config().max,deps.now())}
@@ -520,6 +522,9 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     const slot = memory.slots?.[slotOf(item)]
     if (slot) slot.probe = item.id
     const resuming = ours(item)
+    const freshStart = !resuming ? deps.now() : undefined
+    const prevFreshAt = memory.lastFreshAt
+    if (freshStart!==undefined) memory.lastFreshAt = freshStart
     // 先把编号写进条目再派发。中途崩溃后沿用同一编号，最多只会建出一款。
     if (!resuming && (!item.gameId || existsSync(dirOf(item))))
       item.gameId = nextGameId(library,new Date(deps.now()),[...items.values()].flatMap(i => i.gameId ?? []))
@@ -535,6 +540,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       !resuming && item.version ? {[versionKey]:item.version} : undefined)
     if (reply.stopped) return
     if (ours(item)) return save(item,{state:'making',fresh:undefined})
+    if (freshStart!==undefined && memory.lastFreshAt===freshStart) memory.lastFreshAt = prevFreshAt
     if (existsSync(dirOf(item))) {
       // 编号刚被手动制作占用，换一个重来。
       item.gameId = undefined
@@ -949,8 +955,12 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     }
     const resumable = all.filter(i => i.state==='retry' && available(i))
     const retry = resumable.filter(isDue), fresh = queued.filter(i => !bare(i) && available(i)), few = resumable.length<2
-    const next = memory.waits ? rotate([...retry,...(few ? fresh.slice(0,1) : [])],memory.trial?.tried ?? {})[0] : retry[0] ?? fresh[0]
     const g = deps.gauge(), strain = strainOf(g,config), {ramp} = memory
+    const pacedAt = !ramp.fill && making.length>=opening && memory.lastFreshAt!==undefined && now<memory.lastFreshAt+freshGap
+      ? memory.lastFreshAt+freshGap : undefined
+    const next = memory.waits
+      ? rotate([...retry,...(few ? fresh.slice(0,1) : [])],memory.trial?.tried ?? {})[0]
+      : retry[0] ?? (pacedAt===undefined ? fresh[0] : undefined)
     const each = perGame(making.flatMap(i => using.get(i.id) ?? []))
     // 立即增派时，已测到的制作按实际占用算。正在启动或还没测到的仍留足一份。
     if (ramp.level!==config.max) delete ramp.fill
@@ -958,14 +968,20 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       ? making.filter(i => i.state==='starting' || !using.has(i.id)).map(() => 0)
       : making.map(i => using.get(i.id) ?? 0)
     const room = roomFor(g.freeGB,config.memory,each,reserve)
-    const waiting = !!next && !store.paused() && !memory.waits
+    const waiting = !!(retry[0] ?? fresh[0]) && !store.paused() && !memory.waits
     const full = shift(() => observe(ramp,{strain,load:Math.max(g.load,g.lately),limit:config.load,running:making.length,waiting,room,max:config.max,now}))
-    if (!memory.waits && !all.some(i => ['waiting','preparing','retry','starting','making'].includes(i.state) && !closedFor(i))) shift(() => rested(ramp,config.max,now))
+    if (!memory.waits && !all.some(i => ['waiting','preparing','retry','starting','making'].includes(i.state) && !closedFor(i))) {
+      shift(() => rested(ramp,config.max,now))
+      delete memory.lastFreshAt
+    }
     const fetched = all.filter(i => i.state==='preparing').length
+    const pacedHold = pacedAt!==undefined && !retry[0] && making.length<ramp.level
+      ? '错峰发车，'+clock(pacedAt)+' 后再开新款' : undefined
     memory.hold = memory.waits ? '制作停着：'+Object.entries(memory.waits).map(([kind,w]) => troubles[kind as Trouble]+'，'+later(w.nextAt,'放一款试跑')).join('；')
       : !waiting && blocked ? blocked+' 款等待制作槽位，其他槽位照常'
-      : !waiting ? (fetched && !store.paused() ? '没有备好的素材可做，正在备 '+fetched+' 条' : undefined) : full ?? (room ? undefined
-      : '可用内存 '+Math.round(g.freeGB)+' GB，留出底线和在途作品的预留后，不够再开一款（按 '+each.toFixed(1)+' GB）')
+      : !waiting ? (fetched && !store.paused() ? '没有备好的素材可做，正在备 '+fetched+' 条' : undefined) : full ?? (!room
+      ? '可用内存 '+Math.round(g.freeGB)+' GB，留出底线和在途作品的预留后，不够再开一款（按 '+each.toFixed(1)+' GB）'
+      : pacedHold)
 
     // 人工暂停盖在上面，期间不试跑。原因都还记着，解除后接着等。
     if (memory.waits && !store.paused()) probe(next,rotate(sources,memory.trial?.tried ?? {})[0],!strain && room>0)
