@@ -48,7 +48,7 @@ export function fakeHub(home:string, body:string, here=false) {
   return file
 }
 
-export const boundary = 'Please do not look at files outside the current working directory.'
+export const boundary = "Don't look at other projects or source files outside the current directory; tools and apps already on this machine are fine to use."
 // What the outer layer says, and the prompt it passes on.
 export function split(input:string) {
   const at = input.indexOf(boundary + '\n\n')
