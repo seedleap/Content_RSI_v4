@@ -1,14 +1,14 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const brief = `Use the Sound plugin (audiogen:generate-audio) to create original game audio from the request below.
 If Sound is unavailable, report that and stop. Work only in this directory and do not use other apps.
 Keep originals and private continuation files here.
-Put only finished audio files directly in out/ (MP3 by default). Do not edit game code.
-Return a short description per filename or explain what failed. Omit links, task IDs and private files.`
+Export one final lossless PCM WAV per clip directly in out/ after editing or mixing. The caller encodes MP3. Do not edit game code.
+Briefly describe each clip by name without extensions or explain what failed. Omit links, task IDs and private files.`
 
 function folder(path) {
   mkdirSync(path, { recursive: true })
@@ -18,7 +18,7 @@ function folder(path) {
 
 async function generate(request) {
   if (!request) throw new Error('请运行 pnpm -s audio "描述想要的声音"')
-  // 每次调用单独保存原件，只有 out/ 里的成品会进入游戏。
+  // 每次调用单独保存原件和剪辑后的 WAV。
   const studio = mkdtempSync(join(folder('.tmp'), 'audio-'))
   const out = join(studio, 'out')
   mkdirSync(out)
@@ -47,16 +47,36 @@ async function generate(request) {
   if (!lstatSync(out).isDirectory()) throw new Error('音频输出目录无效')
   const files = readdirSync(out).filter(name => {
     const file = lstatSync(join(out, name))
-    return file.isFile() && file.size > 0 && /\.(mp3|wav|ogg|m4a|aac|flac|opus|webm)$/i.test(name)
+    return file.isFile() && file.size > 0 && /\.wav$/i.test(name)
   })
-  if (!files.length) throw new Error('Codex 没有导出音频文件')
-  for (const path of ['public', 'public/assets', 'public/assets/audio']) folder(path)
-  const dest = mkdtempSync('public/assets/audio/set-')
-  for (const name of files) {
-    const path = join(dest, name)
-    copyFileSync(join(out, name), path, constants.COPYFILE_EXCL)
-    console.log(path)
+  if (!files.length) throw new Error('Codex 没有导出可用的 WAV 文件')
+
+  // 从 WAV 一次编码，保留原声道。整批成功后再移入游戏。
+  const batch = mkdtempSync(join(studio, 'set-'))
+  const dest = join('public/assets/audio', basename(batch))
+  const tracks = []
+  try {
+    for (const name of files) {
+      const source = join(out, name)
+      const track = name.replace(/\.wav$/i, '.mp3')
+      const result = spawnSync('ffmpeg', [
+        '-nostdin', '-v', 'error', '-n', '-xerror', '-abort_on', 'empty_output', '-f', 'wav', '-i', source,
+        '-map', '0:a:0', '-map_metadata', '-1', '-ar', '48000', '-codec:a', 'libmp3lame',
+        '-compression_level', '0', '-b:a', '128k', join(batch, track),
+      ], { env, stdio:'ignore' })
+      if (result.status !== 0) {
+        const reason = result.error?.code === 'ENOENT' ? '找不到 ffmpeg' : 'MP3 转码失败'
+        throw new Error(reason + '，已保留 ' + source)
+      }
+      tracks.push(join(dest, track))
+    }
+    for (const path of ['public', 'public/assets', 'public/assets/audio']) folder(path)
+    renameSync(batch, dest)
+  } catch (error) {
+    rmSync(batch, { recursive:true, force:true })
+    throw error
   }
+  for (const track of tracks) console.log(track)
 }
 
 try {

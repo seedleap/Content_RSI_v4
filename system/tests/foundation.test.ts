@@ -32,7 +32,7 @@ test('1214 template digest matches the installed tree in distinct workspaces', t
   }
 })
 
-test('底座按需调用 Sound，只带走本次成品，同名不覆盖，失败不收文件', {skip:process.platform==='win32'}, t => {
+test('底座按需调用 Sound，从 WAV 一次转成 MP3，同名不覆盖，失败不收半批文件', {skip:process.platform==='win32'}, t => {
   const work = fresh(t), cwd = join(work,'loopit')
   installBase(work)
   const script = JSON.parse(readFileSync(join(cwd,'package.json'),'utf8')).scripts.audio
@@ -47,14 +47,15 @@ test('底座按需调用 Sound，只带走本次成品，同名不覆盖，失�
 const fs = require('node:fs')
 const args = process.argv, prompt = fs.readFileSync(0,'utf8')
 if (!args.includes('exec') || args.includes('--ignore-user-config') || args[args.indexOf('--sandbox')+1] !== 'workspace-write' ||
-    !prompt.includes('Sound') || !process.cwd().includes('/.tmp/audio-') ||
+    !prompt.includes('Sound') || !prompt.includes('PCM WAV') || !process.cwd().includes('/.tmp/audio-') ||
     fs.realpathSync(process.env.CODEX_HOME) !== __dirname || process.env.GH_TOKEN || process.env.LOOPIT_HOME) process.exit(3)
 fs.writeFileSync('original.wav','private')
 fs.writeFileSync('out/state.dat','private')
 fs.writeFileSync('out/empty.wav','')
 fs.symlinkSync('../original.wav','out/link.wav')
+fs.writeFileSync('out/rain.mp3','lossy')
 if (prompt.endsWith('empty')) process.exit(0)
-fs.writeFileSync('out/rain.mp3',prompt)
+fs.writeFileSync('out/rain.WAV',prompt)
 fs.writeFileSync('out/door.wav','creak')
 if (prompt.endsWith('failed')) {
   console.error('Error loading config.toml')
@@ -69,13 +70,30 @@ console.log('drizzle\\nhttps://example.org/private')
   assert.equal(failed.status, 1)
   assert.match(failed.stderr, /未完成.*Error loading config/)
   assert.doesNotMatch(failed.stderr, /private/)
+  assert.match(run('rain').stderr, /找不到 ffmpeg.*\.tmp.*\.wav/)
+  writeFileSync(join(work,'ffmpeg'), `#!${process.execPath}
+const fs = require('node:fs')
+const args = process.argv, value = flag => args[args.indexOf(flag)+1]
+if (value('-codec:a') !== 'libmp3lame' || value('-b:a') !== '128k' || value('-ar') !== '48000' ||
+    value('-map_metadata') !== '-1' || args.includes('-ac')) process.exit(2)
+const wav = fs.readFileSync(value('-i'),'utf8')
+fs.writeFileSync(args.at(-1),wav)
+if (wav.endsWith('broken')) process.exit(1)
+`,{mode:0o700})
+  const broken = run('broken')
+  assert.equal(broken.status, 1)
+  assert.doesNotMatch(broken.stdout, /public\//)
+  const retained = broken.stderr.match(/转码失败.*(\.tmp\/audio-[^/]+\/out\/rain\.WAV)/)
+  assert.ok(retained, broken.stderr)
+  assert.ok(readFileSync(join(cwd,retained[1]),'utf8').endsWith('broken'))
   assert.equal(digestSource(cwd), before)
   const request = 'rain & "thunder"\nwooden door'
   const result = run(request)
   assert.equal(result.status, 0, result.stderr)
   const [summary, door, rain] = result.stdout.trim().split('\n')
   assert.equal(summary, 'drizzle')
-  assert.match(door, /^public\/assets\/audio\/[^/]+\/door\.wav$/)
+  assert.match(door, /^public\/assets\/audio\/[^/]+\/door\.mp3$/)
+  assert.match(rain, /^public\/assets\/audio\/[^/]+\/rain\.mp3$/)
   assert.ok(readFileSync(join(cwd,rain),'utf8').endsWith(request))
   assert.equal(run('more rain').status, 0)
   const sealed = join(work,'sealed')
@@ -84,7 +102,7 @@ console.log('drizzle\\nhttps://example.org/private')
   assert.ok(!readdirSync(sealed).includes('.tmp'))
   const sets = join(sealed,'public/assets/audio')
   assert.equal(readdirSync(sets).length, 2)
-  for (const set of readdirSync(sets)) assert.deepEqual(readdirSync(join(sets,set)).sort(), ['door.wav','rain.mp3'])
+  for (const set of readdirSync(sets)) assert.deepEqual(readdirSync(join(sets,set)).sort(), ['door.mp3','rain.mp3'])
 })
 
 test('base installation refuses to overwrite an existing integration or prototype', t => {
