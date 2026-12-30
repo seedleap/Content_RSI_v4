@@ -1424,6 +1424,63 @@ test('人工 retry 移出的收尾作品时，不再复用旧的收尾报错把�
   assert.deepEqual(f.did('resume'),[['resume',id,'--detach']])
 })
 
+test('单槽或单组织硬限额不触发全队列暂停：超 5h 自动换新会话，5h 内仅冷却该槽位',async t => {
+  const f = setup(t,{max:4})
+  f.add(5)
+  await f.ticks(3)
+  const ids = [1,2,3].map(n => f.item(n).gameId!)
+  f.deps.slot = id => id===ids[0] ? '12' : id===ids[1] ? '13' : '14'
+  const shortAt = f.now+2*60*minute, longAt = f.now+16*60*minute
+  for (const [i,id] of ids.entries()) {
+    const d = f.dir(id)
+    logState(d,{...readGame(d),threadId:id},'session')
+    const fmt = (ms:number) => {
+      const dt = new Date(ms)
+      const mon = ['January','February','March','April','May','June','July','August','September','October','November','December'][dt.getUTCMonth()]
+      return mon+' '+dt.getUTCDate()+' at '+String(dt.getUTCHours()).padStart(2,'0')+':'+String(dt.getUTCMinutes()).padStart(2,'0')+' UTC'
+    }
+    const problem = i<2
+      ? "Claude 回合未完成 You've reached your team's shared weekly usage limit. It resets on "+fmt(longAt)+'. To continue, ask your admin for more usage credits.'
+      : 'Claude 回合未完成 Slot 14 limited ('+fmt(shortAt)+')'
+    f.end(i+1,stopped(problem))
+  }
+  await f.ticks(4)
+  assert.equal(f.runner.memory.waits,undefined,'单槽/单组织硬限额不得触发全局暂停')
+  assert.deepEqual(f.did('resume'),[['resume',ids[0],'--fresh-session','--detach'],['resume',ids[1],'--fresh-session','--detach']])
+  assert.equal(f.item(3).state,'retry','5h 内硬限额仅留在原槽位等待')
+  assert.equal(Math.abs((f.runner.memory.slots?.['14']?.nextAt ?? 0)-(shortAt+minute))<=minute,true)
+  assert.equal(f.item(4).state,'making','其他健康槽位照常派发新作')
+})
+
+test('升级重启后，旧全局限额里绑定到具体槽位的长期限额自动拆出并换新会话，保留并存断网等待',async t => {
+  const f = setup(t,{max:3})
+  f.add(3)
+  await f.ticks(2)
+  const ids = [1,2].map(n => f.item(n).gameId!)
+  f.deps.slot = id => id===ids[0] ? '12' : '13'
+  const longAt = f.now+18*60*minute
+  const dt = new Date(longAt)
+  const mon = ['January','February','March','April','May','June','July','August','September','October','November','December'][dt.getUTCMonth()]
+  const teamMsg = "Claude 回合未完成 You've reached your team's shared weekly usage limit. It resets on "+mon+' '+dt.getUTCDate()+' at '+String(dt.getUTCHours()).padStart(2,'0')+':'+String(dt.getUTCMinutes()).padStart(2,'0')+' UTC.'
+  for (const [i,id] of ids.entries()) {
+    const d = f.dir(id)
+    logState(d,{...readGame(d),threadId:id},'session')
+    f.store.save({...f.item(i+1),state:'retry',problem:teamMsg})
+  }
+  const w = {at:f.now,reason:teamMsg,failed:0,nextAt:longAt}
+  f.store.remember({...f.runner.memory,waits:{limit:w,network:{at:f.now,reason:offline,failed:0,nextAt:f.now+minute}},trial:{item:'0001',tried:{'0001':f.now}}})
+  f.restart()
+  await f.tick()
+  assert.deepEqual(Object.keys(f.runner.memory.waits!),['network'],'拆掉单槽全局限额，保留并存断网等待')
+  assert.equal(f.item(1).fresh,true)
+  assert.equal(f.item(2).fresh,true)
+  f.runner.memory.waits = undefined
+  f.runner.memory.trial = undefined
+  await f.ticks(3)
+  assert.deepEqual(f.did('resume'),[['resume',ids[0],'--fresh-session','--detach'],['resume',ids[1],'--fresh-session','--detach']])
+  assert.equal(f.item(3).state,'making')
+})
+
 test('a rate limit or a passing server error holds only that game, and stops making once a second game meets it',async t => {
   const f = setup(t), rate = 'Claude 回合未完成 API Error: 429 rate_limit_error'
   const busy = 'Claude 回合未完成 API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'
@@ -1600,11 +1657,14 @@ test('reset times and causes are read from the messages the session tool really 
   assert.deepEqual([
     usage+'December 28 at 03:39 UTC. To continue, ask your admin','You\'ve hit your limit · resets 3pm (Asia/Shanghai)','weekly limit · resets Jan 2 at 9:30am (America/New_York)',
     'Claude AI usage limit reached|1798430000','try again in 2 hours 15 minutes.','retry after 120 seconds','resets at 2026-12-28T07:00:00Z','resets 9am (Asia/Shanghai)','resets 7am (Asia/Shanghai)',
+    'Slot 12 limited (December 28 at 03:39 UTC)','Slot 12 limited (resets December 28 at 03:39 UTC)',
     'Slot reached quota wrap threshold','resets Jan 3','resets 5pm (Mars/Base)','usage limit reached'].map(read),
-  ['2026-12-28T03:39','2026-12-28T07:00','2027-01-02T14:30','2026-12-28T03:53','2026-12-28T03:32','2026-12-28T01:19','2026-12-28T07:00','2026-12-28T01:00','2026-12-28T23:00',undefined,undefined,undefined,undefined])
+  ['2026-12-28T03:39','2026-12-28T07:00','2027-01-02T14:30','2026-12-28T03:53','2026-12-28T03:32','2026-12-28T01:19','2026-12-28T07:00','2026-12-28T01:00','2026-12-28T23:00',
+    '2026-12-28T03:39','2026-12-28T03:39',
+    undefined,undefined,undefined,undefined])
   const cause = (text:string) => troubleOf('Claude 回合未完成 '+text)
-  assert.deepEqual(['Slot 9 requires /login','OAuth token [已隐藏] expired. Please run /login','API Error: 403 forbidden','API Error: Repeated 529 Overloaded errors','API Error: 500 Internal server error','API Error: 429 rate_limit_error',
-    'Terminal did not reach ready state','Timed out after 9000s','Terminal closed unexpectedly'].map(cause),['auth','auth','auth','overload','overload','limit','network',undefined,undefined])
+  assert.deepEqual(['Slot 9 requires /login','OAuth token [已隐藏] expired. Please run /login','API Error: 403 forbidden','API Error: Repeated 529 Overloaded errors','API Error: 500 Internal server error','API Error: 429 rate_limit_error','Slot 12 limited (December 28 at 03:39 UTC)',
+    'Terminal did not reach ready state','Timed out after 9000s','Terminal closed unexpectedly'].map(cause),['auth','auth','auth','overload','overload','limit','limit','network',undefined,undefined])
   // 验收报错里的本机服务问题仍是作品自己的。
   for (const text of ['内购自测未通过，HTTP 500','首个核心操作回放未通过 401 Unauthorized','官方房间检查 connect ECONNREFUSED']) assert.equal(troubleOf(text),undefined,text)
 })
