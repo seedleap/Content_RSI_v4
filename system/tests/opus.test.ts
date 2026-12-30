@@ -170,7 +170,7 @@ test('each kind of turn gets its own note and only the tools it needs',posix,asy
   }
   assert.deepEqual([first,next,blind,kind].map(call=>call.args[0]),['run','reply','run','run'])
   assert.equal(next.args[next.args.indexOf('--session')+1],thread)
-  assert.equal(blind.args[blind.args.indexOf('--timeout-sec')+1],'60')
+  assert.deepEqual([first,next,blind].map(call=>call.args[call.args.indexOf('--timeout-sec')+1]),['10800','10800','60'])
   // Both writing turns look at the same review and share one viewing record.
   for(const call of [first,next]){
     assert.equal(call.review.CONTENT_RSI_V4_REVIEW_URL,link)

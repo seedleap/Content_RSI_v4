@@ -83,7 +83,7 @@ function reviewEnv({url,record}:Viewer){
 }
 
 // 多款并行时回合会变慢。放宽上限，不让只是变慢的回合被中断。
-const turnLimit=150*60*1000
+const turnLimit=180*60*1000
 
 // Read HOME from the environment first, so a test that swaps it can never reach the real launcher.
 export const hub=()=>join(process.env.HOME||homedir(),'.codex/skills/claude-control-hub/scripts/hub.mjs')
