@@ -20,7 +20,7 @@ import { local, versionKey } from '../version.ts'
 import { gauge, usage, type Gauge } from './gauge.ts'
 import { calm, fill, lowest, observe, paced, perGame, reopened, rested, restore, roomFor, slipped } from './ramp.ts'
 import type { Closed, Config, Item, Memory, Outage, Store } from './store.ts'
-import { cutOff, everyone, fullSlots, noSlot, resetAt, sessionSlot, slotQuotas, troubleOf, troubles, wrapped, type SlotQuota, type Trouble } from './upstream.ts'
+import { cutOff, everyone, fullSlots, limited, namedSlot, noSlot, resetAt, sessionSlot, slotQuotas, troubleOf, troubles, wrapped, type SlotQuota, type Trouble } from './upstream.ts'
 
 const minute = 60*1000
 const retries = 2, strikes = 3
@@ -376,6 +376,8 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     const thread = game?.threadId
     const slot = thread && deps.slot?.(thread)
     if (slot) return slot
+    const named = game && namedSlot(problem)
+    if (named) return named
     if (wrapped(problem)) return 'unknown'
     return thread ? 'bound' : 'auto'
   }
@@ -386,9 +388,36 @@ export function createRunner(library:string, store:Store, deps:Deps) {
   }
   const longLimit = (info:SlotQuota|undefined, now:number) =>
     !!info?.blocked && info.resetsAt!==undefined && info.resetsAt-now>handoffWait
+  function slotResetAt(key:string, problem:string, at:number, now:number, quotas?:Map<string,SlotQuota>) {
+    const info = /^\d+$/.test(key) ? (quotas ?? readQuotas())?.get(key) : undefined
+    const parsed = resetAt(problem,at)
+    return Math.max(parsed && parsed>now ? parsed : 0,info?.blocked && info.resetsAt && info.resetsAt>now ? info.resetsAt : 0) || undefined
+  }
   function park(item:Item, problem:string, nextAt:number, key=slotOf(item,problem)) {
     const slots = memory.slots ??= {}
     slots[key] = {nextAt:Math.max(slots[key]?.nextAt ?? 0,nextAt)}
+  }
+  function holdSlotLimit(item:Item, problem:string, state:'retry'|'waiting', at:number, key:string) {
+    const now = deps.now(), reset = slotResetAt(key,problem,at,now)
+    if (state==='waiting' && !wrapped(problem)) {
+      if (memory.trial) delete memory.trial.tried[item.id]
+      note(item,'制作槽位 '+key+' 已限额，稍后重选槽位：'+problem)
+      keep()
+      return save(item,{state,problem,cuts:undefined,nextAt:now+minute})
+    }
+    if (reset && reset-now>handoffWait) {
+      if (memory.slots?.[key]) memory.slots[key].nextAt = Math.max(memory.slots[key].nextAt,reset+minute)
+      if (memory.trial) delete memory.trial.tried[item.id]
+      note(item,'原槽位 '+key+' 长期限额，换新会话续办：'+problem)
+      keep()
+      return save(item,{state,problem,fresh:true,cuts:undefined,nextAt:undefined})
+    }
+    const until = reset ? reset+minute : now+limitRest
+    park(item,problem,until,key)
+    if (memory.trial) delete memory.trial.tried[item.id]
+    note(item,(wrapped(problem) ? '原槽位已收尾，' : '原槽位 '+key+' 已限额，')+(reset ? clock(until)+' 后再查' : '15 分钟后再查')+'：'+problem)
+    keep()
+    return save(item,{state,problem,cuts:undefined,nextAt:undefined})
   }
 
   function again(item:Item, reason:string|undefined, free=false, at=deps.now()) {
@@ -397,22 +426,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     if (unwatchable(problem) && bare(item)) return unseen(item,problem)
     if (wrapped(problem) || noSlot(problem)) {
       const now = deps.now()
-      if (wrapped(problem)) {
-        const key = slotOf({...item,fresh:undefined},problem)
-        const info = /^\d+$/.test(key) ? readQuotas()?.get(key) : undefined
-        if (longLimit(info,now)) {
-          if (memory.trial) delete memory.trial.tried[item.id]
-          note(item,'原槽位 '+key+' 长期限额，换新会话续办：'+problem)
-          keep()
-          return save(item,{state,problem,fresh:true,cuts:undefined,nextAt:undefined})
-        }
-        const until = info?.resetsAt && info.resetsAt>now ? info.resetsAt+minute : now+limitRest
-        park(item,problem,until,key)
-        if (memory.trial) delete memory.trial.tried[item.id]
-        note(item,'原槽位已收尾，'+(info?.resetsAt && info.resetsAt>now ? clock(until)+' 后再查' : '15 分钟后再查')+'：'+problem)
-        keep()
-        return save(item,{state,problem,cuts:undefined,nextAt:undefined})
-      }
+      if (wrapped(problem)) return holdSlotLimit(item,problem,state,at,slotOf({...item,fresh:undefined},problem))
       park(item,problem,now+limitRest,'auto')
       // 同时在试全局故障的，不能拿这次被收尾的回合当作恢复依据。
       if (memory.trial) delete memory.trial.tried[item.id]
@@ -422,6 +436,17 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     }
     // 上游、网络和账号的问题不占续办次数，也不算作品失败。
     const kind = unwatchable(problem) ? undefined : troubleOf(problem)
+    if (kind==='limit') {
+      const key = slotOf({...item,fresh:undefined},problem)
+      const hit = /^\d+$/.test(key) ? key : namedSlot(problem)
+      if (hit) return holdSlotLimit(item,problem,state,at,hit)
+      if (state==='waiting' && [...(readQuotas()?.values() ?? [])].some(q => !q.blocked)) {
+        if (memory.trial) delete memory.trial.tried[item.id]
+        note(item,'该制作槽位已限额，稍后重选槽位：'+problem)
+        keep()
+        return save(item,{state,problem,cuts:undefined,nextAt:deps.now()+minute})
+      }
+    }
     if (kind) {
       if (troubled(item,kind,problem,'model',at)) {
         note(item,troubles[kind]+'，恢复后按原编号续办：'+problem)
@@ -720,15 +745,29 @@ export function createRunner(library:string, store:Store, deps:Deps) {
   }
   function requests() {
     load()
-    // 旧队列把同槽位收尾记成了全局限额。按原会话拆回去，保留并存的断网、登录等等待。
+    // 旧队列把单槽收尾或单槽/单组织限额记成了全局限额。按原会话拆回单槽等待或换新会话，保留并存的断网、登录等等待。
     const waits = memory.waits
-    if (waits?.limit && wrapped(waits.limit.reason)) {
-      for (const i of items.values()) if ((i.state==='retry' || i.state==='waiting') && wrapped(i.problem))
-        park(i,i.problem!,waits.limit.nextAt ?? deps.now())
-      delete waits.limit
-      if (!Object.keys(waits).length) { memory.waits = undefined; memory.trial = undefined }
-      memory.breaks = memory.breaks?.filter(b => b.kind!=='limit' || b.from!=='model')
-      keep()
+    if (waits?.limit) {
+      const now = deps.now()
+      const limitItems = [...items.values()].filter(i => (i.state==='retry' || i.state==='waiting') && (wrapped(i.problem) || limited(i.problem)))
+      const slotBound = (i:Item) => /^\d+$/.test(slotOf({...i,fresh:undefined},i.problem))
+      const quotas = deps.slot ? readQuotas() : undefined
+      const slotOnly = wrapped(waits.limit.reason) || (!!deps.slot && (
+        (limitItems.length>0 && limitItems.every(slotBound)) ||
+        (limitItems.length===0 && [...(quotas?.values() ?? [])].some(q => !q.blocked))
+      ))
+      if (slotOnly) {
+        for (const i of limitItems) {
+          const key = slotOf({...i,fresh:undefined},i.problem)
+          const reset = slotResetAt(key,i.problem ?? '',waits.limit.at,now,quotas)
+          if (ours(i) && /^\d+$/.test(key) && reset && reset-now>handoffWait) save(i,{fresh:true,nextAt:undefined})
+          else park(i,i.problem!,reset ? reset+minute : (waits.limit.nextAt ?? now),key)
+        }
+        delete waits.limit
+        if (!Object.keys(waits).length) { memory.waits = undefined; memory.trial = undefined }
+        memory.breaks = memory.breaks?.filter(b => b.kind!=='limit' || b.from!=='model')
+        keep()
+      }
     }
     for (const r of store.take()) {
       if (r.op==='fill') {
@@ -822,7 +861,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       if (item.state!=='retry' || item.fresh) continue
       const key = slotOf(item)
       if (!/^\d+$/.test(key) || !slots[key]) continue
-      if (longLimit(getQuotas()?.get(key),now)) {
+      if (longLimit(getQuotas()?.get(key),now) || slots[key].nextAt-minute-now>handoffWait) {
         note(item,'原槽位 '+key+' 长期限额，切为换新会话续办')
         save(item,{fresh:true,nextAt:undefined})
       }

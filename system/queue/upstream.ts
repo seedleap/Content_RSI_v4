@@ -9,6 +9,7 @@ import { offline } from '../release/diagnostics.ts'
 // Hub 主动收尾只说明原槽位触线。自动选槽没选到，也不代表原会话都不能继续。
 export const wrapped = (problem='') => /^Claude 回合未完成 Slot reached quota wrap threshold\b/i.test(problem)
 export const noSlot = (problem='') => /^Claude 回合未完成 Auto-pick failed: No eligible slot available\b/i.test(problem)
+export const namedSlot = (problem='') => /\bSlot (\d+) limited\b/i.exec(problem)?.[1]
 
 // 已入队作品的工坊版本不变。只按作品的原会话编号读 Hub 的绑定，不查会话内容、不指定或改换槽位。
 export function sessionSlot(id:string) {
@@ -53,7 +54,7 @@ export type Trouble = 'limit'|'network'|'overload'|'auth'
 export const troubles:Record<Trouble,string> = {limit:'模型用量到顶或限流',network:'网络断开',overload:'模型服务临时出错',auth:'登录或授权失效'}
 
 export const limited = (problem='') =>
-  /usage limit|rate.?limit|limit (?:reached|exceeded|will reset)|(?:hit|reached) your .{0,24}limit|quota|credit balance|insufficient credits|\b(?:http|status|error)[ :]*429\b|限额|额度/i.test(problem)
+  /usage limit|rate.?limit|limit (?:reached|exceeded|will reset)|(?:hit|reached) your .{0,48}limit|\bslot \d+ limited\b|quota|credit balance|insufficient credits|\b(?:http|status|error)[ :]*429\b|限额|额度/i.test(problem)
 // 断线、代理不通，或会话因为连不上模型而没能启动。
 export const cutOff = (problem='') => offline.test(problem) ||
   /Terminal did not reach ready state|API Error: (?:Connection|Unable to connect)|stream disconnected|error sending request|UNEXPECTED_EOF_WHILE_READING|SSL_ERROR_SYSCALL|net::ERR_(?:INTERNET_DISCONNECTED|NETWORK_CHANGED|PROXY_CONNECTION_FAILED|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|TIMED_OUT|CONNECTION_\w+)/i.test(problem)
@@ -88,7 +89,7 @@ export function resetAt(problem:string, at:number):number|undefined {
 function read(problem:string, at:number) {
   const epoch = /\|(\d{10})\b/.exec(problem)
   if (epoch) return Number(epoch[1])*1000
-  const text = /\b(?:resets?|again|until|retry)\b.*/is.exec(problem)?.[0]
+  const text = /\b(?:resets?|again|until|retry)\b.*/is.exec(problem)?.[0] ?? /\bSlot \d+ limited \(([^)]+)\)/i.exec(problem)?.[1]
   if (!text) return
   const iso = /\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)/.exec(text)
   if (iso) return Date.parse(iso[0])
