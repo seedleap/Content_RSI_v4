@@ -6,7 +6,9 @@ Improve the play experience from the moment a player first picks up the game. Pr
 
 Within this same session, integrate the current networked multiplayer game into the 1214 version of the Loopit foundation. Read loopit/INTEGRATION.md first, and change only loopit/. Deliver a game that can run on its own; do not make a cover or carry out a release.
 
-Keep the existing gameplay, multiplayer interaction, control feel, visuals, and sound; only replace the self-written networking service with the foundation's rooms. Players mainly play on a small 400×600 screen. Complete connection, synchronization, touch controls, languages, and verification according to INTEGRATION.md.
+Keep the existing gameplay, multiplayer interaction, control feel, and visuals. Replace the self-written networking service with the foundation's rooms. Players mainly play on a small 400×600 screen. Complete connection, synchronization, touch controls, languages, and verification according to INTEGRATION.md.
+
+Give this game's sound design careful attention. In loopit/, you can use `pnpm -s audio` to have Codex generate higher-quality sound effects and background music to replace the existing audio.
 
 - **First-release experiment (optional)**: When no specific plan is provided with the task, integrate directly with the original experience; do not split into groups and do not ask. Only when you receive both an explicit plan and an injected `src/experiment.ts` should you integrate the grouping as this game requires and verify each group, the not-triggered case, and the fallback during playtesting. Do not connect any other data platform.
 

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { createPlay, retryDelay } from '../../method/foundation/1214/src/continuity.ts'
 import { createPrejoinPractice } from '../../method/foundation/1214/src/prejoinPractice.ts'
-import { digestSource, repo } from '../workshop/files.ts'
+import { copySource, digestSource, repo } from '../workshop/files.ts'
 import { foundationDigest, installBase } from '../workshop/foundation.ts'
 
 function fresh(t: TestContext) {
@@ -30,6 +30,61 @@ test('1214 template digest matches the installed tree in distinct workspaces', t
     assert.notEqual(digestSource(base), digest)
     assert.equal(foundationDigest(), digest)
   }
+})
+
+test('底座按需调用 Sound，只带走本次成品，同名不覆盖，失败不收文件', {skip:process.platform==='win32'}, t => {
+  const work = fresh(t), cwd = join(work,'loopit')
+  installBase(work)
+  const script = JSON.parse(readFileSync(join(cwd,'package.json'),'utf8')).scripts.audio
+  assert.equal(script, 'node scripts/audio.mjs')
+  const run = (request:string) => spawnSync(process.execPath, ['scripts/audio.mjs', request], {
+    cwd, encoding:'utf8', env:{HOME:work, CODEX_HOME:work, PATH:work, GH_TOKEN:'mock', LOOPIT_HOME:'mock'},
+  })
+  const fake = join(work, 'codex')
+  assert.match(run('').stderr, /pnpm -s audio/)
+  assert.match(run('rain').stderr, /找不到 codex/)
+  writeFileSync(fake, `#!${process.execPath}
+const fs = require('node:fs')
+const args = process.argv, prompt = fs.readFileSync(0,'utf8')
+if (!args.includes('exec') || args.includes('--ignore-user-config') || args[args.indexOf('--sandbox')+1] !== 'workspace-write' ||
+    !prompt.includes('Sound') || !process.cwd().includes('/.tmp/audio-') ||
+    fs.realpathSync(process.env.CODEX_HOME) !== __dirname || process.env.GH_TOKEN || process.env.LOOPIT_HOME) process.exit(3)
+fs.writeFileSync('original.wav','private')
+fs.writeFileSync('out/state.dat','private')
+fs.writeFileSync('out/empty.wav','')
+fs.symlinkSync('../original.wav','out/link.wav')
+if (prompt.endsWith('empty')) process.exit(0)
+fs.writeFileSync('out/rain.mp3',prompt)
+fs.writeFileSync('out/door.wav','creak')
+if (prompt.endsWith('failed')) {
+  console.error('Error loading config.toml')
+  console.error('Error: https://example.org/private')
+  process.exit(1)
+}
+console.log('drizzle\\nhttps://example.org/private')
+`,{mode:0o700})
+  const before = digestSource(cwd)
+  assert.match(run('empty').stderr, /没有导出/)
+  const failed = run('failed')
+  assert.equal(failed.status, 1)
+  assert.match(failed.stderr, /未完成.*Error loading config/)
+  assert.doesNotMatch(failed.stderr, /private/)
+  assert.equal(digestSource(cwd), before)
+  const request = 'rain & "thunder"\nwooden door'
+  const result = run(request)
+  assert.equal(result.status, 0, result.stderr)
+  const [summary, door, rain] = result.stdout.trim().split('\n')
+  assert.equal(summary, 'drizzle')
+  assert.match(door, /^public\/assets\/audio\/[^/]+\/door\.wav$/)
+  assert.ok(readFileSync(join(cwd,rain),'utf8').endsWith(request))
+  assert.equal(run('more rain').status, 0)
+  const sealed = join(work,'sealed')
+  copySource(cwd,sealed)
+  assert.ok(readFileSync(join(sealed,rain),'utf8').endsWith(request))
+  assert.ok(!readdirSync(sealed).includes('.tmp'))
+  const sets = join(sealed,'public/assets/audio')
+  assert.equal(readdirSync(sets).length, 2)
+  for (const set of readdirSync(sets)) assert.deepEqual(readdirSync(join(sets,set)).sort(), ['door.wav','rain.mp3'])
 })
 
 test('base installation refuses to overwrite an existing integration or prototype', t => {
