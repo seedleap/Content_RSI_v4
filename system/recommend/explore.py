@@ -76,7 +76,7 @@ def main():
         for row in items:
             if not re.fullmatch(r"[1-9]\d*", str(row["vv"])):
                 raise ValueError("Bad VV")
-        rows = tool.validate_explore_items(items, allow_empty=True, staging_pids=staging)
+        rows = tool.validate_explore_items(items, allow_empty=True)
         existing = next((i["vv"] for i in rows if i["pid"] == pid), None)
         return dict(version=version, currentVv=existing, queueHash=digest(rows),
                     plannedHash=digest(rows if existing else head + rows))

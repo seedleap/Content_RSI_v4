@@ -1,7 +1,7 @@
 // npm run v4 的入口，只决定这条命令用哪一版工坊，其余交给那一版的 cli.ts。
 // 新作用 GitHub main 上通过固定样例的最新一版，建档后一直用到公开。没有记录版本的旧作和不属于某款作品的命令用主目录现行代码。
 import { spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { gamePath, home, readJSON } from './workshop/files.ts'
 import { safeLine } from './workshop/runtime.ts'
@@ -59,18 +59,37 @@ try {
   } else if (target) {
     const {[key]:_, ...env} = process.env
     const child = spawn(process.execPath,[...process.execArgv,target,...args],{stdio:'inherit',env,windowsHide:true})
+    const abort = new AbortController()
+    let running = true
     // Ctrl+C 和关终端由系统直接发给整组，这里只等它收尾。单独发来的 TERM 转交过去。
-    for (const event of ['SIGINT','SIGHUP'] as const) process.on(event,() => {})
-    process.on('SIGTERM',() => child.kill('SIGTERM'))
+    for (const event of ['SIGINT','SIGHUP'] as const) process.on(event,() => { if (!running) abort.abort() })
+    process.on('SIGTERM',() => { if (running) child.kill('SIGTERM'); else abort.abort() })
     const ended = await new Promise<{code:number|null, signal:NodeJS.Signals|null}>((ok,fail) => {
       child.once('error',fail)
       child.once('close',(code,signal) => ok({code,signal}))
     })
+    running = false
     // 被信号结束的照样以同一信号结束，调用方看到的和直接运行一样。
     if (ended.signal) {
       process.removeAllListeners(ended.signal)
       process.kill(process.pid,ended.signal)
       await new Promise(() => setTimeout(() => {},1000))
+    }
+    // 较早固定版本的推荐客户端会拒绝含历史测试号的远端名单。正式版已公开但未记推荐回执时，用现行客户端补齐。
+    if (args[0]==='publish' && ended.code===0) {
+      try {
+        const dir = gamePath(library,args[1])
+        const {latest} = await import('./release/index.ts')
+        const r = latest(dir,'prod')
+        if (r?.status==='live' && r.releaseId && !/[\\/]/.test(r.releaseId) && !existsSync(join(dir,'recommendations',r.releaseId+'.json'))) {
+          const {readGame} = await import('./workshop/ledger.ts')
+          if (!readGame(dir).stagingOnly) {
+            const {recommend} = await import('./recommend/index.ts')
+            const {vv,externalWrites} = await recommend(library,{gameId:args[1]},{apply:true},abort.signal)
+            log(externalWrites ? '正式版已加入推荐名单（'+vv+' VV）' : '本版已有推荐记录，未重复申请')
+          }
+        }
+      } catch (e) { log('作品已公开，自动推荐未完成：'+(e instanceof Error ? e.message : String(e))) }
     }
     process.exitCode = ended.code ?? 1
   }

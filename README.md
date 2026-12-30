@@ -535,7 +535,7 @@ npm run -s v4 -- recommend --pid 00000000-0000-0000-0000-000000000001 --vv 500 -
 
 查询结果中的 `currentVv` 是名单当前的配置量，`null` 表示不在名单中。名单同步不代表实际曝光，曝光需从数据端另查。
 
-推荐使用仓内的 [Python 3 后台客户端](system/recommend/admin.py)，登录配置默认在 `~/.loopit-ops/admin-explore.json`。测试项目按本库的测试回执、本机测试号绑定和 `~/.loopit-ops/explore-queue/staging-pids.json` 中的历史测试 PID 数组排除。旧机器迁移时保留这份私有名单。写入前加锁、备份并复核版本和名单摘要，写后回读。HTTP 401、403（含 Cloudflare 1010）和 429 只报归类后的原因，不输出原始响应或凭据。
+推荐使用仓内的 [Python 3 后台客户端](system/recommend/admin.py)，登录配置默认在 `~/.loopit-ops/admin-explore.json`。本次申请会按本库的测试回执、本机测试号绑定和 `~/.loopit-ops/explore-queue/staging-pids.json` 中的历史测试 PID 数组排除测试项目；线上名单中已有的历史测试项目原样保留。旧机器迁移时保留这份私有名单。写入前加锁、备份并复核版本和名单摘要，写后回读。HTTP 401、403（含 Cloudflare 1010）和 429 只报归类后的原因，不输出原始响应或凭据。
 
 需要替换工具或配置时，仍可用 `CONTENT_RSI_V4_EXPLORE_TOOL` 和 `CONTENT_RSI_V4_EXPLORE_CONFIG` 指定绝对路径。旧版工坊用的 `.Content_RSI_v4/tools/explore_pid_queue.py` 可链接到主目录的 `system/recommend/admin.py`。
 

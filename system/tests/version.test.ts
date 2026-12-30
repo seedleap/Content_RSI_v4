@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { test, type TestContext } from 'node:test'
-import { repo } from '../workshop/files.ts'
+import { repo, sha } from '../workshop/files.ts'
 
 const skip = process.platform==='win32' && 'The fixture requires POSIX'
 const verdict = (row:object, code=0) => `import { appendFileSync } from 'node:fs'
@@ -264,4 +264,42 @@ else { console.log(JSON.stringify([command,...rest,process.env.CONTENT_RSI_V4_VE
   // 那一版的进程被强行结束时，入口也以同一信号结束。
   assert.equal(spawnSync(process.execPath,[...argv,'wait',one],{cwd:main,env}).signal,'SIGKILL')
   assert.equal(basename(version.home),'main')
+})
+
+test('a pinned publish without a recommendation receipt falls back to current recommend client',{skip,timeout:60000},t => {
+  const {root,commit,make,argv,main,games,env} = workshop(t)
+  const prod = join(root,'prod'), ops = join(root,'ops'), pid = 'abcdef01-2345-6789-abcd-0123456789ab'
+  mkdirSync(prod,{recursive:true}); mkdirSync(ops,{recursive:true})
+  const snap = {runId:'run-1',methodId:'m'.repeat(64),digest:'d'.repeat(64)}
+  // 模拟旧固定版本：正式号发布成功并打印结果，但因远端含历史测试号而未写推荐回执。
+  commit({'system/cli.ts':`import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+const [cmd, id] = process.argv.slice(2)
+if (cmd==='publish') {
+  const dir = join(${JSON.stringify(games)}, id)
+  mkdirSync(join(dir,'releases'),{recursive:true})
+  writeFileSync(join(dir,'releases/prod.json'), readFileSync(${JSON.stringify(join(root,'prod-receipt.json'))},'utf8'))
+  console.log(JSON.stringify({gameId:id,publication:'live'}))
+}
+`})
+  make(one)
+  const vdir = readdirSync(join(main,'.Content_RSI_v4/versions')).find(n => /^[a-f0-9]{12}$/.test(n))!
+  const version = JSON.parse(readFileSync(join(main,'.Content_RSI_v4/versions',vdir,'version.json'),'utf8'))
+  const dir = join(games,one)
+  mkdirSync(dir,{recursive:true})
+  writeFileSync(join(dir,'game.json'),JSON.stringify({schemaVersion:1,gameId:one,status:'ready',run:{...snap,phase:'done'},current:snap,version:{id:version.id,commit:version.commit}}))
+  writeFileSync(join(root,'prod-receipt.json'),JSON.stringify({...snap,gameId:one,target:'prod',releaseId:'r1',taskId:'task',projectId:pid,build:'9007199254740993',buildSource:'publication',status:'live',step:'release-status',coverDigest:'c'.repeat(64),profile:sha(prod)}))
+  writeFileSync(join(ops,'mode'),'normal')
+  writeFileSync(join(ops,'release.json'),JSON.stringify({results:[{projectId:pid,status:'live',publication:{state:'live',visibility:'public',audit:'approved',task_id:'task',build_id:'9007199254740993'}}]}))
+  writeFileSync(join(ops,'queue.json'),JSON.stringify({version:'10',status:'synced',items:[{pid:'staging-pid',vv:500}],pid_count:1}))
+  const loopit = join(root,'loopit')
+  writeFileSync(loopit,`#!${process.execPath}\nprocess.stdout.write(require("node:fs").readFileSync(${JSON.stringify(join(ops,'release.json'))},"utf8"))`,{mode:0o700})
+  const pubEnv = {...env,CONTENT_RSI_V4_PROD_HOME:prod,CONTENT_RSI_V4_LOOPIT_BIN:loopit,
+    CONTENT_RSI_V4_EXPLORE_TOOL:join(main,'system/tests/fixtures/explore_pid_queue.py'),
+    CONTENT_RSI_V4_EXPLORE_CONFIG:join(ops,'admin.json'),LOOPIT_OPS_DATA_DIR:ops}
+  const r = spawnSync(process.execPath,[...argv,'publish',one],{cwd:main,encoding:'utf8',env:pubEnv,timeout:60000})
+  assert.equal(r.status,0,r.stderr)
+  assert.deepEqual(JSON.parse(r.stdout.trim()),{gameId:one,publication:'live'})
+  assert.equal(JSON.parse(readFileSync(join(dir,'recommendations/r1.json'),'utf8')).status,'synced')
+  assert.deepEqual(JSON.parse(readFileSync(join(ops,'queue.json'),'utf8')).items,[{pid,vv:500},{pid:'staging-pid',vv:500}])
 })

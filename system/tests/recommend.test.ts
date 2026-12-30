@@ -151,6 +151,14 @@ test('名单已有本项目时不置顶、不补量、不改额',skip,t=>{
   assert.deepEqual(f.remote(),[...tail,{...first,vv:250}])
 })
 
+test('远端名单已有历史测试项目时，正式项目仍可申请推荐并保留原有尾部',skip,t=>{
+  const f=fixture(t), existing=[...tail,{pid:'staging-pid',vv:500}]
+  f.queue(existing)
+  const res=f.cli(apply)
+  assert.deepEqual([res.status,res.externalWrites],['synced',1])
+  assert.deepEqual(f.remote(),[first,...existing])
+})
+
 test('写入后断线不自动重发，查询核对整张名单后补记同步',skip,t=>{
   const f=fixture(t)
   f.mode('lost-reply')
