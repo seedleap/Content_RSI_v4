@@ -41,7 +41,7 @@ play?.finish()  // 动作结束或取消时
 
 ## 音效与音乐（按需）
 
-在底座目录运行 `pnpm -s audio "描述想要的声音"`，通过本机 Codex CLI 的 Sound 插件生成原创音效和背景音乐。一次可以描述一个或多个声音。命令会列出 `public/assets/audio/` 下的成品路径，游戏里引用时去掉 `public/` 前缀。
+在底座目录运行 `pnpm -s audio "描述想要的声音"`，通过本机 Codex CLI 的 Sound 插件生成原创音效和背景音乐。一次可以描述一个或多个声音。命令用本机 `ffmpeg`（需支持 `libmp3lame`）自动转为 128 kbps、48 kHz 的 MP3，列出 `public/assets/audio/` 下的成品路径。游戏里引用时去掉 `public/` 前缀。
 
 ## 试玩转正式
 

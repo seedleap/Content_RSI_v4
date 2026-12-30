@@ -80,8 +80,8 @@ const sameFoundation:Record<string,readonly string[]>={
   // f824 之后只在购买代码里加了 Loopit 币图标，起步商店和说明跟着换，旧副本补齐后重测过构建。
   // 之后又把充一次的常见金额从 80 币改成 40 币，只动定价说明和标价提醒，成品和验收标准不变。
   // 再之后换成 Creator 0.2.22 的 RoomKit，都是固定文件，旧副本补齐后重测过构建、首个核心操作回放、内购和未登录分享页。
-  // 之后只加了可选的音频生成命令和说明，旧作无需补文件。
-  '4d9cfffd437d3cc42227ff1cff2cb7d7d4b1d13857f4c5b175cbadf6307761e4':['93ec8560bafa57ac91e2ecb0266d00d919470487572591006c91b0dcd1221c09'],
+  // 之后只加了可选的音频生成、转码命令和说明，旧作无需补文件。
+  '52b17b054df4d09830b1c1bc38bab4a42556844ee583c4688359d76eac28792a':['93ec8560bafa57ac91e2ecb0266d00d919470487572591006c91b0dcd1221c09'],
 }
 export const priorFoundations=()=>sameFoundation[foundationDigest()]??[]
 export const knownFoundation=(hash:string)=>hash===foundationDigest() || priorFoundations().includes(hash)
