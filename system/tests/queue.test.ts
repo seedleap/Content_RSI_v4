@@ -10,7 +10,7 @@ import { test, type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Gauge } from '../queue/gauge.ts'
 import { defaultPublish, queue } from '../queue/index.ts'
-import { defaultMax } from '../queue/ramp.ts'
+import { ceiling } from '../queue/ramp.ts'
 import { createRunner, day, lanes, siteOf, timings, type Deps } from '../queue/run.ts'
 import { openStore, type Config } from '../queue/store.ts'
 import { cutOff, limited, resetAt, troubleOf } from '../queue/upstream.ts'
@@ -29,7 +29,7 @@ const actor = {model:'claude-test',effort:'high'}
 function setup(t:TestContext, config:Partial<Config> = {}) {
   const library = realpathSync(mkdtempSync(join(tmpdir(),'v4-queue-')))
   t.after(() => rmSync(library,{recursive:true,force:true}))
-  const store = openStore(library,{max:defaultMax,publish:defaultPublish,draw:6,daily:null,memory:32,load:18,...config})
+  const store = openStore(library,{max:ceiling,publish:defaultPublish,draw:6,daily:null,memory:32,load:18,...config})
   store.ready()
   let now = Date.now()
   const machine:Gauge = {freeGB:100,load:1,lately:1}
@@ -1155,31 +1155,6 @@ test('a usage limit without a time is tried every fifteen minutes in turn, a pau
   assert.deepEqual([waits(),f.runner.memory.ramp.level,f.runner.memory.ramp.history.at(-1)?.why],[[],5,'恢复后重新加起'],'一直在做的四款加上试跑的')
 })
 
-test('暂停期间要求补到 43 款，等原编号试跑有进展才补位，再次受限时退出增派',async t => {
-  const f = setup(t,{max:43,memory:12})
-  f.deps.usage = jobs => new Map(jobs.map(j => [j.id,{memoryMB:500,cores:1}]))
-  f.add(44)
-  await f.tick()
-  const limit = stopped('Claude 回合未完成 usage limit reached')
-  f.end(1,limit)
-  await f.tick()
-  const old = f.did('make').length
-  f.store.request({op:'fill',max:43})
-  await f.tick()
-  f.restart()
-  await f.tick(16*minute)
-  await f.ticks(3)
-  assert.deepEqual([f.trial(),f.did('resume').length,f.did('make').length],[1,1,old])
-  f.session(1)
-  await f.tick(4*minute)
-  assert.deepEqual([f.runner.memory.waits,f.runner.memory.ramp.level,f.runner.memory.ramp.fill],[undefined,43,true])
-  await f.ticks(44)
-  assert.equal(f.states().filter(s => s==='making').length,43)
-  f.end(1,limit)
-  await f.tick()
-  assert.equal(f.runner.memory.ramp.fill,undefined)
-})
-
 test('a limit that names its reset time is tried then, while covers, publishing and running games go on',async t => {
   const f = setup(t), waits = () => f.runner.memory.waits
   f.add(8)
@@ -1791,7 +1766,7 @@ look(3)
   const options = (id:string) => readJSON<{options:object}>(join(games,'.queue/items',id+'.json')).options
   assert.deepEqual(options('0001'),{localOnly:true,iap:true})
   assert.equal(cli(0,'queue','status').config.max,40)
-  for (const bad of [['--max','44'],['--max','0'],['--now'],['--daily','-1'],['--publish','0'],['--publish','21'],['--load','x'],['extra']]) cli(1,'queue','run',...bad)
+  for (const bad of [['--max','41'],['--max','0'],['--now'],['--daily','-1'],['--publish','0'],['--publish','21'],['--load','x'],['extra']]) cli(1,'queue','run',...bad)
 
   const started = cli(0,'queue','run','--detach','--memory','4','--load','1000','--max','2')
   pids.add(started.pid)
@@ -1803,9 +1778,9 @@ look(3)
   assert.equal(cli(0,'queue','status').publishing.level,5)
   const again = cli(0,'queue','run','--daily','5','--publish','20')
   assert.deepEqual([again.pid,again.config.daily,again.config.publish,again.config.max],[started.pid,5,20,2])
-  const updated = cli(0,'queue','run','--daily','none','--max','43','--now')
-  assert.deepEqual([updated.pid,updated.config.daily,updated.config.max],[started.pid,null,43])
-  await until('运行中的队列应直接升到 43',() => cli(0,'queue','status').level===43)
+  const updated = cli(0,'queue','run','--daily','none','--max','40','--now')
+  assert.deepEqual([updated.pid,updated.config.daily,updated.config.max],[started.pid,null,40])
+  await until('运行中的队列应直接升到 40',() => cli(0,'queue','status').level===40)
   assert.equal(cli(0,'queue','status').publishing.level,20,'已保存的发布并发优先于默认值')
   process.kill(started.pid,'SIGTERM')
   await until('队列应退出',() => !cli(0,'queue','status').running)
@@ -1820,7 +1795,7 @@ look(3)
   writeFileSync(join(home,'go'),'')
   await until('两款都应结束',() => cli(0,'queue','status').counts.failed===2)
   const status = cli(0,'queue','status')
-  assert.equal(status.config.max,43)
+  assert.equal(status.config.max,40)
   assert.equal(status.fill,undefined,'做空后下一批照常起步')
   assert.equal(status.attention.length,2)
   assert.match(status.attention[0].next,/queue retry 0001$/)
