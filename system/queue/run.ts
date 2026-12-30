@@ -283,8 +283,6 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     const nextAt = dueAt(kind,problem,failed,at,limitRest)
     // 已经停下后，在途的陆续停下不推迟试跑，只有报出的重置时间更晚时才跟着改。
     if (old && !probing && !(kind==='limit' && resetAt(problem,at) && nextAt!>old.nextAt!)) return
-    // 首次暂停时取消旧的增派要求。暂停期间指定的新目标等试跑有进展再补。
-    if (!memory.waits) delete memory.ramp.fill
     // 试跑能走到用量或账号这一步，说明其他几样都通了。断网则说明不了别的。
     memory.waits = {...(probing && kind!=='network' ? {} : memory.waits),[kind]:{at:old?.at ?? deps.now(),reason:problem,failed,...(nextAt===undefined ? {} : {nextAt})}}
     // 断网时发布也多半不通：先一次只发一款，新作发之前先探路，免得留下结果不明的提交。
@@ -317,11 +315,11 @@ export function createRunner(library:string, store:Store, deps:Deps) {
   function reopen(why:string) {
     const now = deps.now(), {waits,outage,ramp} = memory
     Object.assign(memory,{waits:undefined,trial:undefined,breaks:undefined})
-    if (!ramp.fill) shift(() => reopened(ramp,{running:busy().length,max:store.config().max,now}))
+    shift(() => reopened(ramp,{running:busy().length,max:store.config().max,now}))
     // 网络通了，发布也马上试一款，不等满间隔。
     if (waits?.network && outage && !outage.login) outage.nextAt = now
     keep()
-    tell('制作已恢复，'+(ramp.fill ? '按指定目标补到 '+ramp.level+' 款' : '先同时做 '+ramp.level+' 款，再照常加')+'：'+why)
+    tell('制作已恢复，先同时做 '+ramp.level+' 款，再照常加：'+why)
   }
 
   // 明确拦截的单条列给人。其余同一网站连着三条都看不了，只暂缓这个网站，隔一阵试一条。

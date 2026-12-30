@@ -2,7 +2,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
-import { defaultMax } from '../queue/ramp.ts'
+import { ceiling } from '../queue/ramp.ts'
 import { openStore, unfinished, type Config, type Item, type Memory, type Pause, type Wait } from '../queue/store.ts'
 import { videoKey, videoLink } from '../review/link.ts'
 import type { Receipt } from '../release/index.ts'
@@ -67,7 +67,7 @@ export type BoardSnapshot = {
 }
 
 const defaults = (): Config => ({
-  max: defaultMax,
+  max: ceiling,
   publish: 5,
   draw: 6,
   daily: null,
