@@ -297,12 +297,13 @@ npm run -s v4 -- make 'https://example.org/review' --no-iap
 
 - **真实上架**　商品随正式发布登记，玩家会花真实的 Loopit 币。默认模式验收通过后直接公开，商品和价格不经人工确认。`pnpm build`、`shop` 自测和 `status` 的 `shop` 字段都会列出最低、中位、最高价和每件各买一次的合计，中位价低于 20 币时自测会提醒核对，不拦。定价标准见底座的 [guides/commerce.md](method/foundation/1214/guides/commerce.md#定价)。想先看过再上架，加 `--local-only`，试玩后再 `publish`。用 `--no-iap` 建档的作品如果自带商品表，验收不通过，交原会话移除。首轮创作提示要求做商业化入口，`--no-iap` 不改提示词，只是接入时不做真实商店。
 - **分工**　App 收银台扣币，平台把到账记进付费余额。底座让玩家本人的会话核销并存记录，房间读记录后调用作品的 `apply`，写进玩法和存档。作品只写商品表、商店样式和 `apply`。规则和接入步骤见底座的 [guides/commerce.md](method/foundation/1214/guides/commerce.md)，没开内购的作品不用读。
-- **不重不漏**　消耗品逐份核销，记成只增不减的累计数。房间把“已领份数”和发放内容写进同一份存档，断线、重试、双开或进程崩溃都不会多发或少发。上一笔没有结论时，同一商品不再下单。结果不明的约 10 秒后自动核对平台记录，确认没到账就重新开放，读不到记录时隔久一点再核对。处理中和待客服的仍等平台结论。
+- **不重不漏**　消耗品逐份核销，记成只增不减的累计数。房间把“已领份数”和发放内容写进同一份存档，断线、重试、双开或进程崩溃都不会多发或少发。
+- **购买报错**　没有待恢复操作时，若 Runtime 明确返回 `submitted: false`，或 Dock 在本地拦下请求，玩家可以再点。仅凭 `UNKNOWN_MODULE` 等错误码无法确定是否发单。结果不明时先锁住同一商品，约 10 秒后自动核对平台记录，没到账就重新开放，读不到记录时隔久一点再核对。处理中和待客服的仍等平台结论。
 - **验收**　`pnpm build` 核对商品表、图片和接线。开启内购的新作签收时，工坊用自己的 `shop` 套件核对副本，在本机模拟平台核对取消、购买、生效、重进、收银台出错后能否重新购买，以及余额不够时点花费按钮能否直接弹出付款，未通过不签收。这些作品改版验收时也会跑。旧作和独立作品不自动跑，由会话自测。模拟收银台照安卓 App 的顺序让网页退到后台、先返回结果再恢复。真机的暂停时机仍需在安卓手机上确认。`status` 把真实扣币和到账列为未验证，上线后需用真实账号买一次确认。
-- **线上前提**　玩家需要支持购买的 App，平台的购买开关也要打开。不满足时 `buy` 返回不可用，其余玩法照常。
+- **线上前提**　玩家需要支持购买的 App，平台的购买开关也要打开。确认当前环境不支持时，`buy` 返回不可用，其余玩法照常。
 - **旧作**　沿用旧底座的作品照常续作、改版和发布，不会被要求补文件。给旧作加内购要先把固定文件整套换成现行底座，工坊没有自动升级。独立作品用 `npm run -s create -- sync <目录>` 同步后按 guides/commerce.md 接入。
 
-`src/dock/` 是平台提供的客户端，取自 [codex-agent 0e74a42](https://github.com/seedleap/codex-agent/tree/0e74a428856c58fe403568ebb677c65b27c1662b/resources/skills/carmack-dock-function/client)，逐字节一致，升级时整份替换，不在本仓修改。
+`src/dock/` 的 `index.ts` 和 `bootstrap.ts` 与 [Creator 0.2.23 的 Dock 客户端](https://github.com/seedleap/codex-agent/tree/loopit-toolkit-v0.2.23/resources/skills/carmack-dock-function/client) 逐字节一致，升级时整份替换，不在本仓修改。商店使用底座的 `src/commerce.ts`。
 
 ### 后台制作与等待
 
@@ -644,7 +645,7 @@ npm ci
 
 ### RoomKit 与昵称
 
-`method/foundation/1214/` 的 `src/room/` 和 `server/room/` 是平台原版 RoomKit，取自 [codex-agent loopit-toolkit-v0.2.22](https://github.com/seedleap/codex-agent/tree/loopit-toolkit-v0.2.22/resources/skills/loopit-game-colyseus/assets)，逐字节一致，不在本仓修改。更新底座时整套替换，测试会核对摘要。
+`method/foundation/1214/` 的 `src/room/` 和 `server/room/` 是平台原版 RoomKit，与 [codex-agent loopit-toolkit-v0.2.23](https://github.com/seedleap/codex-agent/tree/loopit-toolkit-v0.2.23/resources/skills/loopit-game-colyseus/assets) 逐字节一致，不在本仓修改。更新底座时整套替换，测试会核对摘要。
 
 昵称只走 RoomKit。底座以空名字进房，RoomKit 读到 Loopit 昵称后随进房带上，晚到则入座后补一次。游客、App 外或读取失败时保留 `Player N`。重名由房间加编号，断线后若以新座位重进，旧座位保留期内也会加编号。`src/useSession.ts` 只另取账号 ID，供实验和作品识别本人。
 

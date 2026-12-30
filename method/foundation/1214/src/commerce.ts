@@ -80,10 +80,20 @@ const platform: Platform = {
   },
 }
 
-// 付款面板打开之前就被拒绝的错误，确定没有提交。其余错误的结果未知。
-const closed = new Set(['COMMERCE_UNAVAILABLE', 'COMMERCE_BINDING_REQUIRED', 'NOT_AVAILABLE', 'NOT_SUPPORTED', 'UNKNOWN_MODULE',
-  'UNKNOWN_ACTION', 'VERSION_MISMATCH', 'NO_BRIDGE_VERSION', 'PERMISSION_DENIED', 'AUTH_REQUIRED'])
+// 同一个错误码也可能在发单后返回。只有确认未提交，才用它选择提示。
+const unavailable = new Set(['COMMERCE_UNAVAILABLE', 'COMMERCE_BINDING_REQUIRED', 'NOT_AVAILABLE', 'NOT_SUPPORTED', 'UNSUPPORTED_CAPABILITY',
+  'UNKNOWN_MODULE', 'UNKNOWN_ACTION', 'VERSION_MISMATCH', 'NO_BRIDGE_VERSION', 'PERMISSION_DENIED', 'AUTH_REQUIRED', 'GAME_ACCESS_DENIED'])
 const codeOf = (error: unknown) => String((error as { code?: unknown })?.code ?? '')
+function refusal(error: unknown): Outcome | undefined {
+  const failure = error as { submitted?: unknown; operation?: unknown } | null
+  if (failure?.operation !== undefined) return
+  if (failure?.submitted === false) return unavailable.has(codeOf(error)) ? 'unavailable' : 'failed'
+  // Creator 0.2.23 的 Dock 在本地拦下这三种情况时还没带 submitted。服务端返回的错误不能按此处理。
+  if (failure?.submitted === undefined && error instanceof DockClientError && error.status === undefined) {
+    if (error.code === 'PURCHASE_NOT_SUBMITTED') return 'failed'
+    if (error.code === 'COMMERCE_UNAVAILABLE' || error.code === 'COMMERCE_BINDING_REQUIRED') return 'unavailable'
+  }
+}
 /** 记进埋点的错误代号。只认全大写的代号，不带报错原文。 */
 const problemOf = (error: unknown) => [codeOf(error), String((error as { message?: unknown })?.message ?? '')]
   .find(text => /^[A-Z][A-Z0-9_]{2,63}$/.test(text)) ?? 'UNCODED'
@@ -219,14 +229,11 @@ export function createShop(host: Platform = platform) {
           return status === 'closed' || status === 'cancelled' ? 'cancelled' : status === 'needs_repair' ? wait('support')
             : status === 'pending' ? wait('pending') : 'failed'
         } catch (error) {
-          const code = codeOf(error)
           onProblem?.(problemOf(error))
           // 重读平台记录，让会话恢复可用。读不到就等玩家刷新。
           await session.refresh().then(settle).catch(() => {})
-          if (error instanceof DockClientError && code === 'PURCHASE_NOT_SUBMITTED') return 'failed'
-          // 先看到没到账。App 发货后页面已换时，也会回一个普通的拒绝代号。
-          if (units(id) > held) return 'delivered'
-          return closed.has(code) ? 'unavailable' : wait('unknown')
+          // 发货后页面已换时，App 也可能报错。核对到新增权益就按到账处理。
+          return refusal(error) ?? (units(id) > held ? 'delivered' : wait('unknown'))
         }
       })
     } finally {
