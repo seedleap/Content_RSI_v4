@@ -521,8 +521,8 @@ test('two games cut off together stop making without spending retries, each is t
   assert.ok(network(),'写了文件，但还没撑过三分钟')
   await f.tick(minute)
   assert.equal(network(),undefined)
-  assert.match(f.told.at(-1)!,/^制作已恢复，先同时做 3 款.*试跑有了进展/)
-  assert.equal(f.runner.memory.ramp.level,3)
+  assert.match(f.told.at(-1)!,/^制作已恢复，先同时做 4 款.*试跑有了进展/)
+  assert.equal(f.runner.memory.ramp.level,4,'断网时一直在做的三款加上试跑的')
   await f.ticks(4)
   assert.deepEqual(f.states(),['retry','retry','making','making','making','making'],'在途已有四款，先不加')
   await f.ticks(8,minute)
@@ -1083,7 +1083,7 @@ const resets = (at:number) => {
   const d = new Date(at), pad = (n:number) => String(n).padStart(2,'0')
   return usage+d.toLocaleString('en-US',{month:'long',day:'numeric',timeZone:'UTC'})+' at '+pad(d.getUTCHours())+':'+pad(d.getUTCMinutes())+' UTC. To continue, ask your admin for more usage credits.'
 }
-test('a usage limit without a time is tried every fifteen minutes in turn, a pause made by a person comes first, and only real progress opens three',async t => {
+test('a usage limit without a time is tried every fifteen minutes in turn, a pause made by a person comes first, and only real progress opens up again',async t => {
   const f = setup(t), limit = stopped('Claude 回合未完成 usage limit reached')
   f.add(8)
   await f.ticks(3)
@@ -1119,7 +1119,7 @@ test('a usage limit without a time is tried every fifteen minutes in turn, a pau
   assert.deepEqual([f.store.paused()?.kind,waits(),calls()],['user',['limit'],before+3])
   f.store.unpause()
   await f.tick()
-  assert.deepEqual([waits(),f.runner.memory.ramp.level,f.runner.memory.ramp.history.at(-1)?.why],[[],3,'恢复后重新加起'])
+  assert.deepEqual([waits(),f.runner.memory.ramp.level,f.runner.memory.ramp.history.at(-1)?.why],[[],5,'恢复后重新加起'],'一直在做的四款加上试跑的')
 })
 
 test('a limit that names its reset time is tried then, while covers, publishing and running games go on',async t => {
@@ -1590,7 +1590,7 @@ test('stopped making is forgotten once no game is left to try',async t => {
   assert.deepEqual([f.runner.memory.waits,f.runner.memory.ramp.level],[undefined,15])
 })
 
-test('a batch opens with fifteen games, adds three every three minutes, and a timeout in a running game takes two back at once',async t => {
+test('a batch opens with fifteen games, adds three every three minutes, and a timeout in a running game takes two back only while the machine is busy',async t => {
   const f = setup(t,{max:20})
   // 旧版队列减到 3 款后留下的记录，还在二十分钟不加款的时间里。更新后重新从 15 款起步，历史保留。
   const history = [{at:'2026-12-26T03:03:57.675Z',from:5,to:3,why:'负载 27.6，超过 18'}]
@@ -1618,14 +1618,21 @@ test('a batch opens with fifteen games, adds three every three minutes, and a ti
   await f.ticks(3)
   assert.equal(making(),20)
   assert.match(f.runner.memory.hold!,/上限 20 款/)
-  // 第 3 款验收超时重试，制作还在继续。
-  const runs = join(f.dir(f.item(3).gameId!),'runs.jsonl')
-  writeFileSync(runs,readFileSync(runs,'utf8')+JSON.stringify({action:'check-retry',at:new Date(f.now).toISOString()})+'\n')
+  // 第 3 款验收超时重试，制作还在继续。负载低于加款线时只记录。
+  const late = () => appendFileSync(join(f.dir(f.item(3).gameId!),'runs.jsonl'),JSON.stringify({action:'check-retry',at:new Date(f.now).toISOString()})+'\n')
+  late()
   await f.tick(31000)
-  assert.deepEqual([f.item(3).late,f.runner.memory.ramp.level,making()],[1,18,20])
+  assert.deepEqual([f.item(3).late,f.runner.memory.ramp.level,f.runner.memory.ramp.holdUntil],[1,20,undefined])
+  assert.match(f.log.at(-1)!,/条目 0003 .* 出现超时，负载 5\.0，低于 12，不减同时款数/)
+  // 忙的时候再超时才减。
+  f.machine.lately = 12
+  late()
+  await f.tick(31000)
+  assert.deepEqual([f.item(3).late,f.runner.memory.ramp.level,making()],[2,18,20])
   assert.match(f.log.at(-1)!,/20 → 18：条目 0003 .* 出现超时/)
   await f.ticks(3,31000)
   assert.equal(f.runner.memory.ramp.level,18,'同一次超时只算一回')
+  f.machine.lately = 5
   // 队列重启沿用已经跑出来的款数，全部做完后下一批重新从 15 款起步。
   f.restart()
   assert.equal(f.runner.memory.ramp.level,18)

@@ -1,4 +1,4 @@
-// 同时制作的款数随本机余量变化：每批先开 15 款，跑满三分钟仍有余量就加三款，吃紧或出现超时就减。纯规则，不读本机状态。
+// 同时制作的款数随本机余量变化：每批先开 15 款，跑满三分钟仍有余量就加三款，吃紧或在忙时出现超时就减。纯规则，不读本机状态。
 export const ceiling = 40
 const opening = 15, floor = 3, more = 3, fewer = 2
 const minute = 60*1000
@@ -72,11 +72,12 @@ export function observe(r:Ramp, s:Reading):string|undefined {
     return '最近 '+lately+' 款用时 '+Math.round(median(r.recent))+' 分钟，比最先做完的 '+Math.round(median(r.first))+' 分钟慢三成以上，暂不加款'
   if (room>0) move(r,Math.min(max,r.level+Math.min(more,room)),'有余量',now)
 }
-// 出现验收或回合超时就减，不等一批做完。
+// 忙的时候出现验收或回合超时就减，不等一批做完。
 export const slipped = (r:Ramp, why:string, s:{running:number, max:number, now:number}) => lower(r,why,s)
-// 上游或网络恢复后，试跑的那一款有了进展才放开，先到最低款数，再照常加。
-export function reopened(r:Ramp, max:number, now:number) {
-  move(r,lowest(max),'恢复后重新加起',now)
+// 上游或网络恢复后，试跑的那一款有了进展才放开，再照常加。停着时一直在做的说明不了有问题，
+// 所以只收到在做的款数，全断了才从最低款数加起。停下前已经减过的不因恢复抬高。
+export function reopened(r:Ramp, {running, max, now}:{running:number, max:number, now:number}) {
+  move(r,Math.max(lowest(max),Math.min(r.level,running)),'恢复后重新加起',now)
   delete r.full
 }
 export function paced(r:Ramp, pace:number) {

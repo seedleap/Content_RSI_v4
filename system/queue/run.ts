@@ -18,7 +18,7 @@ import { latest } from '../release/index.ts'
 import { readPin } from '../release/pin.ts'
 import { local, versionKey } from '../version.ts'
 import { gauge, usage, type Gauge } from './gauge.ts'
-import { lowest, observe, paced, perGame, reopened, rested, restore, roomFor, slipped } from './ramp.ts'
+import { calm, lowest, observe, paced, perGame, reopened, rested, restore, roomFor, slipped } from './ramp.ts'
 import type { Closed, Config, Item, Memory, Outage, Store } from './store.ts'
 import { cutOff, everyone, fullSlots, noSlot, resetAt, sessionSlot, slotQuotas, troubleOf, troubles, wrapped, type SlotQuota, type Trouble } from './upstream.ts'
 
@@ -155,10 +155,13 @@ export function createRunner(library:string, store:Store, deps:Deps) {
   // 链接要先备成素材再制作。本地视频已经是素材，已经建档的作品也不用再备，包括更新前按链接建的。
   const bare = (item:Item) => !item.material && siteOf(item.input)!==undefined && !ours(item)
   const busy = () => [...items.values()].filter(i => i.state==='starting' || i.state==='making')
-  // 制作记录里的超时次数只增不减，比上次多就是刚出现的。
+  // 制作记录里的超时次数只增不减，比上次多就是刚出现的。回合超时要等到上限才知道，那时本机可能早就不忙了，
+  // 负载低于加款线的只记录。读不到负载时照减。
   function overran(item:Item, late:number) {
     if (late<=(item.late ?? 0)) return
     save(item,{late})
+    const g = deps.gauge(), load = Math.max(g.load,g.lately), line = calm(store.config().load)
+    if (load>0 && load<line) return note(item,'出现超时，负载 '+load.toFixed(1)+'，低于 '+line.toFixed(0)+'，不减同时款数')
     shift(() => slipped(memory.ramp,name(item)+' 出现超时',{running:busy().length,max:store.config().max,now:deps.now()}))
   }
   // 连续失败多半是环境或账号的问题，继续派只会把剩下的条目也耗掉。
@@ -310,13 +313,13 @@ export function createRunner(library:string, store:Store, deps:Deps) {
   }
   // 试跑的那款真的有了进展，或有人要求恢复，才放开。
   function reopen(why:string) {
-    const now = deps.now(), {waits,outage} = memory, {max} = store.config()
+    const now = deps.now(), {waits,outage,ramp} = memory
     Object.assign(memory,{waits:undefined,trial:undefined,breaks:undefined})
-    shift(() => reopened(memory.ramp,max,now))
+    shift(() => reopened(ramp,{running:busy().length,max:store.config().max,now}))
     // 网络通了，发布也马上试一款，不等满间隔。
     if (waits?.network && outage && !outage.login) outage.nextAt = now
     keep()
-    tell('制作已恢复，先同时做 '+lowest(max)+' 款，再照常加：'+why)
+    tell('制作已恢复，先同时做 '+ramp.level+' 款，再照常加：'+why)
   }
 
   // 明确拦截的单条列给人。其余同一网站连着三条都看不了，只暂缓这个网站，隔一阵试一条。
