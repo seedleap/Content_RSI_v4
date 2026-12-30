@@ -45,7 +45,7 @@ export async function autoRelease(dir:string,g:Game,signal:AbortSignal,log:Repor
     check(staging || prod || !expired.some(Boolean) || expiredControl,'首发实验已过期，全部到期且核实原体验后可手动 publish --expired-control')
   }
   check(!expiredControl || launch,'仅用于已到期的首发实验')
-  const accounts=g.stagingOnly ? stagingAccount() : configureAccounts(dir,prodOnly?{singleProd:true}:undefined)
+  const accounts=g.stagingOnly ? stagingAccount() : configureAccounts(dir,{singleProd:prodOnly,prodUid:g.prodUid})
   // A replaced cover reaches staging first, so the two receipts may briefly differ.
   check(!prod || !staging || staging.projectId!==prod.projectId,'两端发布档案冲突，请人工核对')
   for(const prior of [staging,prod]){

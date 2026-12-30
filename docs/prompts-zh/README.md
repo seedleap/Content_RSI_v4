@@ -14,6 +14,8 @@
 | 盲玩（`--blind`） | [blind.md](blind.md) | [blind.md](../../method/prompts/blind.md) |
 | 封面 | [cover.md](cover.md) | [cover.md](../../method/prompts/cover.md) |
 
+首轮目标默认是一小时。单作指定 `--play-hours 3` 时，建档时将对应首轮的 `for an hour` 换成 `for 3 hours`，中文对应“三小时”。游戏类、非游戏类和一步到位都适用，接入提示词不变。
+
 ## 代码里拼接的说明
 
 除了上面的文件，工坊还会按情况在前后加上这些话。`{…}` 是运行时填入的内容。验收报错按检查工具的中文原文填入，不翻译。

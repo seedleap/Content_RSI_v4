@@ -33,6 +33,8 @@ export type Game = {
   handoff?:true,
   // true 只发测试号，由 --staging-only 写入。false 表示用户已用 publish --prod 明确转正式号。没有这个字段的默认只发正式号，已发过测试号的两端同步。
   stagingOnly?:boolean,
+  // 单作指定的正式号与首轮游玩时长。不指定时照旧随机分号、使用原文。
+  prodUid?:string, playHours?:number,
   // 仅新建本地制作时写入。首次显式发布后消费，后续暂停不能复用。
   pendingLocalMake?:string,
   status:'creating'|'prototype'|'integrating'|'checking'|'ready'|'failed'|'blocked'|'interrupted',
@@ -91,12 +93,18 @@ export function heldReason(g:Game){
   if(e?.core==='verified')return
   return '首个核心操作未经工坊回放证实，未自动公开。人工试玩确认后运行 publish。'+(e?.problem??'缺少验收证据')
 }
-export function beginRun(dir:string, actor:Actor, opts:{blind?:boolean,merged?:boolean,kind?:Kind}={}):Game['run'] {
+export function beginRun(dir:string, actor:Actor, opts:{blind?:boolean,merged?:boolean,kind?:Kind,playHours?:number}={}):Game['run'] {
   const prompt=(name:string)=>readFileSync(join(repo,'method/prompts',name+'.md'),'utf8')
   const method:Method={
     actor,...(opts.merged ? {create:prompt('merged').trim()} : {create:prompt(opts.kind==='non-game' ? 'create-non-game' : 'create'),integrate:prompt('integrate').trim()}),
     foundationHash:foundationDigest(),checksHash:checkHash(),
     ...(opts.blind ? {blind:prompt('blind').trim()} : {}),
+  }
+  // 在计算摘要前只改本作的游玩目标。模板变动时拒绝悄悄沿用默认时长。
+  if(opts.playHours!==undefined && opts.playHours!==1){
+    const goal='for an hour'
+    if(method.create.split(goal).length!==2)throw new Error('首轮提示词未找到唯一的游玩时长，无法使用 --play-hours')
+    method.create=method.create.replace(goal,'for '+opts.playHours+' hours')
   }
   writeJSON(join(dir,'method.json'),method)
   return {runId:randomUUID(),methodId:sha(JSON.stringify(method)),phase:'create',repairs:0,inputTokens:null,outputTokens:null}

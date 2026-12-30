@@ -60,6 +60,23 @@ const [one,two,three,four] = [1,2,3,4].map(n => 'game_1226_000'+n)
 // 看得出是哪一版：续作的提示和首轮提示词都不同。
 const second = {'system/cli.ts':(s:string) => s.replace("log('续作 '","log('新版续作 '"),'method/prompts/create.md':(s:string) => s+'\n新版提示词\n'}
 
+test('单作后台建档核对并保留指定的正式号和游玩时长',{skip},t=>{
+  const {v4,root,games,video}=workshop(t)
+  const priv=join(root,'.loopit-publisher-private'), profile=join(root,'.loopit-profiles','sample')
+  mkdirSync(priv)
+  mkdirSync(profile,{recursive:true})
+  const account={id:'sample',env:'prod',enabled:true,uid:'9007199254740993'}
+  writeFileSync(join(profile,'credentials.json'),'{}')
+  writeFileSync(join(priv,'official-accounts.json'),JSON.stringify({allocationMode:'random',splitAccounts:['sample'],accounts:{sample:account}}))
+  const launch=(uid:string)=>v4('make',video,'--local-only','--kind','game','--id',one,'--detach','--play-hours','3','--prod-uid',uid)
+  assert.match(launch('9007199254740992').err,/唯一启用/)
+  assert.ok(!existsSync(join(games,one)))
+  const start=launch(account.uid).row
+  assert.deepEqual([start.prodUid,start.playHours],[account.uid,3])
+  const result=v4('wait',one,'--after',String(start.seq)).row.result
+  assert.deepEqual([result.prodUid,result.playHours],[account.uid,3])
+})
+
 test('a game keeps the version it started with while the main directory moves on',{skip,timeout:120000},t => {
   const {first,commit,make,v4,game,ran,main,games} = workshop(t)
   make(one)
