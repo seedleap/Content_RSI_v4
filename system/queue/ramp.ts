@@ -15,7 +15,7 @@ export const calm = (load:number) => load*2/3
 // opening 是这份记录采用的起步款数，更新后和现行的不同就重新起步。
 export type Ramp = {
   level:number, opening:number, since:number, full?:number, first:number[], recent:number[],
-  over?:number, loweredAt?:number, holdUntil?:number,
+  over?:number, loweredAt?:number, holdUntil?:number, fill?:true,
   history:{at:string, from:number, to:number, why:string}[]
 }
 export const lowest = (max:number) => Math.min(floor,max)
@@ -31,11 +31,17 @@ export function restore(old:Omit<Partial<Ramp>,'full'>&{full?:number|boolean}|un
 }
 
 function move(r:Ramp, to:number, why:string, now:number) {
+  // 降档、上游恢复或换批时回到常规预留，即使目标款数恰好没变。
+  delete r.fill
   if (to===r.level) return
   r.history = [...r.history,{at:new Date(now).toISOString(),from:r.level,to,why}].slice(-40)
   r.level = to
   r.since = now
   delete r.full
+}
+export function fill(r:Ramp, max:number, now:number) {
+  move(r,max,'人工要求立即补到上限',now)
+  r.fill = true
 }
 // 在做的只有最低款数时，吃紧多半是上一批或别的程序留下的，停派就够了，不因此丢掉起步款数。
 function lower(r:Ramp, why:string, {running, max, now}:{running:number, max:number, now:number}) {

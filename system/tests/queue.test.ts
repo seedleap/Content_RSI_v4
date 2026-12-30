@@ -203,6 +203,39 @@ test('games start one per round up to the limit, and each finished one makes roo
   assert.equal(f.did('publish').length,0,'仅本地的不发布')
 })
 
+test('立即补位只在本批生效，按实测占用补到 40，仍为未测到的制作预留内存',async t => {
+  const f = setup(t,{memory:12})
+  f.add(41)
+  f.deps.usage = jobs => new Map(jobs.map(j => [j.id,{memoryMB:500,cores:1}]))
+  await f.ticks(15)
+  f.machine.freeGB = 16
+  await f.tick()
+  assert.equal(f.did('make').length,15)
+  f.store.request({op:'fill',max:40})
+  f.machine.load = 19
+  await f.tick()
+  assert.equal(f.runner.memory.ramp.level,40)
+  assert.equal(f.did('make').length,15,'仍受负载保护')
+  f.machine.load = 2
+  f.machine.freeGB = 14
+  await f.tick()
+  assert.equal(f.did('make').length,15,'扣掉底线后仍需够一款')
+  f.machine.freeGB = 16
+  await f.tick()
+  await f.tick(2000)
+  assert.equal(f.did('make').length,16,'还没测到新派作品的占用')
+  f.restart()
+  await f.ticks(25,30000)
+  assert.equal(f.did('make').length,40)
+  assert.equal(new Set(f.did('make').map(c => c[3])).size,40)
+  assert.equal((await f.status_()).fill,true)
+  f.machine.load = 20
+  await f.tick()
+  await f.tick(minute)
+  assert.equal(f.runner.memory.ramp.level,38)
+  assert.equal(f.runner.memory.ramp.fill,undefined)
+})
+
 test('low memory or a high load stops new games, leaves running ones alone, and every game keeps its memory reserved',async t => {
   const f = setup(t)
   f.add(6)
@@ -1733,7 +1766,7 @@ look(3)
   const options = (id:string) => readJSON<{options:object}>(join(games,'.queue/items',id+'.json')).options
   assert.deepEqual(options('0001'),{localOnly:true,iap:true})
   assert.equal(cli(0,'queue','status').config.max,40)
-  for (const bad of [['--max','41'],['--max','0'],['--daily','-1'],['--publish','0'],['--publish','21'],['--load','x'],['extra']]) cli(1,'queue','run',...bad)
+  for (const bad of [['--max','41'],['--max','0'],['--now'],['--daily','-1'],['--publish','0'],['--publish','21'],['--load','x'],['extra']]) cli(1,'queue','run',...bad)
 
   const started = cli(0,'queue','run','--detach','--memory','4','--load','1000','--max','2')
   pids.add(started.pid)
@@ -1745,8 +1778,9 @@ look(3)
   assert.equal(cli(0,'queue','status').publishing.level,5)
   const again = cli(0,'queue','run','--daily','5','--publish','20')
   assert.deepEqual([again.pid,again.config.daily,again.config.publish,again.config.max],[started.pid,5,20,2])
-  const updated = cli(0,'queue','run','--daily','none','--max','40')
+  const updated = cli(0,'queue','run','--daily','none','--max','40','--now')
   assert.deepEqual([updated.pid,updated.config.daily,updated.config.max],[started.pid,null,40])
+  await until('运行中的队列应直接升到 40',() => cli(0,'queue','status').level===40)
   assert.equal(cli(0,'queue','status').publishing.level,20,'已保存的发布并发优先于默认值')
   process.kill(started.pid,'SIGTERM')
   await until('队列应退出',() => !cli(0,'queue','status').running)
@@ -1762,6 +1796,7 @@ look(3)
   await until('两款都应结束',() => cli(0,'queue','status').counts.failed===2)
   const status = cli(0,'queue','status')
   assert.equal(status.config.max,40)
+  assert.equal(status.fill,undefined,'做空后下一批照常起步')
   assert.equal(status.attention.length,2)
   assert.match(status.attention[0].next,/queue retry 0001$/)
   assert.deepEqual(status.attention.map((a:{input:string}) => a.input).sort(),[link(1),link(2)])
