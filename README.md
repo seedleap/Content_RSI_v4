@@ -567,6 +567,21 @@ npm run -s v4 -- tag --on                             # 打开自动登记，--o
 
 与[申请推荐](#申请推荐)共用后台客户端、登录配置和环境变量，账号需要有来源名单的查看和管理权限。
 
+## 进度与查收看板
+
+在局域网内查看全部批次的实时制作进度、封面与可玩分享链接，并支持直接粘贴飞书多维表格、电子表格或云文档链接批量导入新视频入队。不拆分测试号与正式号视图，时间统一显示为北京时间（UTC+8）。
+
+```sh
+npm run -s v4 -- board --detach                  # 后台启动（默认 0.0.0.0:4780），返回本机与局域网地址
+npm run -s v4 -- board --status                  # 查看运行状态与访问地址
+npm run -s v4 -- board --stop                    # 停止后台看板
+npm run -s v4 -- board --port 4780 --host 0.0.0.0 # 前台启动（可配合 macOS LaunchAgent 开机常驻）
+```
+
+- **进度与查收**　直接读取本机 `games/` 与 `games/.queue/`，按批次展示已上线、制作中、排队、异常与其他五档进度；每款附 2:3 封面缩略图（点击放大）与可一键复制的分享链接，优先取正式号链接，无正式号时回退测试号链接。
+- **飞书导入制作**　在顶栏粘贴飞书链接，调用本机已登录的 `lark-cli` 解析其中的公开视频链接（B 站、YouTube、抖音、TikTok 等）与多维表格视频附件，自动跳过队列中已有或已制作过的重复项。确认后把附件下载到 `选题/飞书-<标识>/视频/`，再通过 `queue add` 入队；队列未运行时自动执行 `queue run --detach`。
+- **单测与替换**　使用 `CONTENT_RSI_V4_LARK_BIN` 与 `CONTENT_RSI_V4_BOARD_V4_BIN` 可在测试里注入替身命令，不访问真实飞书或生产队列。
+
 ## 文件与账号
 
 `method/prompts/` 存判断视频类型的提示词（`kind.md`）、两轮的首轮和接入提示词（游戏类 `create.md`、非游戏类 `create-non-game.md`，接入共用 `integrate.md`）、一步到位的完整提示词（`merged.md`）、盲玩提示词和封面提示词，都是英文。`docs/prompts-zh/` 是对应的中文版，只供查看，制作时不读取，入口是[产线提示词中文版](docs/prompts-zh/README.md)，代码里拼接的外层、续作、返修和内购等说明也列在里面。`method/foundation/1214/` 是完整底座，其中 `qa/` 是随底座交给每款作品的通用自测套件。每款作品都在 `games/<编号>/`，原型在 `prototype/`，工作副本在 `work/`，本作自存的底座在 `foundation/`，返修前的快照在 `snapshots/`，签收源码在 `current/`，回执和封面在 `releases/`。盲玩报告在 `runs/<运行号>/`。后台制作的输出和结果在 `detached.log` 与 `detached.json`。游戏库不进 Git，请单独备份。
