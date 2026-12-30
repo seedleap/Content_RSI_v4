@@ -161,6 +161,7 @@ npm run -s v4 -- material status
 2. **备视频**　只做用户指定的编号，存进现有的[素材库](#素材库)，再把素材编号和状态回填到表里。不启动制作，不加入队列。
 
 - **表在哪里**　主目录的 `选题/选题库.csv`，可用 `CONTENT_RSI_V4_TOPICS_FILE` 改。只留本机，不进 Git，请自行备份。可以用表格软件直接改，存成 CSV UTF-8。
+- **分类词典**　`.agents/skills/loopit-select-topics/taxonomy/` 随仓库维护 3 张英文参考表，对齐线上 `play_type_v3`（L0–L3）、`content_theme`（L0–L3）与 `vibe`（22 枚举）；`theme_ip` 为开放文本，`add` 时自动校验分类值。
 - **怎么调整**　条数、比例、时长和平台等口径写在 Skill 的“默认口径”里，改那里就行。列可以随时增删、改顺序，脚本按表里现有的表头读写，只要求保留 `编号` 和 `链接`。
 
 ## 制作环境
