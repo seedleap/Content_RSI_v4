@@ -22,7 +22,8 @@ export type Item = {
   // retries 已自动续办的次数，nextAt 之前不再派发。
   retries:number, nextAt?:number, startedAt?:number, signedAt?:number,
   // cuts 是只有这一款连着断线、上游报错的次数，不占续办次数。unseen 是这条视频没看成的次数，满 3 次就不再试。
-  cuts?:number, unseen?:number,
+  // fresh 表示原槽位遇长期限额（>5h），下次续办传 --fresh-session 换健康槽位新开会话。
+  cuts?:number, unseen?:number, fresh?:true,
   // 封面没画成的次数，画成后清掉。cuts 是其中因断线、上游报错没画成的，不算在 tries 里。
   cover?:{tries:number, cuts?:number},
   // stuck 首发中断、等待核对后续办的起始时间。

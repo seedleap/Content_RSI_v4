@@ -29,6 +29,8 @@ export type Game = {
   // video 是直接给的本地视频。url 不为空的是以前按链接制作的，会话自己打开网页观看，续作照旧。
   url:string, video?:string, material?:{id:string,url:string,files:string[]},
   createdAt:string, updatedAt:string, threadId?:string, draft?:string, localOnly?:boolean,
+  // 原槽位长期限额后待换新会话接手接入/返修，绑定新会话后清除。
+  handoff?:true,
   // true 只发测试号，由 --staging-only 写入。false 表示用户已用 publish --prod 明确转正式号。没有这个字段的默认只发正式号，已发过测试号的两端同步。
   stagingOnly?:boolean,
   // 仅新建本地制作时写入。首次显式发布后消费，后续暂停不能复用。

@@ -59,3 +59,13 @@ export function discardDraft(dir:string,g:Game,work:string){
     rmdirSync(dirname(work))
   }catch{ /* The archived copy is authoritative. Keep any remaining draft. */ }
 }
+
+// 首轮因原槽位长期限额需要换新会话重开时，清掉半截草稿目录。
+export function clearDraft(dir:string,g:Game){
+  const work=g.draft
+  if(!work)return
+  if(g.prototype || g.run.phase!=='create' || !known(dir,g,work))
+    throw new Error('当前状态不能清理首轮草稿')
+  rmSync(dirname(work),{recursive:true,force:true})
+  delete g.draft
+}

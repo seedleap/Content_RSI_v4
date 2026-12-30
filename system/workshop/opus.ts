@@ -25,6 +25,8 @@ export type Request={
   merged?:boolean
   // Set only when resume continues a turn that may already have reached the thread.
   resumed?:boolean
+  // Set when handing off an interrupted integration/repair to a fresh session on another slot.
+  handoff?:boolean
   timeout?:number
 }
 
@@ -62,8 +64,8 @@ export function supported(actor:Actor){
 // back to the session it opened, still with the round-one note and nothing more.
 // The blind tester always opens a new session, told only where the game runs.
 export function brief(req:Request){
-  const {phase,thread,resumed=false,game}=req
-  if((phase==='integrate' && !thread) || (phase==='create' && Boolean(thread)!==resumed))
+  const {phase,thread,resumed=false,handoff=false,game}=req
+  if((phase==='integrate' && !thread && !handoff) || (phase==='create' && Boolean(thread)!==resumed))
     throw new Error('首轮必须新开会话，只有续作中断的首轮可接回本作会话；接入只能续接原会话')
   if(phase==='blind' && (thread || resumed || !game))throw new Error('盲玩必须新开会话，并给出游戏地址')
   if(phase==='kind' && (thread || resumed))throw new Error('判断视频类型必须新开会话')

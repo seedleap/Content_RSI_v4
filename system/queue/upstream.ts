@@ -20,16 +20,32 @@ export function sessionSlot(id:string) {
   } catch { /* 缺绑定的按未知槽位试跑 */ }
 }
 
-// 只用 Hub 明示的五小时收尾线，不拿它推算周限额。查不到时仍由原槽位单款试跑。
-export function fullSlots() {
-  const full = new Set<string>()
+// 综合 Hub 的 5h 与 7d 收尾判定和准确重置时间，避免 V4 自己猜限额或每 15 分钟空转。
+export type SlotQuota = {blocked:boolean, metric?:string, resetsAt?:number}
+export function slotQuotas() {
+  const map = new Map<string,SlotQuota>()
   try {
-    const {ok,slots,wrapThreshold} = JSON.parse(execFileSync(process.execPath,[hub(),'slots'],
+    const {ok,slots,wrapThreshold,weeklyWrapThreshold} = JSON.parse(execFileSync(process.execPath,[hub(),'slots'],
       {encoding:'utf8',timeout:3000,stdio:['ignore','pipe','ignore']}))
-    if (ok && wrapThreshold>0) for (const slot of slots)
-      if (slot.fiveHourPct>=wrapThreshold) full.add(String(slot.id))
+    if (ok && Array.isArray(slots)) for (const slot of slots) {
+      const id = String(slot.id)
+      if (typeof slot.shouldWrap==='boolean') {
+        const resetsAt = typeof slot.resetsAtMs==='number' && slot.resetsAtMs>0 ? slot.resetsAtMs : undefined
+        map.set(id,{blocked:slot.shouldWrap,...(slot.blockMetric ? {metric:String(slot.blockMetric)} : {}),...(resetsAt ? {resetsAt} : {})})
+        continue
+      }
+      const fiveHit = wrapThreshold>0 && slot.fiveHourPct>=wrapThreshold
+      const weekHit = weeklyWrapThreshold>0 && slot.sevenDayPct>=weeklyWrapThreshold
+      const resetsAt = weekHit ? slot.sevenDayResetsAtMs : fiveHit ? slot.fiveHourResetsAtMs : undefined
+      map.set(id,{blocked:Boolean(fiveHit || weekHit),...(weekHit ? {metric:'7d'} : fiveHit ? {metric:'5h'} : {}),
+        ...(typeof resetsAt==='number' && resetsAt>0 ? {resetsAt} : {})})
+    }
   } catch { /* Hub 没响应不阻塞其他环节 */ }
-  return full
+  return map
+}
+
+export function fullSlots() {
+  return new Set([...slotQuotas()].filter(([,q]) => q.blocked).map(([id]) => id))
 }
 
 // limit 限流或用量到顶　network 断线　overload 上游临时出错（5xx、529）　auth 登录或授权失效

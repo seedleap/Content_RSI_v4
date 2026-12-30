@@ -6,6 +6,7 @@ import { abandoned, bootedAt, readJSON, writeJSON } from './files.ts'
 // 不读制作日志，也不占写锁。其余记录（建档、会话、开始验收等）只推进序号，不作为节点。
 // multiplayer 只见于已签收的旧三轮作品，留着供从头列出记录。
 const nodes:Record<string,string> = {
+  'session-reset':'原槽位长期限额，已换新会话续作',
   prototype:'首轮完成，原型已封存', multiplayer:'本地多人完成', integrate:'接入完成', blind:'盲玩结束', 'blind-reply':'原会话已处理盲玩反馈',
   'repair-started':'验收未通过，交原会话返修', 'repair-held':'同一报错出现在多款作品上，没有派返修，等用户决定', repair:'返修完成，开始复验', accepted:'验收通过，已签收',
   failed:'验收未通过，制作停止', blocked:'制作受阻', interrupted:'制作已中断',

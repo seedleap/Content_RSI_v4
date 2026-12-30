@@ -84,7 +84,7 @@ function sawReview(file:string,log:Report){
 // Runs every stage that is not finished yet. resumed names a turn that may have been
 // dispatched before. It continues in the original thread and workspace.
 export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,engine=invoke,
-  verifier?:Verifier,resumed?:Turn,launch?:Launch){
+  verifier?:Verifier,resumed?:Turn,launch?:Launch,handoff=false){
   const reports=join(dir,'runs',g.run.runId)
   mkdirSync(reports,{recursive:true})
   const viewing=join(reports,'review.jsonl')
@@ -101,14 +101,16 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
   }
   const carried:Carried=new Map()
   // 上一回合结束时还归会话管的服务，验收后会话多半已经退出，再收一次。
-  const examine=(final:boolean)=>check(dir,g,signal,record,verifier,final)
+  const examine=(final:boolean)=>check(dir,g,signal,record,verifier,final,handoff || g.handoff)
     .finally(()=>reclaim(join(dir,'work'),record,{patience:0,carried}))
   async function turn(label:Turn,override?:string){
     signal.throwIfAborted()
-    const {work,prompt,phase,actor}=instructions(dir,g)
-    if(label===resumed&&!g.threadId)throw new Error('缺少原会话，无法续作')
+    const takingOver=(handoff || g.handoff) && !g.threadId
+    const {work,prompt,phase,actor}=instructions(dir,g,takingOver)
+    if(label===resumed && !g.threadId && !takingOver)throw new Error('缺少原会话，无法续作')
     const request=override??prompt
-    const response=await engine({cwd:work,actor,phase,thread:g.threadId,resumed:label===resumed,merged:g.merged,
+    const response=await engine({cwd:work,actor,phase,thread:g.threadId,resumed:label===resumed && !takingOver,
+      handoff:takingOver && phase==='integrate',merged:g.merged,
       review:g.url ? {url:g.url,record:viewing} : undefined,sourced:!!g.material,
       prompt:label===resumed?continuation(request):request,
       signal,log:record,onThread:id=>{
@@ -170,9 +172,9 @@ export async function produce(dir:string,g:Game,signal:AbortSignal,log:Report,en
         }
         // Judge the stored record, so a stop right after the turn cannot skip the verdict.
         if(g.url)sawReview(viewing,record)
-        savePrototype(dir,g)
+        savePrototype(dir,g,handoff || g.handoff)
       }
-      integrate(dir,g)
+      integrate(dir,g,handoff || g.handoff)
     }
     if(!integrated(dir,g))await turn('integrate')
     if(!g.run.repairs)await blind()

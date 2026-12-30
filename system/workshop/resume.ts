@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync } from 'node:fs'
+import { lstatSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { logState, readMethod, references, type Game } from './ledger.ts'
 import { invoke, supported } from './opus.ts'
@@ -7,7 +7,7 @@ import { foundationFor } from './ownFoundation.ts'
 import { blindStep, finished, integrated, produce, type Turn } from './produce.ts'
 import type { Report } from './runtime.ts'
 import { heldBack } from './scene.ts'
-import { workPath } from './workspace.ts'
+import { clearDraft, workPath } from './workspace.ts'
 import type { Launch } from '../blind/session.ts'
 
 type Step = 'create'|'seal'|'integrate'|'blind'|'reply'|'check'|'repair'|'recheck'
@@ -60,13 +60,33 @@ export function canResume(dir:string, g:Game) {
 
 // Call under the game's writer lock, after recovering an interrupted switch.
 export async function resumeTurns(dir:string, g:Game, signal:AbortSignal, log:Report, engine=invoke,
-  verifier?:Parameters<typeof produce>[5], launch?:Launch) {
+  verifier?:Parameters<typeof produce>[5], launch?:Launch, freshSession=false) {
   signal.throwIfAborted()
   const {step,resumed} = resumePoint(dir,g)
-  log('从'+names[step]+'继续'+(resumed ? '，沿用原会话' : '')+'，已返修 '+g.run.repairs+' 次')
+  let nextResumed = resumed
+  if (freshSession) {
+    if (step==='create') {
+      clearDraft(dir,g)
+      rmSync(join(dir,'runs',g.run.runId,'review.jsonl'),{force:true})
+      delete g.threadId
+      delete g.handoff
+      delete g.problem
+      logState(dir,g,'session-reset')
+      log('原槽位长期限额，尚未进底座，清理草稿并换新会话重开首轮')
+      nextResumed = undefined
+    } else {
+      delete g.threadId
+      g.handoff = true
+      delete g.problem
+      logState(dir,g,'session-reset')
+      log('原槽位长期限额，保留工作区，换新会话从'+names[step]+'继续')
+    }
+  } else {
+    log('从'+names[step]+'继续'+(resumed ? (g.handoff ? '，换新会话接手' : '，沿用原会话') : '')+'，已返修 '+g.run.repairs+' 次')
+  }
   g.status = step==='create' || step==='seal' ? 'creating'
     : step==='integrate' && g.run.phase!=='integrate' ? 'prototype' : 'integrating'
   delete g.problem
   logState(dir,g,'resumed')
-  return produce(dir,g,signal,log,engine,verifier,resumed,launch)
+  return produce(dir,g,signal,log,engine,verifier,nextResumed,launch,freshSession || g.handoff)
 }

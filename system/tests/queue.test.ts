@@ -1296,6 +1296,101 @@ test('自动选槽暂时无位不扣重试次数，不拦已有原会话，也�
   assert.equal(f.store.paused(),undefined)
 })
 
+test('5h 短期收尾睡到准确重置点不空转，7d 长期限额（>5h）自动换新会话续办',async t => {
+  const f = setup(t,{max:4})
+  const home = f.library
+  const script = join(home,'.codex/skills/claude-control-hub/scripts/hub.mjs')
+  mkdirSync(join(script,'..'),{recursive:true})
+  const shortReset = f.now+2*60*minute, longReset = f.now+72*60*minute
+  writeFileSync(script,`if (process.argv[2]!=='slots') process.exit(1)
+    console.log(JSON.stringify({ok:true,wrapThreshold:78,weeklyWrapThreshold:95,slots:[
+      {id:'3',fiveHourPct:0,sevenDayPct:96,shouldWrap:true,blockMetric:'7d',resetsAtMs:${shortReset}},
+      {id:'10',fiveHourPct:0,sevenDayPct:95,shouldWrap:true,blockMetric:'7d',resetsAtMs:${longReset}},
+      {id:'6',fiveHourPct:12,sevenDayPct:18,shouldWrap:false,blockMetric:null,resetsAtMs:null}
+    ]}))`)
+  const parsed = spawnSync(process.execPath,['--experimental-strip-types','--input-type=module','-e',`
+    import {slotQuotas} from './system/queue/upstream.ts'
+    console.log(JSON.stringify(Object.fromEntries(slotQuotas())))`],
+    {cwd:repo,env:{HOME:home,USERPROFILE:home},encoding:'utf8'})
+  assert.equal(parsed.status,0,parsed.stderr)
+  assert.deepEqual(JSON.parse(parsed.stdout),{
+    '3':{blocked:true,metric:'7d',resetsAt:shortReset},
+    '10':{blocked:true,metric:'7d',resetsAt:longReset},
+    '6':{blocked:false},
+  })
+
+  // 2 款在 3 号（距重置 2h <= 5h），2 款在 10 号（距重置 72h > 5h）。
+  f.add(4)
+  await f.ticks(4)
+  const ids = [1,2,3,4].map(n => f.item(n).gameId!)
+  const quotas = new Map<string,{blocked:boolean,metric?:string,resetsAt?:number}>([
+    ['3',{blocked:true,metric:'7d',resetsAt:shortReset}],
+    ['10',{blocked:true,metric:'7d',resetsAt:longReset}],
+  ])
+  f.deps.slot = id => id===ids[0] || id===ids[1] ? '3' : '10'
+  f.deps.slotQuotas = () => quotas
+  for (const [i,id] of ids.entries()) {
+    const d = f.dir(id)
+    logState(d,{...readGame(d),threadId:id},'session')
+    f.end(i+1,stopped(wrap))
+  }
+  await f.ticks(3)
+  // 10 号两款立即带 --fresh-session 换健康槽位续办；3 号两款原地等到重置点，不每 15 分钟盲撞。
+  assert.deepEqual(f.did('resume'),[['resume',ids[2],'--fresh-session','--detach'],['resume',ids[3],'--fresh-session','--detach']])
+  assert.equal(f.runner.memory.slots?.['3']?.nextAt,shortReset+minute)
+  assert.equal(f.runner.memory.slots?.['10'],undefined,'无留在 10 号等待的作品')
+  // 1 小时 59 分钟内绝不试跑 3 号。
+  for (let n=0; n<6; n++) await f.tick(19*minute)
+  assert.equal(f.did('resume').length,2,'5h 内重置前零空转')
+  // 到重置点若 Hub 仍报 blocked，继续顺延而不拉起 PTY。
+  await f.tick(10*minute)
+  assert.equal(f.did('resume').length,2)
+  // Hub 解封后才放一款原会话试跑（不带 --fresh-session）。
+  quotas.set('3',{blocked:false})
+  await f.tick(minute)
+  assert.deepEqual(f.did('resume').at(-1),['resume',ids[0],'--detach'])
+})
+
+test('已停留在某槽位等待的条目，发现该槽位进入长期限额（>5h）时一并切为换新会话',async t => {
+  const f = setup(t,{max:2})
+  f.add(2)
+  await f.ticks(2)
+  const ids = [1,2].map(n => f.item(n).gameId!)
+  f.deps.slot = () => '10'
+  let long = false
+  f.deps.slotQuotas = () => new Map([['10',long ? {blocked:true,metric:'7d',resetsAt:f.now+48*60*minute} : {blocked:true,metric:'5h',resetsAt:f.now+60*minute}]])
+  for (const [i,id] of ids.entries()) {
+    const d = f.dir(id)
+    logState(d,{...readGame(d),threadId:id},'session')
+    f.end(i+1,stopped(wrap))
+  }
+  await f.tick()
+  assert.deepEqual([f.states(),f.did('resume').length],[['retry','retry'],0])
+  long = true
+  await f.ticks(2)
+  assert.deepEqual(f.did('resume'),[['resume',ids[0],'--fresh-session','--detach'],['resume',ids[1],'--fresh-session','--detach']])
+  assert.equal(f.runner.memory.slots,undefined)
+})
+
+test('人工 retry 移出的收尾作品时，不再复用旧的收尾报错把当前槽位误封 15 分钟',async t => {
+  const f = setup(t,{max:2})
+  f.add(1)
+  await f.tick()
+  const id = f.item(1).gameId!
+  const d = f.dir(id)
+  logState(d,{...readGame(d),threadId:id},'session')
+  f.deps.slot = () => '7'
+  f.end(1,stopped(wrap))
+  await f.tick()
+  f.store.request({op:'drop',item:'0001'})
+  await f.tick()
+  f.runner.memory.slots = undefined
+  f.store.request({op:'retry',item:'0001'})
+  await f.ticks(2)
+  assert.equal(f.runner.memory.slots?.['7'],undefined,'不能把旧报错算到当前槽位头上')
+  assert.deepEqual(f.did('resume'),[['resume',id,'--detach']])
+})
+
 test('a rate limit or a passing server error holds only that game, and stops making once a second game meets it',async t => {
   const f = setup(t), rate = 'Claude 回合未完成 API Error: 429 rate_limit_error'
   const busy = 'Claude 回合未完成 API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'
