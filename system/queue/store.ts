@@ -45,8 +45,8 @@ export type Outage = {at:number, reason:string, failed:number, nextAt:number, pr
 export type Closed = {at:number, reason:string, failed:number, nextAt:number, probe?:string}
 // probe 请运行中的队列对停着的制作、封面、发布和暂缓的网站，马上各试一款。
 export type Request = {op:'drop'|'retry', item:string, version?:string, stagingOnly?:true}|{op:'probe'}|{op:'fill',max:number}
-// hold 是这一轮没有再开新作的原因。
-export type Memory = {ramp:Ramp, fails:{make:number}, hold?:string,
+// hold 是这一轮没有再开新作的原因。lastFreshAt 是上次新开首轮的时间，起步 10 款后每 4 分钟最多新开 1 款。
+export type Memory = {ramp:Ramp, fails:{make:number}, hold?:string, lastFreshAt?:number,
   // waits 是制作停着的原因，各记各的。trial 是正在试跑的条目，tried 是停着期间各款上次试跑的时间，用来轮换。
   waits?:Partial<Record<Trouble,Wait>>, trial?:{item?:string, tried:Record<string,number>},
   // 原会话按槽位分别等。auto 表示暂时没有可选的新槽位。到点后各试一款。
