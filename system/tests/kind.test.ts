@@ -102,6 +102,27 @@ test('--kind 直接指定，一步到位不分类，都不派判断会话',posix
   assert.equal(readdirSync(f.games).length,3)
 })
 
+test('--play-hours 只改本作首轮目标，续作仍用同一份，下一款保留一小时',posix,t=>{
+  const f=sandbox(t)
+  for(const args of [['--play-hours','0'],['--play-hours','3.5'],['--play-hours','1','--play-hours','3'],
+    ['--prod-uid','abc'],['--prod-uid','1','--staging-only'],['--prod-uid','1','--prod-uid','2']]){
+    assert.match(f.run('make',url,...args).err,/--play-hours|--prod-uid/)
+  }
+  assert.deepEqual([f.asked(),readdirSync(f.games)],[[],[]])
+  for(const [kind,name] of [['game','create'],['non-game','create-non-game'],['merged','merged']]){
+    const args=kind==='merged'?['--merged']:['--kind',kind]
+    const id=f.run('make',url,'--local-only',...args,'--play-hours','3').row.gameId
+    const want=prompt(name).replace('for an hour','for 3 hours')
+    assert.equal(f.method(id).create,kind==='merged'?want.trim():want)
+    assert.equal(f.run('status',id).row.playHours,3)
+    assert.match(f.making().at(-1)!,/for 3 hours/)
+    assert.equal(f.run('resume',id).code,1)
+    assert.match(f.making().at(-1)!,/for 3 hours/)
+  }
+  const again=f.run('make',url,'--local-only','--kind','game').row.gameId
+  assert.equal(f.method(again).create,prompt('create'))
+})
+
 test('判断没有做成就不建档，报错留给队列辨认',posix,async t => {
   const f = sandbox(t)
   f.answer("error:You've hit your usage limit")

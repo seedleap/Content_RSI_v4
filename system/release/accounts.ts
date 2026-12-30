@@ -47,6 +47,18 @@ function selectOfficial(profiles:string, expected?:string, alias?:string) {
   return picked
 }
 
+// 单作指定 UID 时，开工前和发布时都从启用池中精确核对，不能退回随机分配。
+export function requestedOfficial(uid:string) {
+  check(typeof uid==='string' && /^[0-9]+$/.test(uid),'--prod-uid 需要纯数字 UID')
+  const {profiles,custom}=accountPaths()
+  check(!custom,'自定义游戏库或账号目录不能使用 --prod-uid')
+  const matches=officialPool(profiles).filter(p=>p.uid===uid)
+  check(matches.length===1 && matches[0].env==='prod','指定 UID 未匹配唯一启用的正式号，不随机分配')
+  const picked=matches[0]
+  regular(join(picked.home,'credentials.json'),'指定正式号登录文件')
+  return picked
+}
+
 // 改版查态只接受原绑定，从与首次分配相同的启用池重新核对，不另列名单。
 export function boundOfficial(alias:string,profile:string,binary:string|undefined) {
   const {profiles,custom}=accountPaths()
@@ -124,7 +136,7 @@ export function stagingAccount() {
   return {staging,prod:undefined,binary}
 }
 
-export function configureAccounts(dir:string, options?:{singleProd?:boolean}) {
+export function configureAccounts(dir:string, options?:{singleProd?:boolean,prodUid?:string}) {
   const {profiles,custom,binary}=accountPaths()
   const folder=join(dir,'releases'), file=join(folder,'official.json')
   const entry=lstatSync(folder,{throwIfNoEntry:false})
@@ -137,9 +149,10 @@ export function configureAccounts(dir:string, options?:{singleProd?:boolean}) {
   check(!saved || (saved.gameId===gameId && saved.accountId && saved.profile),'正式号绑定不完整或作品不符')
   check(!prior || (prior.gameId===gameId && prior.profile && (!saved || saved.profile===prior.profile)),'正式号与既有发布回执不符')
   const expected=saved?.profile??prior?.profile
-  const prod=custom ? {...explicit('CONTENT_RSI_V4_PROD_HOME'),accountId:'explicit'}
+  const prod=options?.prodUid!==undefined ? requestedOfficial(options.prodUid)
+    : custom ? {...explicit('CONTENT_RSI_V4_PROD_HOME'),accountId:'explicit'}
     : selectOfficial(profiles,expected,saved?.accountId)
-  check(!expected || prod.profile===expected,'指定的正式号与首次分配的账号不符')
+  check(!expected || (prod.profile===expected && (options?.prodUid===undefined || !saved || prod.accountId===saved.accountId)),'指定的正式号与首次分配的账号不符')
   const staging=singleProd ? undefined : stagingHome(profiles,custom)
   // 不发测试号时不要求它能登录，但正式号仍不能指向它的目录。
   const test=staging?.home ?? process.env.CONTENT_RSI_V4_STAGING_HOME ?? join(profiles,'staging')

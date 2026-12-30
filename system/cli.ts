@@ -13,6 +13,7 @@ import { canResume, resumePoint, resumeTurns } from './workshop/resume.ts'
 import { installedRoomCheck } from './workshop/roomCheck.ts'
 import { restoreSnapshot, snapshots } from './workshop/snapshot.ts'
 import { safeLine } from './workshop/runtime.ts'
+import { requestedOfficial } from './release/accounts.ts'
 import { autoRelease } from './release/automatic.ts'
 import { latest, type Receipt } from './release/index.ts'
 import { update, versions } from './release/creator.ts'
@@ -37,7 +38,7 @@ process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(home, 'games'))
 const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
   正式号确认公开后自动申请 500 VV 推荐，含批量发布和改版。仅测试号不申请。
-  make <公开测评链接、素材编号或本地视频路径> [--local-only | --staging-only] [--blind | --no-blind] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap | --no-iap] [--kind game | non-game] [--merged] [--no-tag] [--detach]
+  make <公开测评链接、素材编号或本地视频路径> [--local-only | --staging-only] [--blind | --no-blind] [--prod-uid UID] [--play-hours 小时数] [--id game_MMDD_NNNN] [--card 首发实验草稿] [--iap | --no-iap] [--kind game | non-game] [--merged] [--no-tag] [--detach]
        做游戏分两步：先把链接备成素材，再拿备好的视频制作，制作期间不再打开视频网站。已备好的直接用，
        没备好的先取一次，没取到就停下，不新建作品。抖音只有画面，没有原视频和声音。链接可以直接粘贴手机分享文案。
        建档前另开会话看抽帧和标题，判断是游戏类还是非游戏类视频，两类各用一份首轮提示词。拿不准的按非游戏类做并标记。
@@ -50,6 +51,8 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        默认不盲玩。--blind 在接入后另开新会话盲玩一次，报告交原会话自行决定是否优化。
        --no-blind 显式跳过，与默认相同。选择在建档时固定，后台制作和 resume 都沿用。
        首个核心操作未经回放证实时只做本地成品，不自动公开。
+       --prod-uid 指定启用中的正式号，按 UID 精确匹配，不随机换号。不能与 --staging-only 同用。
+       --play-hours 指定本作首轮提示词的游玩目标，单位为整小时，默认 1。两项均随建档固定。
        --no-tag 本作公开后不自动登记到标签队列，只在 tag --on 之后有区别。
        --local-only 仅做本地成品。--id 指定未使用的新编号。
        --staging-only 验收后只公开到测试号。选择写进作品档案，之后续作、发布和队列都沿用，
@@ -185,7 +188,7 @@ function summary(dir:string, g:Game) {
   const {gameId,status,current,problem,threadId} = g
   const play = current ? 'npm run -s v4 -- play '+gameId : undefined
   const kept = snapshots(dir)
-  const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,stagingOnly:g.stagingOnly || undefined,iap:g.iap,shop:g.iap && current ? shopPrices(join(dir,'current')) : undefined,merged:g.merged,videoKind:g.videoKind,
+  const info = {gameId,status,current,threadId,repairs:g.run.repairs,localOnly:g.localOnly!==false,stagingOnly:g.stagingOnly || undefined,prodUid:g.prodUid,playHours:g.playHours,iap:g.iap,shop:g.iap && current ? shopPrices(join(dir,'current')) : undefined,merged:g.merged,videoKind:g.videoKind,
     version:g.version?.commit.slice(0,7),problem,play,resume:hint(dir,g),snapshots:kept.length ? kept : undefined,acceptance:acceptance(dir,g),blind:blindOf(dir,g),tag:tagOf(dir,g),...launchPaths(dir,g)}
   try {
     const staging = latest(dir,'staging'), prod = latest(dir,'prod')
@@ -372,6 +375,7 @@ async function make(value:string, args:string[]) {
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
     'local-only':{type:'boolean'},'staging-only':{type:'boolean'}, id:{type:'string'},card:{type:'string'},iap:{type:'boolean'},'no-iap':{type:'boolean'},detach:{type:'boolean'},
     blind:{type:'boolean'},'no-blind':{type:'boolean'},merged:{type:'boolean'},'no-tag':{type:'boolean'},kind:{type:'string'},
+    'prod-uid':{type:'string',multiple:true},'play-hours':{type:'string',multiple:true},
     // 只由批量队列传入，记下这款属于哪个条目。
     queue:{type:'string'},
   }})
@@ -380,7 +384,12 @@ async function make(value:string, args:string[]) {
   if (values.iap && values['no-iap']) throw new Error('--iap 与 --no-iap 只能选一个')
   if (values['local-only'] && values['staging-only']) throw new Error('--local-only 与 --staging-only 只能选一个')
   if (values.card!==undefined && values['staging-only']) throw new Error('首发实验要在正式号上进行，--card 与 --staging-only 不能同用')
-  const {id,kind} = values
+  const {id,kind,'prod-uid':uids,'play-hours':hours} = values
+  if (uids && uids.length!==1) throw new Error('--prod-uid 只能指定一个正式号')
+  if (uids && values['staging-only']) throw new Error('--prod-uid 与 --staging-only 不能同用')
+  if (hours && (hours.length!==1 || !/^[1-9]\d*$/.test(hours[0]) || !Number.isSafeInteger(Number(hours[0]))))
+    throw new Error('--play-hours 需要一个正整数')
+  const prodUid=uids?.[0], playHours=hours && Number(hours[0])
   if (kind!==undefined && !isKind(kind)) throw new Error('--kind 只能是 game 或 non-game')
   if (kind && values.merged) throw new Error('--merged 只有一份提示词，不分游戏类和非游戏类，不能与 --kind 同用')
   if (id!==undefined && !newGameId.test(id))
@@ -391,9 +400,10 @@ async function make(value:string, args:string[]) {
   installedRoomCheck()
   if(values.card!==undefined && !values.card.trim())throw new Error('缺少实验草稿路径')
   if (id && existsSync(join(root,id))) throw new Error('该编号已存在，请换新编号')
+  if(prodUid!==undefined)requestedOfficial(prodUid)
   const from = url ? await prepared(url) : input
   const videoKind = values.merged ? undefined : kind ? {kind,by:'user' as const} : await judged(from)
-  const g = create(root,from,productionActor,{id,videoKind,localOnly:values['local-only']===true,stagingOnly:values['staging-only'],card:values.card,iap:!values['no-iap'],blind:values.blind===true,merged:values.merged,noTag:values['no-tag'],queue:values.queue})
+  const g = create(root,from,productionActor,{id,videoKind,prodUid,playHours,localOnly:values['local-only']===true,stagingOnly:values['staging-only'],card:values.card,iap:!values['no-iap'],blind:values.blind===true,merged:values.merged,noTag:values['no-tag'],queue:values.queue})
   const dir = gamePath(root,g.gameId)
   log(g.gameId)
   if (values.detach) return detach(dir,'make')
@@ -436,7 +446,8 @@ async function detach(dir:string, kind:'make'|'resume', extra:string[]=[]) {
     problem = background(dir)?.problem ?? safeLine(readFileSync(file,'utf8').slice(from).trim().split('\n').at(-1) || '后台进程没有启动')
   }
   // 类型在建档时已定，当场告诉调用方，判错了可以尽早停下重做。
-  const row = {gameId,detached:true,running,...(kind==='make' ? {videoKind:readGame(dir).videoKind} : {}),pid:child.pid,seq,log:file,wait:'npm run -s v4 -- wait '+gameId+' --after '+seq,problem}
+  const {videoKind,prodUid,playHours}=readGame(dir)
+  const row = {gameId,detached:true,running,...(kind==='make' ? {videoKind,prodUid,playHours} : {}),pid:child.pid,seq,log:file,wait:'npm run -s v4 -- wait '+gameId+' --after '+seq,problem}
   if (!process.stdout.isTTY) return console.log(JSON.stringify(row))
   console.log([gameId,running ? '已转入后台，进程 '+child.pid : code ? '后台进程已退出' : '后台操作已结束',problem,'日志 '+file,row.wait].filter(Boolean).join('  '))
 }

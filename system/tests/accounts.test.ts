@@ -12,10 +12,10 @@ const moduleURL = new URL('../release/accounts.ts',import.meta.url).href
 // 每次检查启动独立进程，加载模块之前就切到模拟 HOME，不继承宿主的账号环境。
 const probe = `
   import { configureAccounts, stagingAccount } from '${moduleURL}'
-  const [dir,other] = process.argv.slice(1)
+  const [dir,other,prodUid] = process.argv.slice(1)
   const before=JSON.stringify(process.env)
   try {
-    const {staging={},prod={},binary}=other==='staging-only'?stagingAccount():configureAccounts(dir,other==='prod-only'?{singleProd:true}:undefined)
+    const {staging={},prod={},binary}=other==='staging-only'?stagingAccount():configureAccounts(dir,{singleProd:other==='prod-only',prodUid:prodUid||undefined})
     const second=other&&!other.endsWith('-only')?configureAccounts(other).prod.home:undefined
     console.log(JSON.stringify({staging:staging.home,prod:prod.home,cli:binary,second}))
   } catch(e) { console.log(JSON.stringify({error:String(e)})) }
@@ -43,7 +43,7 @@ function fixture(t:TestContext) {
   writeFileSync(cli,'#!/bin/sh\nexit 73\n',{mode:0o700})
   const legacy='{"games":{"legacy":{"accountId":"b","projectId":"old"}}}\n'
   for(const f of [allocation,owners]) writeFileSync(f,legacy)
-  const accounts:Record<string,{id:string;enabled:boolean;loopitHome:string}>={
+  const accounts:Record<string,{id:string;enabled:boolean;loopitHome:string;uid?:string;env?:string}>={
     a:{id:'a',enabled:true,loopitHome:'official'},
     b:{id:'b',enabled:true,loopitHome:'official-b'}
   }
@@ -51,10 +51,10 @@ function fixture(t:TestContext) {
     writeFileSync(configFile,JSON.stringify({allocationMode:'random',splitAccounts:Object.keys(accounts),accounts}))
   }
   writeConfig()
-  function run(extra:Record<string,string>={},second=''):Result {
+  function run(extra:Record<string,string>={},second='',prodUid=''):Result {
     const output=execFileSync(process.execPath,[
       '--no-warnings','--experimental-strip-types','--input-type=module','-e',probe,
-      game,second
+      game,second,prodUid
     ],{cwd:home,env:{HOME:home,USERPROFILE:home,TMPDIR:home,PATH:bin,...extra},encoding:'utf8',timeout:10_000})
     for(const f of [allocation,owners]) assert.equal(readFileSync(f,'utf8'),legacy)
     return JSON.parse(output.trim().split('\n').at(-1)!)
@@ -90,6 +90,31 @@ test('首次正式分配落入配置池，进程重启复用且不改旧分配�
   assert.equal(f.run().prod,selected)
   assert.equal(f.reserve(),selected)
   assert.equal(readFileSync(f.configFile,'utf8'),original)
+})
+
+test('指定正式号按长 UID 精确匹配，异常不分号，不改已有绑定',t=>{
+  const f=fixture(t), uid='9007199254740993', other='9007199254740992'
+  Object.assign(f.accounts.a,{uid:other,env:'prod'})
+  Object.assign(f.accounts.b,{uid,env:'prod'})
+  const pick=(id=uid)=>f.run({},'prod-only',id)
+  for(const state of [{enabled:false},{enabled:true,env:'staging'},{env:'prod',uid:other}]){
+    Object.assign(f.accounts.b,state)
+    f.writeConfig()
+    assert.match(pick().error??'',/唯一启用/)
+    assert.ok(!existsSync(f.binding))
+  }
+  assert.match(pick(other).error??'',/唯一启用/)
+  assert.match(f.run({CONTENT_RSI_V4_GAMES_DIR:f.game},'prod-only',uid).error??'',/自定义游戏库/)
+  f.accounts.b.uid=uid
+  f.writeConfig()
+  assert.equal(pick().prod,f.b)
+  const binding=readFileSync(f.binding,'utf8')
+  assert.equal(JSON.parse(binding).accountId,'b')
+  assert.match(pick(other).error??'',/首次分配/)
+  f.accounts.b.enabled=false
+  f.writeConfig()
+  assert.match(pick().error??'',/唯一启用/)
+  assert.equal(readFileSync(f.binding,'utf8'),binding)
 })
 
 test('同一进程连续处理两款作品，第二款使用自己的正式账号',t=>{

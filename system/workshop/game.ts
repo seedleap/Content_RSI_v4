@@ -66,7 +66,7 @@ export function bind(g:Game, id?:string){
 export type Reference = {id:string, url:string, video?:string, frames?:string, about:object}
 
 // blind 在接入后盲玩一次，仅 make --blind 开启。选择和提示词都随方法记录固定，后台制作与续作照此执行。
-export function create(root:string,from:string|Reference,actor:Actor,opts:{id?:string,localOnly?:boolean,stagingOnly?:boolean,card?:string,blind?:boolean,iap?:boolean,queue?:string,merged?:boolean,noTag?:boolean,videoKind?:VideoKind}={}){
+export function create(root:string,from:string|Reference,actor:Actor,opts:{id?:string,localOnly?:boolean,stagingOnly?:boolean,card?:string,blind?:boolean,iap?:boolean,queue?:string,merged?:boolean,noTag?:boolean,videoKind?:VideoKind,prodUid?:string,playHours?:number}={}){
   const link=typeof from==='string'?from:undefined, material=typeof from==='string'?undefined:from
   const video=link===undefined?undefined:localVideo(link), url=link===undefined||video?'':reviewLink(link)
   mkdirSync(root,{recursive:true})
@@ -77,7 +77,7 @@ export function create(root:string,from:string|Reference,actor:Actor,opts:{id?:s
   const temp=mkdtempSync(join(root,'.new-'))
   try{
     const g:Game={schemaVersion:1,gameId,title:gameId,url,localOnly:opts.localOnly,createdAt:at,updatedAt:at,status:'creating',
-      run:beginRun(temp,actor,{blind:opts.blind,merged:opts.merged,kind:opts.videoKind?.kind})}
+      run:beginRun(temp,actor,{blind:opts.blind,merged:opts.merged,kind:opts.videoKind?.kind,playHours:opts.playHours})}
     if(video){
       copyFileSync(link!,join(temp,video),constants.COPYFILE_FICLONE)
       g.video=video
@@ -91,6 +91,8 @@ export function create(root:string,from:string|Reference,actor:Actor,opts:{id?:s
     }
     if(opts.localOnly===true)g.pendingLocalMake=g.run.runId
     if(opts.stagingOnly)g.stagingOnly=true
+    if(opts.prodUid!==undefined)g.prodUid=opts.prodUid
+    if(opts.playHours!==undefined)g.playHours=opts.playHours
     if(opts.card)registerLaunch(temp,g,opts.card)
     if(opts.iap)g.iap=true
     if(opts.merged)g.merged=true

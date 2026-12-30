@@ -219,6 +219,14 @@ switch(op){
     setPhase:(phase:string,target='staging')=>writeFileSync(target==='staging'?mode:mode+'-prod',phase)}
 }
 
+test('指定了正式号的作品禁止被自定义发布账号覆盖',posix,t=>{
+  const f=fixture(t)
+  writeFileSync(join(f.game,'game.json'),JSON.stringify({...record(f),prodUid:'123456'}))
+  assert.match(f.invoke(false).problem,/不能使用 --prod-uid/)
+  assert.deepEqual(f.platform(),[])
+  assert.ok(!existsSync(join(f.game,'releases/official.json')))
+})
+
 test('publish goes straight to one official account, binds one project once and never touches staging',posix,t=>{
   const f=fixture(t)
   // The staging account is not needed at all.
