@@ -62,7 +62,7 @@ class BackOffice(unittest.TestCase):
             if method == "GET":
                 return reply(dict(current=self.current))
             self.assertEqual((method, data["expected_version"]), ("PUT", self.current["version"]))
-            self.assertEqual(data["items"], [dict(pid=pid, vv=500)] + tail)
+            self.assertEqual(data["items"], [dict(pid=pid, vv=500)] + self.current["items"])
             if getattr(self, "conflict", False):
                 return reply({}, 409)
             self.current = dict(version="9007199254740994", status="synced", items=data["items"])
@@ -121,6 +121,12 @@ class BackOffice(unittest.TestCase):
             self.recommend()
         official.write(admin.QUEUE / "staging-pids.json", ["S1"])
         self.assertFalse(self.requests)
+        # 远端名单里已有的历史测试项目原样保留，不阻塞新的正式项目推荐。
+        self.current["items"] = tail + [dict(pid="s1", vv=500)]
+        view = self.recommend()
+        result = self.recommend(view["version"], view["plannedHash"])
+        self.assertEqual((result["currentVv"], result["queueHash"]), (500, view["plannedHash"]))
+        self.assertEqual(self.current["items"], [dict(pid=pid, vv=500)] + tail + [dict(pid="s1", vv=500)])
 
     def test_enroll(self):
         with self.assertRaisesRegex(Stop, "wrong_admin_environment"):

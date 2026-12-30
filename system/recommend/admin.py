@@ -217,7 +217,8 @@ def sync_explore_queue(client, head, *, apply, expected_version, preserve_remote
         tail = cur.get("items")
         if tail is None:
             tail = [{"pid": p, "vv": cur["target_vv"]} for p in cur["pids"]]
-        items = validate_explore_items(head + tail, staging_pids=staging_pids)
+        head = validate_explore_items(head, staging_pids=staging_pids)
+        items = validate_explore_items(head + tail)
         digest = hashlib.sha256(json.dumps(before, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         write_private(backups / f"{time.time_ns()}_v{expected_version}_preput_{digest[:8]}.json", {
             "schema": "loopit-explore-pid-list-backup/v1", "backedUpAt": datetime.now(timezone.utc).isoformat(),

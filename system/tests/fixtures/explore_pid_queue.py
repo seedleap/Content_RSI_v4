@@ -142,7 +142,8 @@ def sync_explore_queue(client, head, *, apply, expected_version, preserve_remote
     current = client.get_list()["current"]
     if current["version"] != expected_version:
         raise VersionConflictError()
-    rows = validate_explore_items(current["items"], allow_empty=True, staging_pids=staging_pids)
+    head = validate_explore_items(head, staging_pids=staging_pids)
+    rows = validate_explore_items(current["items"], allow_empty=True)
     pids = {row["pid"] for row in head}
     result = client.put_list(head + [row for row in rows if row["pid"] not in pids], expected_version=expected_version)
     return {"action": "published_new_version", "synced": True, "remoteAfter": {"version": result["current"]["version"]}}
