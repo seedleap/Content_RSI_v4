@@ -82,7 +82,8 @@ const sameFoundation:Record<string,readonly string[]>={
   // 再之后换成 Creator 0.2.22 的 RoomKit，都是固定文件，旧副本补齐后重测过构建、首个核心操作回放、内购和未登录分享页。
   // 之后只加了可选的音频生成、转码命令和说明，旧作无需补文件。
   // 购买代码识别 Runtime 的未提交标记。补齐固定文件后重测过构建、首个核心操作、内购和未登录分享页。
-  '262901cffe9315e463389837d2be4f09ee3b54dc01ef5bd22a3e63b9491a738a':['93ec8560bafa57ac91e2ecb0266d00d919470487572591006c91b0dcd1221c09'],
+  // 音频命令新增体检摘要与清单批量并行，仍属可选辅助脚本与说明，旧作无需补文件。
+  'ebe8474de74e389a046850f1c30680096ba515e636d53336665b8ae656e5de19':['93ec8560bafa57ac91e2ecb0266d00d919470487572591006c91b0dcd1221c09'],
 }
 export const priorFoundations=()=>sameFoundation[foundationDigest()]??[]
 export const knownFoundation=(hash:string)=>hash===foundationDigest() || priorFoundations().includes(hash)

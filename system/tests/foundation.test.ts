@@ -32,7 +32,7 @@ test('1214 template digest matches the installed tree in distinct workspaces', t
   }
 })
 
-test('底座按需调用 Sound，从 WAV 一次转成 MP3，同名不覆盖，失败不收半批文件', {skip:process.platform==='win32'}, t => {
+test('底座按需调用 Sound，从 WAV 一次转成 MP3 并附体检摘要，同名不覆盖，失败不收半批文件', {skip:process.platform==='win32'}, t => {
   const work = fresh(t), cwd = join(work,'loopit')
   installBase(work)
   const script = JSON.parse(readFileSync(join(cwd,'package.json'),'utf8')).scripts.audio
@@ -75,10 +75,29 @@ console.log('drizzle\\nhttps://example.org/private')
 const fs = require('node:fs')
 const args = process.argv, value = flag => args[args.indexOf(flag)+1]
 if (value('-codec:a') !== 'libmp3lame' || value('-b:a') !== '128k' || value('-ar') !== '48000' ||
-    value('-map_metadata') !== '-1' || args.includes('-ac')) process.exit(2)
-const wav = fs.readFileSync(value('-i'),'utf8')
+    value('-map_metadata') !== '-1' || args.includes('-ac') ||
+    !String(value('-af') || '').includes('volumedetect') ||
+    !String(value('-af') || '').includes('silencedetect')) process.exit(2)
+const src = value('-i'), wav = fs.readFileSync(src,'utf8')
 fs.writeFileSync(args.at(-1),wav)
 if (wav.endsWith('broken')) process.exit(1)
+if (src.endsWith('door.wav')) {
+  console.error('  Duration: 00:00:00.60, bitrate: 706 kb/s')
+  console.error('  Stream #0:0: Audio: mp3, 48000 Hz, mono, s16p, 128 kb/s')
+  console.error('[silencedetect @ 0x1] silence_start: 0.40')
+  console.error('[Parsed_volumedetect_0 @ 0x2] mean_volume: -21.1 dB')
+  console.error('[Parsed_volumedetect_0 @ 0x2] max_volume: -18.1 dB')
+  console.error('[silencedetect @ 0x1] silence_end: 0.60 | silence_duration: 0.20')
+  console.error('size= 10KiB time=00:00:00.60 bitrate= 138.8kbits/s speed=32x')
+} else {
+  console.error('  Duration: 00:00:01.50, bitrate: 1536 kb/s')
+  console.error('  Stream #0:0: Audio: mp3, 48000 Hz, stereo, s16p, 128 kb/s')
+  console.error('[silencedetect @ 0x1] silence_start: 0')
+  console.error('[silencedetect @ 0x1] silence_end: 0.350083 | silence_duration: 0.350083')
+  console.error('[Parsed_volumedetect_0 @ 0x2] mean_volume: -18.4 dB')
+  console.error('[Parsed_volumedetect_0 @ 0x2] max_volume: -1.8 dB')
+  console.error('size= 24KiB time=00:00:01.50 bitrate= 133.4kbits/s speed=40x')
+}
 `,{mode:0o700})
   const broken = run('broken')
   assert.equal(broken.status, 1)
@@ -90,10 +109,14 @@ if (wav.endsWith('broken')) process.exit(1)
   const request = 'rain & "thunder"\nwooden door'
   const result = run(request)
   assert.equal(result.status, 0, result.stderr)
-  const [summary, door, rain] = result.stdout.trim().split('\n')
+  const [summary, doorLine, rainLine] = result.stdout.trim().split('\n')
   assert.equal(summary, 'drizzle')
+  const [door, doorReport] = doorLine.split('\t')
+  const [rain, rainReport] = rainLine.split('\t')
   assert.match(door, /^public\/assets\/audio\/[^/]+\/door\.mp3$/)
   assert.match(rain, /^public\/assets\/audio\/[^/]+\/rain\.mp3$/)
+  assert.equal(doorReport, '0.60s mono 5B mean=-21.1dB peak=-18.1dB lead=0.00s')
+  assert.match(rainReport, /^1\.50s stereo \d+B mean=-18\.4dB peak=-1\.8dB lead=0\.35s$/)
   assert.ok(readFileSync(join(cwd,rain),'utf8').endsWith(request))
   assert.equal(run('more rain').status, 0)
   const sealed = join(work,'sealed')
@@ -103,6 +126,136 @@ if (wav.endsWith('broken')) process.exit(1)
   const sets = join(sealed,'public/assets/audio')
   assert.equal(readdirSync(sets).length, 2)
   for (const set of readdirSync(sets)) assert.deepEqual(readdirSync(join(sets,set)).sort(), ['door.mp3','rain.mp3'])
+})
+
+test('底座音频清单支持并行多批、共用风格、标准输入与部分失败保留成功组', {skip:process.platform==='win32'}, t => {
+  const work = fresh(t), cwd = join(work,'loopit')
+  installBase(work)
+  const env = {HOME:work, CODEX_HOME:work, PATH:work, GH_TOKEN:'mock', LOOPIT_HOME:'mock'}
+  const runArgs = (args:string[], input?:string) => spawnSync(process.execPath, ['scripts/audio.mjs', ...args], {
+    cwd, encoding:'utf8', env, input,
+  })
+  writeFileSync(join(work,'codex'), `#!${process.execPath}
+const fs = require('node:fs')
+const prompt = fs.readFileSync(0,'utf8')
+if (prompt.includes('FAIL_BATCH')) {
+  console.error('Error: synthetic sound failure')
+  process.exit(1)
+}
+if (prompt.includes('BGM_JOB')) {
+  fs.writeFileSync('out/bgm.wav', prompt)
+  console.log('bgm ready')
+} else if (prompt.includes('SFX_JOB')) {
+  fs.writeFileSync('out/hit.wav', prompt)
+  console.log('sfx ready')
+} else if (prompt.includes('DUP_JOB')) {
+  fs.writeFileSync('out/same.wav', prompt)
+  console.log('dup ready')
+}
+`,{mode:0o700})
+  writeFileSync(join(work,'ffmpeg'), `#!${process.execPath}
+const fs = require('node:fs')
+const args = process.argv, value = flag => args[args.indexOf(flag)+1]
+fs.writeFileSync(args.at(-1), fs.readFileSync(value('-i'),'utf8'))
+console.error('  Duration: 00:00:02.00, bitrate: 768 kb/s')
+console.error('  Stream #0:0: Audio: mp3, 48000 Hz, mono, s16p, 128 kb/s')
+console.error('[Parsed_volumedetect_0 @ 0x1] mean_volume: -16.0 dB')
+console.error('[Parsed_volumedetect_0 @ 0x1] max_volume: -2.0 dB')
+console.error('size= 32KiB time=00:00:02.00 bitrate= 128.0kbits/s speed=50x')
+`,{mode:0o700})
+
+  // 参数与清单校验在调用 codex 前拦截
+  assert.match(runArgs(['--file']).stderr, /请指定清单文件/)
+  assert.match(runArgs(['--file', 'a.json', 'extra']).stderr, /不要再附带其他参数/)
+  assert.match(runArgs(['--file', '-'], '{bad json').stderr, /合法 JSON/)
+  assert.match(runArgs(['--file', '-'], JSON.stringify({batches:[]})).stderr, /非空 batches/)
+  assert.match(runArgs(['--file', '-'], JSON.stringify({batches:[{name:'../evil',prompt:'x'}]})).stderr, /批次名称/)
+  assert.match(runArgs(['--file', '-'], JSON.stringify({batches:[{name:'sfx',prompt:'a'},{name:'SFX',prompt:'b'}]})).stderr, /重复的批次名称/)
+
+  // 正常清单：共用 style + 命名子目录 + 同一次 set-* 根目录
+  const manifestPath = join(cwd, '.tmp', 'manifest.json')
+  mkdirSync(join(cwd, '.tmp'), {recursive:true})
+  writeFileSync(manifestPath, JSON.stringify({
+    style: 'Warm toy arcade style',
+    batches: [
+      {name: 'music', prompt: 'BGM_JOB'},
+      {name: 'sfx', prompt: 'SFX_JOB'},
+    ],
+  }))
+  const ok = runArgs(['--file', manifestPath])
+  assert.equal(ok.status, 0, ok.stderr)
+  const lines = ok.stdout.trim().split('\n')
+  assert.equal(lines[0], '[music]')
+  assert.equal(lines[1], 'bgm ready')
+  const [bgmPath, bgmReport] = lines[2].split('\t')
+  assert.match(bgmPath, /^public\/assets\/audio\/set-[^/]+\/music\/bgm\.mp3$/)
+  assert.match(bgmReport, /^2\.00s mono \d+B mean=-16\.0dB peak=-2\.0dB lead=0\.00s$/)
+  assert.equal(lines[3], '[sfx]')
+  assert.equal(lines[4], 'sfx ready')
+  const [hitPath] = lines[5].split('\t')
+  assert.match(hitPath, /^public\/assets\/audio\/set-[^/]+\/sfx\/hit\.mp3$/)
+  assert.equal(bgmPath.split('/')[3], hitPath.split('/')[3])
+  assert.match(readFileSync(join(cwd, bgmPath), 'utf8'), /Warm toy arcade style\n\nBGM_JOB$/)
+  assert.match(readFileSync(join(cwd, hitPath), 'utf8'), /Warm toy arcade style\n\nSFX_JOB$/)
+
+  // --file - 标准输入 + 部分批次失败：保留成功组并非零退出
+  const partial = runArgs(['--file', '-'], JSON.stringify({
+    batches: [
+      {name: 'ok', prompt: 'SFX_JOB'},
+      {name: 'bad', prompt: 'FAIL_BATCH'},
+    ],
+  }))
+  assert.equal(partial.status, 1)
+  assert.match(partial.stdout, /\[ok\]\nsfx ready\npublic\/assets\/audio\/set-[^/]+\/ok\/hit\.mp3\t/)
+  assert.match(partial.stderr, /\[bad\].*synthetic sound failure/)
+  const okMatch = partial.stdout.match(/(public\/assets\/audio\/set-[^/]+)\/ok\/hit\.mp3/)
+  assert.ok(okMatch)
+  assert.deepEqual(readdirSync(join(cwd, okMatch[1])), ['ok'])
+
+  // 全失败清单：不新建 set-* 目录
+  const setsBefore = readdirSync(join(cwd, 'public/assets/audio')).length
+  const allFail = runArgs(['--file', '-'], JSON.stringify({
+    batches: [{name: 'only', prompt: 'FAIL_BATCH'}],
+  }))
+  assert.equal(allFail.status, 1)
+  assert.equal(readdirSync(join(cwd, 'public/assets/audio')).length, setsBefore)
+
+  // 未命名多批若导出同名文件：拒绝覆盖先到的成品
+  const dup = runArgs(['--file', '-'], JSON.stringify({
+    batches: [{prompt: 'DUP_JOB first'}, {prompt: 'DUP_JOB second'}],
+  }))
+  assert.equal(dup.status, 1)
+  assert.match(dup.stderr, /同名音频文件 same\.mp3/)
+})
+
+test('底座音频脚本配真实 ffmpeg 产出合法 MP3 与精确体检摘要', {
+  skip: process.platform === 'win32' || spawnSync('ffmpeg', ['-version'], {stdio:'ignore'}).status !== 0,
+}, t => {
+  const work = fresh(t), cwd = join(work,'loopit')
+  installBase(work)
+  const realFfmpeg = spawnSync('which', ['ffmpeg'], {encoding:'utf8'}).stdout.trim()
+  writeFileSync(join(work,'codex'), `#!${process.execPath}
+const { spawnSync } = require('node:child_process')
+const r = spawnSync(${JSON.stringify(realFfmpeg)}, [
+  '-nostdin', '-v', 'error', '-y',
+  '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=0.25',
+  '-f', 'lavfi', '-i', 'sine=f=440:r=48000:d=0.50',
+  '-filter_complex', '[1:a]aformat=channel_layouts=mono,volume=-10dB[t];[0:a][t]concat=n=2:v=0:a=1',
+  'out/ping.wav',
+], { stdio: 'inherit' })
+if (r.status !== 0) process.exit(r.status || 1)
+console.log('ping created')
+`,{mode:0o700})
+  const result = spawnSync(process.execPath, ['scripts/audio.mjs', 'ping'], {
+    cwd, encoding:'utf8',
+    env:{HOME:work, CODEX_HOME:work, PATH:work + ':' + (process.env.PATH || '')},
+  })
+  assert.equal(result.status, 0, result.stderr)
+  const [summary, line] = result.stdout.trim().split('\n')
+  assert.equal(summary, 'ping created')
+  const [path, report] = line.split('\t')
+  assert.match(path, /^public\/assets\/audio\/set-[^/]+\/ping\.mp3$/)
+  assert.match(report, /^0\.7[456]s mono \d+(\.\d+)?(B|KB) mean=-?\d+\.\ddB peak=-?\d+\.\ddB lead=0\.2[456]s$/)
 })
 
 test('base installation refuses to overwrite an existing integration or prototype', t => {
