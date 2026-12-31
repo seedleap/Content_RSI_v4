@@ -41,7 +41,11 @@ play?.finish()  // 动作结束或取消时
 
 ## 音效与音乐（按需）
 
-在底座目录运行 `pnpm -s audio "描述想要的声音"`，通过本机 Codex CLI 的 Sound 插件生成原创音效和背景音乐。一次可以描述一个或多个声音。要并行生成多组声音时，用 `pnpm -s audio --file <清单.json>`（也可用 `--file -` 从标准输入读入 JSON），清单格式为 `{"style":"可选共用风格","batches":[{"name":"music","prompt":"..."},{"name":"sfx","prompt":"..."}]}`，最多 4 组并行，写入同一个 `public/assets/audio/set-*/`（填了 `name` 时归入对应子目录）。某组失败时保留已成功组并报错退出，方便只重跑失败组。命令用本机 `ffmpeg`（需支持 `libmp3lame`）自动转为 128 kbps、48 kHz 的 MP3，每条路径后附带体检摘要（时长、声道、体积、平均/峰值响度、开头静音时长，以制表符分隔）。游戏里引用时去掉 `public/` 前缀。
+在底座目录运行 `pnpm -s audio "描述想要的声音"`，通过本机 Codex CLI 的 Sound 插件生成原创音效和背景音乐。一次可以描述一个或多个声音。要并行生成多组声音或指定编码与时长参数时，用 `pnpm -s audio --file <清单.json>`（也可用 `--file -` 从标准输入读入 JSON），最多 4 组并行：
+
+- 顶层支持共用默认值：`style`（风格说明）、`dir`（`public/assets/audio/` 下 1~3 层相对目录，不填时新建 `set-*/`；同名文件绝不覆盖）、`channels`（`mono` 或 `stereo`，不填保留原声道）、`bitrate`（`48k`~`192k`，默认 `128k`）、`trimLead`（`true` 时切掉开头 ≤ -50dB 静音，默认关闭）、`loudness`（目标平均响度 `-30`~`-6` dB，峰值自动限制 ≤ -1.5dB，默认关闭）、`duration`（目标时长说明或秒数）与 `maxDuration`（硬性时长上限秒数，超过即裁剪）。
+- `batches` 每组可覆盖以上参数，至少填 `prompt` 或结构化 `clips`（每条含 `file`、`desc`，可选 `duration`、`maxDuration`、`loop`）；填了 `clips` 时会在输出末尾提示缺失的预期文件名。部分组失败时保留已成功组并报错退出。
+- 命令用本机 `ffmpeg`（需支持 `libmp3lame`）从 WAV 一次直出 48 kHz MP3，每条路径后以制表符附带体检摘要（时长、声道、体积、平均/峰值响度、开头静音），清单模式末尾另附总文件数与总体积。游戏里引用时去掉 `public/` 前缀。
 
 ## 试玩转正式
 
