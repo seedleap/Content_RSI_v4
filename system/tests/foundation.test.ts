@@ -195,6 +195,7 @@ console.error('size= 32KiB time=00:00:02.00 bitrate= 128.0kbits/s speed=50x')
   const [hitPath] = lines[5].split('\t')
   assert.match(hitPath, /^public\/assets\/audio\/set-[^/]+\/sfx\/hit\.mp3$/)
   assert.equal(bgmPath.split('/')[3], hitPath.split('/')[3])
+  assert.match(lines[6], /^total: 2 files, \d+/)
   assert.match(readFileSync(join(cwd, bgmPath), 'utf8'), /Warm toy arcade style\n\nBGM_JOB$/)
   assert.match(readFileSync(join(cwd, hitPath), 'utf8'), /Warm toy arcade style\n\nSFX_JOB$/)
 
@@ -225,37 +226,158 @@ console.error('size= 32KiB time=00:00:02.00 bitrate= 128.0kbits/s speed=50x')
     batches: [{prompt: 'DUP_JOB first'}, {prompt: 'DUP_JOB second'}],
   }))
   assert.equal(dup.status, 1)
-  assert.match(dup.stderr, /同名音频文件 same\.mp3/)
+  assert.match(dup.stderr, /同名音频文件.*same\.mp3/)
+
+  // 新增输入参数校验
+  assert.match(runArgs(['--file', '-'], JSON.stringify({dir:'../escape', batches:[{prompt:'x'}]})).stderr, /dir/)
+  assert.match(runArgs(['--file', '-'], JSON.stringify({dir:'a/b/c/d', batches:[{prompt:'x'}]})).stderr, /dir/)
+  assert.match(runArgs(['--file', '-'], JSON.stringify({channels:'quad', batches:[{prompt:'x'}]})).stderr, /channels/)
+  assert.match(runArgs(['--file', '-'], JSON.stringify({bitrate:'320k', batches:[{prompt:'x'}]})).stderr, /bitrate/)
+  assert.match(runArgs(['--file', '-'], JSON.stringify({trimLead:'yes', batches:[{prompt:'x'}]})).stderr, /trimLead/)
+  assert.match(runArgs(['--file', '-'], JSON.stringify({loudness:-2, batches:[{prompt:'x'}]})).stderr, /loudness/)
+  assert.match(runArgs(['--file', '-'], JSON.stringify({duration:-1, batches:[{prompt:'x'}]})).stderr, /duration/)
+  assert.match(runArgs(['--file', '-'], JSON.stringify({maxDuration:0, batches:[{prompt:'x'}]})).stderr, /maxDuration/)
+  assert.match(runArgs(['--file', '-'], JSON.stringify({batches:[{name:'empty'}]})).stderr, /prompt 或 clips/)
+  assert.match(runArgs(['--file', '-'], JSON.stringify({batches:[{clips:[{file:'../bad',desc:'x'}]}]})).stderr, /file/)
+  assert.match(runArgs(['--file', '-'], JSON.stringify({batches:[{clips:[{file:'hit',desc:'a'},{file:'HIT',desc:'b'}]}]})).stderr, /重复的 clip/)
+
+  // 自定义 dir + 结构化 clips + 预期文件缺失提示 + 同目录同名绝不覆盖
+  const structured = runArgs(['--file', '-'], JSON.stringify({
+    style: 'Toy wood style',
+    batches: [{
+      name: 'sfx',
+      dir: 'sfx',
+      channels: 'mono',
+      bitrate: 96,
+      trimLead: true,
+      duration: '0.3-0.6s',
+      maxDuration: 1.2,
+      clips: [
+        {file: 'hit.wav', desc: 'Crisp knock', duration: 0.3, maxDuration: 0.8, loop: false},
+        {file: 'coin', desc: 'Bright chime', duration: '0.4s'},
+      ],
+    }],
+  }))
+  // mock codex sees SFX_JOB only if present; here let's check using a clip-aware prompt
+  assert.equal(structured.status, 1) // no WAV exported by mock without SFX_JOB
+
+  const customDirRun = runArgs(['--file', '-'], JSON.stringify({
+    style: 'Toy wood style',
+    batches: [{
+      name: 'sfx',
+      dir: 'sfx',
+      channels: 'mono',
+      bitrate: 96,
+      trimLead: true,
+      duration: '0.3-0.6s',
+      maxDuration: 1.2,
+      prompt: 'SFX_JOB',
+      clips: [
+        {file: 'hit', desc: 'Crisp knock', duration: 0.3, maxDuration: 0.8, loop: false},
+        {file: 'coin', desc: 'Bright chime', duration: '0.4s'},
+      ],
+    }],
+  }))
+  assert.equal(customDirRun.status, 0, customDirRun.stderr)
+  assert.match(customDirRun.stdout, /public\/assets\/audio\/sfx\/hit\.mp3\t/)
+  assert.match(customDirRun.stdout, /missing: coin\.mp3/)
+  const savedHit = readFileSync(join(cwd, 'public/assets/audio/sfx/hit.mp3'), 'utf8')
+  assert.match(savedHit, /Channels: mono\./)
+  assert.match(savedHit, /Target duration: 0\.3-0\.6s\./)
+  assert.match(savedHit, /Maximum duration: 1\.2s\./)
+  assert.match(savedHit, /Keep attacks tight with no dead leading silence\./)
+  assert.match(savedHit, /- hit\.wav \(0\.3s, max 0\.8s, one-shot\): Crisp knock/)
+  assert.match(savedHit, /- coin\.wav \(0\.4s\): Bright chime/)
+
+  // 同一 dir 追加不同文件名允许成功，写同名文件拒绝覆盖
+  const addOther = runArgs(['--file', '-'], JSON.stringify({
+    batches: [{dir: 'sfx', prompt: 'BGM_JOB'}],
+  }))
+  assert.equal(addOther.status, 0, addOther.stderr)
+  assert.ok(readdirSync(join(cwd, 'public/assets/audio/sfx')).sort().join(',') === 'bgm.mp3,hit.mp3')
+  const overwriteAttempt = runArgs(['--file', '-'], JSON.stringify({
+    batches: [{dir: 'sfx', prompt: 'SFX_JOB'}],
+  }))
+  assert.equal(overwriteAttempt.status, 1)
+  assert.match(overwriteAttempt.stderr, /已存在同名音频文件.*sfx\/hit\.mp3/)
+  assert.equal(readFileSync(join(cwd, 'public/assets/audio/sfx/hit.mp3'), 'utf8'), savedHit)
 })
 
-test('底座音频脚本配真实 ffmpeg 产出合法 MP3 与精确体检摘要', {
+test('底座音频脚本配真实 ffmpeg 产出合法 MP3、精确体检摘要与时长/声道/码率/静音/响度控制', {
   skip: process.platform === 'win32' || spawnSync('ffmpeg', ['-version'], {stdio:'ignore'}).status !== 0,
 }, t => {
   const work = fresh(t), cwd = join(work,'loopit')
   installBase(work)
   const realFfmpeg = spawnSync('which', ['ffmpeg'], {encoding:'utf8'}).stdout.trim()
   writeFileSync(join(work,'codex'), `#!${process.execPath}
+const fs = require('node:fs')
 const { spawnSync } = require('node:child_process')
-const r = spawnSync(${JSON.stringify(realFfmpeg)}, [
-  '-nostdin', '-v', 'error', '-y',
-  '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=0.25',
-  '-f', 'lavfi', '-i', 'sine=f=440:r=48000:d=0.50',
-  '-filter_complex', '[1:a]aformat=channel_layouts=mono,volume=-10dB[t];[0:a][t]concat=n=2:v=0:a=1',
-  'out/ping.wav',
-], { stdio: 'inherit' })
-if (r.status !== 0) process.exit(r.status || 1)
-console.log('ping created')
+const prompt = fs.readFileSync(0,'utf8')
+const ff = ${JSON.stringify(realFfmpeg)}
+if (prompt.includes('RICH_REAL')) {
+  for (const [name, lead, tone] of [['long.wav', '0.30', '1.20'], ['short.wav', '0.15', '0.85']]) {
+    const r = spawnSync(ff, [
+      '-nostdin', '-v', 'error', '-y',
+      '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=' + lead,
+      '-f', 'lavfi', '-i', 'sine=f=440:r=48000:d=' + tone,
+      '-filter_complex', '[1:a]aformat=channel_layouts=stereo,volume=-6dB[t];[0:a][t]concat=n=2:v=0:a=1',
+      'out/' + name,
+    ], { stdio: 'inherit' })
+    if (r.status !== 0) process.exit(r.status || 1)
+  }
+  console.log('rich created')
+} else {
+  const r = spawnSync(ff, [
+    '-nostdin', '-v', 'error', '-y',
+    '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=0.25',
+    '-f', 'lavfi', '-i', 'sine=f=440:r=48000:d=0.50',
+    '-filter_complex', '[1:a]aformat=channel_layouts=mono,volume=-10dB[t];[0:a][t]concat=n=2:v=0:a=1',
+    'out/ping.wav',
+  ], { stdio: 'inherit' })
+  if (r.status !== 0) process.exit(r.status || 1)
+  console.log('ping created')
+}
 `,{mode:0o700})
-  const result = spawnSync(process.execPath, ['scripts/audio.mjs', 'ping'], {
-    cwd, encoding:'utf8',
-    env:{HOME:work, CODEX_HOME:work, PATH:work + ':' + (process.env.PATH || '')},
-  })
+  const env = {HOME:work, CODEX_HOME:work, PATH:work + ':' + (process.env.PATH || '')}
+  const result = spawnSync(process.execPath, ['scripts/audio.mjs', 'ping'], {cwd, encoding:'utf8', env})
   assert.equal(result.status, 0, result.stderr)
   const [summary, line] = result.stdout.trim().split('\n')
   assert.equal(summary, 'ping created')
   const [path, report] = line.split('\t')
   assert.match(path, /^public\/assets\/audio\/set-[^/]+\/ping\.mp3$/)
   assert.match(report, /^0\.7[456]s mono \d+(\.\d+)?(B|KB) mean=-?\d+\.\ddB peak=-?\d+\.\ddB lead=0\.2[456]s$/)
+
+  // 真实 ffmpeg 核对 trimLead + maxDuration（含单条 clip 覆盖）+ loudness + mono + 96k + 自定义 dir
+  const rich = spawnSync(process.execPath, ['scripts/audio.mjs', '--file', '-'], {
+    cwd, encoding:'utf8', env,
+    input: JSON.stringify({
+      batches: [{
+        name: 'sfx',
+        dir: 'fx',
+        channels: 'mono',
+        bitrate: '96k',
+        trimLead: true,
+        loudness: -16,
+        maxDuration: 0.7,
+        prompt: 'RICH_REAL',
+        clips: [
+          {file: 'long', desc: 'Long sound'},
+          {file: 'short', desc: 'Short sound', maxDuration: 0.4},
+        ],
+      }],
+    }),
+  })
+  assert.equal(rich.status, 0, rich.stderr)
+  const outLines = rich.stdout.trim().split('\n')
+  const longLine = outLines.find(l => l.startsWith('public/assets/audio/fx/long.mp3\t'))
+  const shortLine = outLines.find(l => l.startsWith('public/assets/audio/fx/short.mp3\t'))
+  assert.ok(longLine, rich.stdout)
+  assert.ok(shortLine, rich.stdout)
+  const longRep = longLine.split('\t')[1]
+  const shortRep = shortLine.split('\t')[1]
+  assert.match(longRep, /^0\.7[012]s mono \d+(\.\d+)?(B|KB) mean=-1[567]\.\ddB peak=-?\d+\.\ddB lead=0\.00s$/)
+  assert.match(shortRep, /^0\.4[012]s mono \d+(\.\d+)?(B|KB) mean=-1[567]\.\ddB peak=-?\d+\.\ddB lead=0\.00s$/)
+  assert.match(outLines.at(-1) || '', /^total: 2 files, /)
 })
 
 test('base installation refuses to overwrite an existing integration or prototype', t => {

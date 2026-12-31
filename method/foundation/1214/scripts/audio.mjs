@@ -1,11 +1,13 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const MAX_CONCURRENCY = 4
-const BATCH_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
+const SAFE_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
+const SAFE_DIR = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}(\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}){0,2}$/
+const BITRATES = new Set(['48k', '64k', '80k', '96k', '112k', '128k', '160k', '192k'])
 const PRIVATE_LINE = /:\/\/|\.dat\b|task[_ -]?id\b|token|password|api[_ -]?key|bearer|sk-/i
 const ENV_ALLOW = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_ALL|TMPDIR|TEMP|TMP|SystemRoot|ComSpec|PATHEXT|USERPROFILE|LOCALAPPDATA|APPDATA|CODEX_HOME|HTTPS?_PROXY|ALL_PROXY|NO_PROXY)$/i
 
@@ -21,6 +23,16 @@ function folder(path) {
   return path
 }
 
+function ensureTree(path) {
+  const parts = path.split('/').filter(Boolean)
+  let cur = ''
+  for (const part of parts) {
+    cur = cur ? cur + '/' + part : part
+    folder(cur)
+  }
+  return cur
+}
+
 function parseClock(h, m, s) {
   return Number(h) * 3600 + Number(m) * 60 + Number(s)
 }
@@ -29,6 +41,17 @@ function formatSize(bytes) {
   if (bytes < 1024) return bytes + 'B'
   if (bytes < 1048576) return (bytes / 1024).toFixed(1) + 'KB'
   return (bytes / 1048576).toFixed(2) + 'MB'
+}
+
+function parseVolume(stderr) {
+  let mean, peak
+  for (const line of stderr.split(/\r?\n/)) {
+    const mv = line.match(/mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/i)
+    if (mv) mean = Number(mv[1])
+    const pv = line.match(/max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/i)
+    if (pv) peak = Number(pv[1])
+  }
+  return { mean, peak }
 }
 
 // 从同一次转码的 ffmpeg 输出中提取时长、声道、响度和开头静音，避免额外解码。
@@ -72,13 +95,8 @@ function parseReport(stderr, bytes) {
   ].filter(Boolean).join(' ')
 }
 
-async function encode(source, target, env) {
-  const child = spawn('ffmpeg', [
-    '-nostdin', '-hide_banner', '-nostats', '-v', 'info', '-n', '-xerror', '-abort_on', 'empty_output',
-    '-f', 'wav', '-i', source, '-map', '0:a:0', '-map_metadata', '-1',
-    '-af', 'volumedetect,silencedetect=noise=-50dB:d=0.02',
-    '-ar', '48000', '-codec:a', 'libmp3lame', '-compression_level', '0', '-b:a', '128k', target,
-  ], { env, stdio: ['ignore', 'ignore', 'pipe'] })
+async function runFfmpeg(args, env, source) {
+  const child = spawn('ffmpeg', args, { env, stdio: ['ignore', 'ignore', 'pipe'] })
   let stderr = ''
   child.stderr.setEncoding('utf8')
   child.stderr.on('data', chunk => {
@@ -91,11 +109,40 @@ async function encode(source, target, env) {
     const reason = error?.code === 'ENOENT' ? '找不到 ffmpeg' : 'MP3 转码失败'
     throw new Error(reason + '，已保留 ' + source)
   }
-  if (status !== 0 || signal) throw new Error('MP3 转码失败，已保留 ' + source)
-  return parseReport(stderr, statSync(target).size)
+  if (status !== 0 || signal) {
+    const empty = /Output file is empty/i.test(stderr) ? '（音频全静音或输出为空）' : ''
+    throw new Error('MP3 转码失败' + empty + '，已保留 ' + source)
+  }
+  return stderr
 }
 
-async function generateOne(request, commit) {
+async function encode(source, target, env, opts = {}) {
+  const pre = []
+  if (opts.trimLead) pre.push('silenceremove=start_periods=1:start_duration=0:start_threshold=-50dB')
+  if (opts.maxDuration !== undefined) pre.push('atrim=end=' + opts.maxDuration, 'asetpts=PTS-STARTPTS')
+  const chArgs = opts.channels === 'mono' ? ['-ac', '1'] : opts.channels === 'stereo' ? ['-ac', '2'] : []
+  if (opts.loudness !== undefined) {
+    const probeStderr = await runFfmpeg([
+      '-nostdin', '-hide_banner', '-nostats', '-v', 'info', '-f', 'wav', '-i', source,
+      '-map', '0:a:0', '-af', [...pre, 'volumedetect'].join(','), ...chArgs, '-f', 'null', '-',
+    ], env, source)
+    const { mean, peak } = parseVolume(probeStderr)
+    if (mean !== undefined && peak !== undefined && peak > -80) {
+      const gain = Math.max(-24, Math.min(24, Math.min(opts.loudness - mean, -1.5 - peak)))
+      if (Math.abs(gain) >= 0.1) pre.push('volume=' + gain.toFixed(2) + 'dB')
+    }
+  }
+  const filters = [...pre, 'volumedetect', 'silencedetect=noise=-50dB:d=0.02'].join(',')
+  const stderr = await runFfmpeg([
+    '-nostdin', '-hide_banner', '-nostats', '-v', 'info', '-n', '-xerror', '-abort_on', 'empty_output',
+    '-f', 'wav', '-i', source, '-map', '0:a:0', '-map_metadata', '-1', '-af', filters,
+    ...chArgs, '-ar', '48000', '-codec:a', 'libmp3lame', '-compression_level', '0', '-b:a', opts.bitrate || '128k', target,
+  ], env, source)
+  const bytes = statSync(target).size
+  return { report: parseReport(stderr, bytes), bytes }
+}
+
+async function generateOne(request, options, commit) {
   // 每次调用单独保存原件和剪辑后的 WAV。
   const studio = mkdtempSync(join(folder('.tmp'), 'audio-'))
   const out = join(studio, 'out')
@@ -134,25 +181,154 @@ async function generateOne(request, commit) {
   })
   if (!files.length) throw new Error('Codex 没有导出可用的 WAV 文件')
 
-  // 从 WAV 一次编码，保留原声道并附带体检摘要。整批成功后再移入游戏。
+  // 从 WAV 一次编码（或按需拉齐响度）并附带体检摘要。整批成功后再移入游戏。
   const staged = mkdtempSync(join(studio, 'set-'))
   const encoded = []
   const seenTracks = new Set()
+  const exportedStems = new Set()
+  const clipMax = new Map((options.clips || []).filter(c => c.maxDuration !== undefined).map(c => [c.file.toLowerCase(), c.maxDuration]))
+  let totalBytes = 0
   try {
     for (const name of files) {
       const source = join(out, name)
-      const track = name.replace(/\.wav$/i, '.mp3')
-      if (seenTracks.has(track.toLowerCase())) throw new Error('同批存在重名音频 ' + track)
-      seenTracks.add(track.toLowerCase())
-      const report = await encode(source, join(staged, track), env)
+      const stem = name.replace(/\.wav$/i, '')
+      const track = stem + '.mp3'
+      const key = stem.toLowerCase()
+      if (seenTracks.has(key)) throw new Error('同批存在重名音频 ' + track)
+      seenTracks.add(key)
+      exportedStems.add(key)
+      const maxDuration = clipMax.has(key) ? clipMax.get(key) : options.maxDuration
+      const { report, bytes } = await encode(source, join(staged, track), env, { ...options, maxDuration })
+      totalBytes += bytes
       encoded.push({ track, report })
     }
     const tracks = commit(staged, encoded)
-    return { summary, tracks }
+    const missing = (options.clips || [])
+      .filter(c => !exportedStems.has(c.file.toLowerCase()))
+      .map(c => c.file + '.mp3')
+    return { summary, tracks, missing, count: encoded.length, bytes: totalBytes }
   } catch (error) {
     rmSync(staged, { recursive: true, force: true })
     throw error
   }
+}
+
+function parseDir(raw, label) {
+  if (raw === undefined) return undefined
+  if (typeof raw !== 'string' || !SAFE_DIR.test(raw)) {
+    throw new Error(label + ' 的 dir 只允许 1~3 层字母/数字/-/_ 相对目录，不能含 .. 或前导斜杠：' + String(raw))
+  }
+  return raw
+}
+
+function parseChannels(raw, label) {
+  if (raw === undefined) return undefined
+  if (raw !== 'mono' && raw !== 'stereo') {
+    throw new Error(label + ' 的 channels 只允许 mono 或 stereo')
+  }
+  return raw
+}
+
+function parseBitrate(raw, label) {
+  if (raw === undefined) return undefined
+  const text = typeof raw === 'number' && Number.isInteger(raw) ? raw + 'k' : raw
+  if (typeof text !== 'string' || !BITRATES.has(text)) {
+    throw new Error(label + ' 的 bitrate 只允许 48k、64k、80k、96k、112k、128k、160k 或 192k')
+  }
+  return text
+}
+
+function parseTrimLead(raw, label) {
+  if (raw === undefined) return undefined
+  if (typeof raw !== 'boolean') throw new Error(label + ' 的 trimLead 必须是布尔值')
+  return raw
+}
+
+function parseLoudness(raw, label) {
+  if (raw === undefined) return undefined
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < -30 || raw > -6) {
+    throw new Error(label + ' 的 loudness 必须是 -30 到 -6 之间的数字（dB）')
+  }
+  return raw
+}
+
+function parseDurationHint(raw, label) {
+  if (raw === undefined) return undefined
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0 || raw > 600) {
+      throw new Error(label + ' 的 duration 秒数必须在 0 到 600 之间')
+    }
+    return raw + 's'
+  }
+  if (typeof raw === 'string' && raw.trim() && raw.trim().length <= 64) return raw.trim()
+  throw new Error(label + ' 的 duration 必须是非空时长说明或正数秒')
+}
+
+function parseMaxDuration(raw, label) {
+  if (raw === undefined) return undefined
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0 || raw > 600) {
+    throw new Error(label + ' 的 maxDuration 必须是 0 到 600 之间的正数秒')
+  }
+  return raw
+}
+
+function parseClips(raw, label) {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw) || !raw.length) throw new Error(label + ' 的 clips 必须是非空数组')
+  const seen = new Set()
+  return raw.map((clip, i) => {
+    const clipLabel = label + ' 第 ' + (i + 1) + ' 条 clip'
+    if (!clip || typeof clip !== 'object' || Array.isArray(clip)) {
+      throw new Error(clipLabel + ' 必须是对象，包含 file 和 desc')
+    }
+    if (typeof clip.file !== 'string' || !clip.file.trim()) {
+      throw new Error(clipLabel + ' 缺少非空 file')
+    }
+    const stem = clip.file.trim().replace(/\.(wav|mp3)$/i, '')
+    if (!SAFE_NAME.test(stem)) {
+      throw new Error(clipLabel + ' 的 file 只允许字母、数字、- 和 _：' + clip.file)
+    }
+    const key = stem.toLowerCase()
+    if (seen.has(key)) throw new Error(label + ' 中存在重复的 clip 文件名：' + stem)
+    seen.add(key)
+    if (typeof clip.desc !== 'string' || !clip.desc.trim()) {
+      throw new Error(clipLabel + ' 缺少非空 desc')
+    }
+    if (clip.loop !== undefined && typeof clip.loop !== 'boolean') {
+      throw new Error(clipLabel + ' 的 loop 必须是布尔值')
+    }
+    return {
+      file: stem,
+      desc: clip.desc.trim(),
+      duration: parseDurationHint(clip.duration, clipLabel),
+      maxDuration: parseMaxDuration(clip.maxDuration, clipLabel),
+      loop: clip.loop,
+    }
+  })
+}
+
+function buildRequest(style, item) {
+  const parts = []
+  if (style) parts.push(style)
+  if (item.prompt) parts.push(item.prompt)
+  const hints = []
+  if (item.channels) hints.push('Channels: ' + item.channels + '.')
+  if (item.duration) hints.push('Target duration: ' + item.duration + '.')
+  if (item.maxDuration !== undefined) hints.push('Maximum duration: ' + item.maxDuration + 's.')
+  if (item.trimLead) hints.push('Keep attacks tight with no dead leading silence.')
+  if (hints.length) parts.push(hints.join(' '))
+  if (item.clips?.length) {
+    const lines = item.clips.map(c => {
+      const meta = [
+        c.duration,
+        c.maxDuration !== undefined && 'max ' + c.maxDuration + 's',
+        c.loop === true ? 'seamless loop' : c.loop === false ? 'one-shot' : undefined,
+      ].filter(Boolean).join(', ')
+      return '- ' + c.file + '.wav' + (meta ? ' (' + meta + ')' : '') + ': ' + c.desc
+    })
+    parts.push('Export exact PCM WAV filenames in out/:\n' + lines.join('\n'))
+  }
+  return parts.join('\n\n')
 }
 
 function parseManifest(path) {
@@ -175,17 +351,27 @@ function parseManifest(path) {
     throw new Error('清单中的 style 必须是字符串')
   }
   const style = (data.style || '').trim()
+  const defaults = {
+    dir: parseDir(data.dir, '清单顶层'),
+    channels: parseChannels(data.channels, '清单顶层'),
+    bitrate: parseBitrate(data.bitrate, '清单顶层'),
+    trimLead: parseTrimLead(data.trimLead, '清单顶层'),
+    loudness: parseLoudness(data.loudness, '清单顶层'),
+    duration: parseDurationHint(data.duration, '清单顶层'),
+    maxDuration: parseMaxDuration(data.maxDuration, '清单顶层'),
+  }
   if (!Array.isArray(data.batches) || !data.batches.length) {
-    throw new Error('清单需要非空 batches 数组，每项包含 prompt（可选 name）')
+    throw new Error('清单需要非空 batches 数组，每项包含 prompt 或 clips（可选 name）')
   }
   const seenNames = new Set()
   const batches = data.batches.map((item, i) => {
-    if (!item || typeof item !== 'object' || typeof item.prompt !== 'string' || !item.prompt.trim()) {
-      throw new Error('清单第 ' + (i + 1) + ' 批缺少非空 prompt')
+    const label = '清单第 ' + (i + 1) + ' 批'
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error(label + ' 必须是对象')
     }
     let name
     if (item.name !== undefined) {
-      if (typeof item.name !== 'string' || !BATCH_NAME.test(item.name)) {
+      if (typeof item.name !== 'string' || !SAFE_NAME.test(item.name)) {
         throw new Error('批次名称只允许字母、数字、- 和 _，且不能含路径分隔符：' + String(item.name))
       }
       const key = item.name.toLowerCase()
@@ -193,14 +379,31 @@ function parseManifest(path) {
       seenNames.add(key)
       name = item.name
     }
-    return { name, prompt: item.prompt.trim() }
+    if (item.prompt !== undefined && typeof item.prompt !== 'string') {
+      throw new Error(label + ' 的 prompt 必须是字符串')
+    }
+    const prompt = (item.prompt || '').trim()
+    const clips = parseClips(item.clips, label)
+    if (!prompt && !clips) throw new Error(label + ' 至少需要非空 prompt 或 clips')
+    return {
+      name,
+      dir: parseDir(item.dir, label),
+      channels: parseChannels(item.channels, label) ?? defaults.channels,
+      bitrate: parseBitrate(item.bitrate, label) ?? defaults.bitrate,
+      trimLead: parseTrimLead(item.trimLead, label) ?? defaults.trimLead ?? false,
+      loudness: parseLoudness(item.loudness, label) ?? defaults.loudness,
+      duration: parseDurationHint(item.duration, label) ?? defaults.duration,
+      maxDuration: parseMaxDuration(item.maxDuration, label) ?? defaults.maxDuration,
+      prompt,
+      clips,
+    }
   })
-  return { style, batches }
+  return { style, dir: defaults.dir, batches }
 }
 
 async function runSingle(request) {
-  const result = await generateOne(request, (staged, encoded) => {
-    for (const path of ['public', 'public/assets', 'public/assets/audio']) folder(path)
+  const result = await generateOne(request, {}, (staged, encoded) => {
+    ensureTree('public/assets/audio')
     const dest = join('public/assets/audio', basename(staged))
     renameSync(staged, dest)
     return encoded.map(({ track, report }) => join(dest, track) + '\t' + report)
@@ -212,10 +415,10 @@ async function runSingle(request) {
 async function runManifest(manifest) {
   const results = new Array(manifest.batches.length)
   let root = ''
-  const committedNames = new Set()
+  const committedPaths = new Set()
   const ensureRoot = () => {
     if (!root) {
-      for (const path of ['public', 'public/assets', 'public/assets/audio']) folder(path)
+      ensureTree('public/assets/audio')
       root = mkdtempSync(join('public/assets/audio', 'set-'))
     }
     return root
@@ -225,27 +428,40 @@ async function runManifest(manifest) {
     while (cursor < manifest.batches.length) {
       const index = cursor++
       const item = manifest.batches[index]
-      const label = item.name || '#' + (index + 1)
-      const request = manifest.style ? manifest.style + '\n\n' + item.prompt : item.prompt
+      const label = item.name || item.dir || '#' + (index + 1)
+      const request = buildRequest(manifest.style, item)
       try {
-        const res = await generateOne(request, (staged, encoded) => {
-          const base = ensureRoot()
-          if (item.name) {
-            const targetDir = join(base, item.name)
+        const res = await generateOne(request, item, (staged, encoded) => {
+          let targetDir
+          if (item.dir) targetDir = join('public/assets/audio', item.dir)
+          else if (manifest.dir) targetDir = item.name ? join('public/assets/audio', manifest.dir, item.name) : join('public/assets/audio', manifest.dir)
+          else targetDir = item.name ? join(ensureRoot(), item.name) : ensureRoot()
+
+          ensureTree(dirname(targetDir))
+          const existing = lstatSync(targetDir, { throwIfNoEntry: false })
+          if (!existing) {
+            for (const { track } of encoded) {
+              const outPath = join(targetDir, track)
+              if (committedPaths.has(outPath.toLowerCase())) throw new Error('批内存在同名音频文件 ' + outPath)
+            }
             renameSync(staged, targetDir)
+            for (const { track } of encoded) committedPaths.add(join(targetDir, track).toLowerCase())
             return encoded.map(({ track, report }) => join(targetDir, track) + '\t' + report)
           }
+          if (!existing.isDirectory()) throw new Error('目标路径不是目录 ' + targetDir)
           for (const { track } of encoded) {
-            if (committedNames.has(track.toLowerCase()) || lstatSync(join(base, track), { throwIfNoEntry: false })) {
-              throw new Error('批内存在同名音频文件 ' + track)
+            const outPath = join(targetDir, track)
+            if (committedPaths.has(outPath.toLowerCase()) || lstatSync(outPath, { throwIfNoEntry: false })) {
+              throw new Error('目标目录已存在同名音频文件 ' + outPath)
             }
           }
           for (const { track } of encoded) {
-            committedNames.add(track.toLowerCase())
-            renameSync(join(staged, track), join(base, track))
+            const outPath = join(targetDir, track)
+            committedPaths.add(outPath.toLowerCase())
+            renameSync(join(staged, track), outPath)
           }
           rmSync(staged, { recursive: true, force: true })
-          return encoded.map(({ track, report }) => join(base, track) + '\t' + report)
+          return encoded.map(({ track, report }) => join(targetDir, track) + '\t' + report)
         })
         results[index] = { ok: true, label, ...res }
       } catch (error) {
@@ -255,16 +471,22 @@ async function runManifest(manifest) {
   }
   await Promise.all(Array.from({ length: Math.min(MAX_CONCURRENCY, manifest.batches.length) }, worker))
   let failed = 0
+  let totalFiles = 0
+  let totalBytes = 0
   for (const res of results) {
     if (res.ok) {
+      totalFiles += res.count
+      totalBytes += res.bytes
       console.log('[' + res.label + ']')
       for (const line of res.summary) console.log(line)
       for (const line of res.tracks) console.log(line)
+      if (res.missing.length) console.log('missing: ' + res.missing.join(', '))
     } else {
       failed++
       console.error('[' + res.label + '] ' + res.error)
     }
   }
+  if (totalFiles > 0) console.log('total: ' + totalFiles + ' files, ' + formatSize(totalBytes))
   if (failed) process.exitCode = 1
 }
 
