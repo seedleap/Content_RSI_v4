@@ -293,6 +293,7 @@ async function generateOne(request, options, commit) {
       encoded.push({ track, report })
     }
     const tracks = commit(staged, encoded)
+    rmSync(studio, { recursive: true, force: true })
     const missing = (options.clips || [])
       .filter(c => !exportedStems.has(c.file.toLowerCase()))
       .map(c => c.file + '.mp3')
@@ -527,7 +528,7 @@ async function runManifest(manifest) {
         const res = await generateOne(request, item, (staged, encoded) => {
           let targetDir
           if (item.dir) targetDir = join('public/assets/audio', item.dir)
-          else if (manifest.dir) targetDir = item.name ? join('public/assets/audio', manifest.dir, item.name) : join('public/assets/audio', manifest.dir)
+          else if (manifest.dir) targetDir = join('public/assets/audio', manifest.dir)
           else targetDir = item.name ? join(ensureRoot(), item.name) : ensureRoot()
 
           ensureTree(dirname(targetDir))

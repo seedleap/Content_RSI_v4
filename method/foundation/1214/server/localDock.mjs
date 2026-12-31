@@ -64,8 +64,26 @@ const missing = name => new Proxy({}, { get(_target, key) {
   return () => fail('NOT_SIMULATED', `sdk.${name}.${key} 没有本机模拟，请在平台预览里验证`, 501)
 } })
 
+const defaultIndexes = [{
+  name: 'base_score_v1',
+  sourceTable: 'user_objects',
+  collection: 'base_saves',
+  memberKind: 'player',
+  public: true,
+  fields: [{ path: ['score'], direction: 'desc' }],
+}]
+
+function readPath(value, path) {
+  let cur = value
+  for (const key of path ?? []) {
+    if (!cur || typeof cur !== 'object') return undefined
+    cur = cur[key]
+  }
+  return cur
+}
+
 /** 一个作品的记录、操作回执和付费余额。 */
-export function createStore(clock = Date.now) {
+export function createStore(clock = Date.now, indexDefs = defaultIndexes) {
   const rows = new Map(), operations = new Map(), balances = new Map(), assets = new Map()
   const place = key => [key.table ?? 'objects', key.collection, key.id].join('|')
   const copy = value => value && structuredClone(value)
@@ -135,7 +153,47 @@ export function createStore(clock = Date.now) {
         return fail('VERSION_CONFLICT', 'Concurrent update; retry the same operation', 409)
       },
     }
-    const indexes = { async top() { return { items: [] } } }
+    const indexes = {
+      async top(name, options = {}) {
+        const def = indexDefs.find(entry => entry?.name === name)
+        if (!def || def.public === false) fail('NOT_FOUND', 'Index not found: ' + String(name), 404)
+        const limit = integer(options?.limit ?? 20, 1, 100)
+        const table = def.sourceTable ?? 'user_objects'
+        const excluded = Array.isArray(options?.excludePlayers) ? new Set(options.excludePlayers) : null
+        const matched = []
+        for (const row of rows.values()) {
+          if ((row.ref.key.table ?? 'objects') !== table || row.ref.key.collection !== def.collection) continue
+          const userId = row.columns?.user_id
+          if (def.memberKind === 'player' && (!userId || excluded?.has(userId))) continue
+          if (def.groupBy && !isDeepStrictEqual(readPath(row.value, def.groupBy), options?.group)) continue
+          const nums = []
+          let valid = true
+          for (const field of def.fields ?? []) {
+            const v = readPath(row.value, field.path)
+            if (typeof v !== 'number' || !Number.isFinite(v)) { valid = false; break }
+            nums.push(v)
+          }
+          if (valid) matched.push({ row, userId, nums })
+        }
+        matched.sort((a, b) => {
+          for (let i = 0; i < (def.fields?.length ?? 0); i++) {
+            if (a.nums[i] !== b.nums[i]) return def.fields[i].direction === 'asc' ? a.nums[i] - b.nums[i] : b.nums[i] - a.nums[i]
+          }
+          return a.row.ref.key.id < b.row.ref.key.id ? -1 : a.row.ref.key.id > b.row.ref.key.id ? 1 : 0
+        })
+        return {
+          definition: def.name,
+          items: matched.slice(0, limit).map(({ row, userId, nums }) => ({
+            memberId: def.memberKind === 'player' ? userId : row.ref.key.id,
+            sourceId: row.ref.key.id,
+            ...(userId ? { userId } : {}),
+            values: nums.map(n => String(n)),
+          })),
+          member: null,
+          nextCursor: null,
+        }
+      },
+    }
     return { scope, state, atomic, indexes, gameplay: server ? denied : gameplay(uid), participants: missing('participants'),
       invitations: missing('invitations'), assets: missing('assets'), leaderboard: missing('leaderboard'), notifications: missing('notifications') }
   }
@@ -273,7 +331,12 @@ export async function createLocalDock(root) {
   registerHooks({ resolve: (specifier, context, next) => specifier.endsWith('/_shared/project_runtime.ts')
     ? { url: import.meta.url, format: 'module', shortCircuit: true } : next(specifier, context) })
   const { default: handler } = await import(pathToFileURL(join(root, 'backend/src/handler.ts')).href)
-  const store = createStore(), call = createHost(handler, store), base = '/__local_dock'
+  let indexDefs = defaultIndexes
+  try {
+    const parsed = JSON.parse(readFileSync(join(root, 'backend/dock.indexes.json'), 'utf8'))
+    if (Array.isArray(parsed?.indexes)) indexDefs = parsed.indexes
+  } catch { /* 缺少自定义索引文件时沿用默认 base_score_v1 */ }
+  const store = createStore(Date.now, indexDefs), call = createHost(handler, store), base = '/__local_dock'
   const catalog = () => readFileSync(join(root, 'public/commerce.json'))
   const answer = async (path, options) => {
     const reply = await call(path, options), value = await reply.json()

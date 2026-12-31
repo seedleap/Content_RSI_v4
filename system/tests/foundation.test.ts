@@ -110,6 +110,7 @@ if (src.endsWith('door.wav')) {
   assert.ok(retained, broken.stderr)
   assert.ok(readFileSync(join(cwd,retained[1]),'utf8').endsWith('broken'))
   assert.equal(digestSource(cwd), before)
+  const failedStudios = readdirSync(join(cwd, '.tmp')).filter(name => name.startsWith('audio-')).sort()
   const request = 'rain & "thunder"\nwooden door'
   const result = run(request)
   assert.equal(result.status, 0, result.stderr)
@@ -124,6 +125,9 @@ if (src.endsWith('door.wav')) {
   assert.ok(readFileSync(join(cwd,rain),'utf8').endsWith(request))
   assert.equal(run('more rain').status, 0)
   assert.equal(run('override', {LP_AUDIO_MODEL:'gpt-6.2-sol', LP_AUDIO_EFFORT:'low'}).status, 0)
+  // 成功提交的批次会清理自己的 .tmp/audio-* 目录，不额外残留临时 WAV
+  const afterStudios = readdirSync(join(cwd, '.tmp')).filter(name => name.startsWith('audio-')).sort()
+  assert.deepEqual(afterStudios, failedStudios)
   const sealed = join(work,'sealed')
   copySource(cwd,sealed)
   assert.ok(readFileSync(join(sealed,rain),'utf8').endsWith(request))
@@ -318,6 +322,30 @@ console.error('size= 32KiB time=00:00:02.00 bitrate= 128.0kbits/s speed=50x')
   assert.equal(overwriteAttempt.status, 1)
   assert.match(overwriteAttempt.stderr, /已存在同名音频文件.*sfx\/hit\.mp3/)
   assert.equal(readFileSync(join(cwd, 'public/assets/audio/sfx/hit.mp3'), 'utf8'), savedHit)
+
+  // 顶层 dir 指定时，带 name 但未单设 dir 的批次直接平铺写入顶层 dir（不套 <name>/ 子目录），单设 item.dir 时按 item.dir 走
+  const flatTopDir = runArgs(['--file', '-'], JSON.stringify({
+    dir: 'flat',
+    batches: [
+      {name: 'impact', prompt: 'SFX_JOB'},
+      {name: 'music', prompt: 'BGM_JOB'},
+      {name: 'nested', dir: 'flat/sub', prompt: 'DUP_JOB'},
+    ],
+  }))
+  assert.equal(flatTopDir.status, 0, flatTopDir.stderr)
+  assert.deepEqual(readdirSync(join(cwd, 'public/assets/audio/flat')).sort(), ['bgm.mp3', 'hit.mp3', 'sub'])
+  assert.deepEqual(readdirSync(join(cwd, 'public/assets/audio/flat/sub')), ['same.mp3'])
+
+  // 顶层 dir 平铺下不同批次导出同名文件时仍拒绝覆盖
+  const flatDup = runArgs(['--file', '-'], JSON.stringify({
+    dir: 'flat-dup',
+    batches: [
+      {name: 'a', prompt: 'DUP_JOB first'},
+      {name: 'b', prompt: 'DUP_JOB second'},
+    ],
+  }))
+  assert.equal(flatDup.status, 1)
+  assert.match(flatDup.stderr, /同名音频文件.*flat-dup\/same\.mp3/)
 })
 
 test('底座音频脚本配真实 ffmpeg 产出合法 MP3、精确体检摘要与时长/声道/码率/静音/响度控制', {

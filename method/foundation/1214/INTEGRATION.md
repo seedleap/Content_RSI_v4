@@ -13,7 +13,7 @@
 - **提示**　连接、读档和恢复的提示由底座统一处理，15 种语言都有。正式局用 `game.playState.notify(文案, 毫秒, 去重键)` 排队显示反馈，用 `explain(文案)` 短暂解释操作要求。`--lp-notice-y` 和 `--lp-notice-width` 可让出操作区。
 - **顶部胶囊与安全区**　背景铺满，两个 `data-lp-hud` 安全区同级，右上避开官方胶囊，不再整体减一行。胶囊固定占右上角 200×68 px，有刘海时从刘海下方算起，不随屏宽缩放。首页可能让游戏顶到屏幕最上沿，这时不发全屏事件，所以刘海和底栏一律用底座的 `--safe-top` 等四个变量避让，不要只在全屏时处理，也不要自己写 `env()` 或把它们改成 0。左上区高 60 px，宽为屏宽减 216 px，360 宽时只有 144 px，超出部分会被裁掉。弹窗不在安全区内时要自己让开胶囊，标题、内容和关闭按钮都放在它下方。只给短指引标 `data-lp-guide`，联网提示会临时隐藏它。
 - **小屏布局**　底座只留出安全区，中间怎么缩由作品负责。最小按 320×568 适配，那时左上区只剩 104 px 宽。先放顶部信息和底部按钮，剩下的宽高全给中间的玩法区，屏幕变矮变窄时缩小中间，不能把按钮挤出屏幕或切掉一块。界面用 DOM 时，在下方的 `data-lp-hud` 里用纵向 flex，中间加 `flex-1 min-h-0`，底部按钮加 `shrink-0`。用画布时按这块区域的实际宽高算格子大小和镜头，屏幕变化后重算，不按某一款手机写死。弹窗也一样，内容可以滚动，确认和关闭按钮一直露在外面。
-- **昵称**　底座以空名字进房，RoomKit 读取 Loopit 昵称并同步到两端。作品不查资料、不调用 `setName`。
+- **昵称**　同房玩家由底座以空名字进房，RoomKit 读取 Loopit 昵称并同步到两端，作品不调用 `setName`。跨房全球榜需要展示昵称和头像时，按下方「全球排行榜（按需）」批量读取。
 - **浏览器分享页**　外部玩家不用登录，点开作品链接就随机匹配进房，`src/guestRoom.ts` 负责让他们以游客身份入座。一直连不上时底座会如实提示，玩家可以继续试玩，后台照常重试。那里没有官方胶囊，底座在它留出的位置放“邀请好友”按钮，给出带当前房间的链接，好友打开直接同房，并提示关闭页面后进度不保留。App 里不显示。胶囊的位置在哪里都不要占用。
 - **清晰度**　`src/renderQuality.ts` 统一渲染倍率和抗锯齿，所有设备固定按 2 倍渲染，保留它和 main.tsx 里最先的导入。three.js 不必再设像素比，2D 画布和其他引擎按 `window.devicePixelRatio` 原值设后备尺寸，不要再封顶。Runtime 画布辅助传 `maxPixelRatio: 2`。帧率不足时精简模型、阴影和后处理，不降分辨率。
 
@@ -43,9 +43,9 @@ play?.finish()  // 动作结束或取消时
 
 在底座目录运行 `pnpm -s audio "描述想要的声音"`，通过本机 Codex CLI 的 Sound 插件生成原创音效和背景音乐。一次可以描述一个或多个声音。要并行生成多组声音或指定编码与时长参数时，用 `pnpm -s audio --file <清单.json>`（也可用 `--file -` 从标准输入读入 JSON），最多 4 组并行：
 
-- 顶层支持共用默认值：`style`（风格说明）、`dir`（`public/assets/audio/` 下 1~3 层相对目录，不填时新建 `set-*/`；同名文件绝不覆盖）、`channels`（`mono` 或 `stereo`，不填保留原声道）、`bitrate`（`48k`~`192k`，默认 `128k`）、`trimLead`（`true` 时切掉开头 ≤ -50dB 静音，默认关闭）、`loudness`（目标平均响度 `-30`~`-6` dB，峰值自动限制 ≤ -1.5dB，默认关闭）、`duration`（目标时长说明或秒数）与 `maxDuration`（硬性时长上限秒数，超过即裁剪）。
+- 顶层支持共用默认值：`style`（风格说明）、`dir`（`public/assets/audio/` 下 1~3 层相对目录，顶层指定时未单设 `dir` 的批次直接平铺写入该目录，不再按 `name` 多套子目录；不填时新建 `set-*/`；同名文件绝不覆盖）、`channels`（`mono` 或 `stereo`，不填保留原声道）、`bitrate`（`48k`~`192k`，默认 `128k`）、`trimLead`（`true` 时切掉开头 ≤ -50dB 静音，默认关闭）、`loudness`（目标平均响度 `-30`~`-6` dB，峰值自动限制 ≤ -1.5dB，默认关闭）、`duration`（目标时长说明或秒数）与 `maxDuration`（硬性时长上限秒数，超过即裁剪）。
 - `batches` 每组可覆盖以上参数，至少填 `prompt` 或结构化 `clips`（每条含 `file`、`desc`，可选 `duration`、`maxDuration`、`loop`）；填了 `clips` 时会在输出末尾提示缺失的预期文件名。部分组失败时保留已成功组并报错退出。
-- 命令用本机 `ffmpeg`（需支持 `libmp3lame`）从 WAV 一次直出 48 kHz MP3，每组完成后实时输出路径与体检摘要（时长、声道、体积、平均/峰值响度和开头静音，以制表符分隔），清单模式末尾另附总文件数与总体积。游戏里引用时去掉 `public/` 前缀。
+- 命令用本机 `ffmpeg`（需支持 `libmp3lame`）从 WAV 一次直出 48 kHz MP3，每组完成后实时输出路径与体检摘要（时长、声道、体积、平均/峰值响度和开头静音，以制表符分隔），清单模式末尾另附总文件数与总体积。每组成功移入 `public/assets/audio/` 后自动清理本次 `.tmp/audio-*` 临时目录，转码失败时保留 WAV 方便排查。游戏里引用时去掉 `public/` 前缀。
 - **不可用时降级**：`pnpm -s audio` 是按需增强工具，不阻塞构建、验收和交付。遇到 Codex 额度用完/限流、登录失效、Sound 插件不可用、断网/上游服务异常或缺少 `codex`/`ffmpeg` 时，工具会明确报出不可用原因，清单模式会保留已成功组并立即跳过其余未开始的批次。此时**不要反复重试**，直接降级：已生成的部分 MP3 可照常使用，其余声音保留原型已有音频，或改用 Web Audio（在操作回调里取 `game.audioContext()`，底座已自动处理前后台暂停与恢复）合成清晰的交互音效，并将降级原因写入 `README.md` 后照常交付。单条被内容策略拦截时也不要原样重试，改写描述或直接降级。
 
 ## 试玩转正式
@@ -106,6 +106,24 @@ play?.finish()  // 动作结束或取消时
 - **没有 `player.uid` 就是游客**，来自浏览器分享页。直接给一份新进度，view 立刻返回 ready，整套玩法照常开放，进度只留在这个座位里，不读写云存档，也不要求登录。线上的房间总有云端，所以要按 `player.uid` 判断，不能只看 `dock.available`。
 - 读档和写档失败由底座一直重试，作品不要再写自己的重试。每个 createSaver 都要在对应玩家离开、房间销毁或回合结束时执行 `flush()`，官方房间检查会核对。
 - 入座即可互见，读档没成功前只允许试玩。`onError` 收到 load 时把 progress 设为 retrying。`isSuperseded()` 为真说明同一账号已从别处打开，返回 failed，底座会提示重进。只有明确读到空档才启用新档，不能把异常当成空档。
+
+## 全球排行榜（按需）
+
+需要展示全服排行榜（带昵称或头像）时，直接复用底座自带的排序索引和资料批量读取，**不要**在 `backend/src/extend.ts` 里循环 `saves.get()` 拼昵称（会触发 `dock_n_plus_one`），也**不要**挂载 `useSocial()` / `useSocialUserProfilesQuery()`（未登录或网页分享页会弹出全屏拦截遮罩）。
+
+- **写分与排序索引**：通过 `createDockSaveAdapter` 的 `encode` 返回非负整数 `score` 即可自动进入底座自带的 `base_score_v1` 索引和 `GET /api/base/board?limit=20`（上限 50 条），无需额外写后端接口。
+- **服务端读榜**：用 `server/board.ts` 的 `createBoardReader()`（每间房建一个实例），在 `playerJoined`、回合结束或玩家打开榜单的离散操作里调用 `await board.read(dock, 20)`，底座自带 60 秒单飞缓存、8 秒超时与失败兜底，只向客户端同步 `{ uid, score }`。不要在 `tick`、`step` 或定时器里读榜。
+- **客户端补昵称与头像**：在榜单组件里用 `src/board.ts` 的 `useBoardProfiles(uids, { enabled: open })`（或 `readUserProfiles(uids)`）按需静默批量查询（自动过滤非法 UID、每批最多 50 个账号、10 分钟内存缓存；分享页匿名游客可用，本机或异常时静默降级）。查不到时回退默认称呼（如 `Player`）。
+- **本机测试**：`server/localDock.mjs` 已模拟 `indexes.top()`，在 `server/*.test.ts` 里用 `cloud.put(uid, data, score)` 即可端到端验证排行榜读取。
+
+```ts
+// server/rules.ts：每间房持有一个 board，在入座或离散请求时刷新并下发 { uid, score }
+const board = createBoardReader()
+const rows = await board.read(dock, 20)
+
+// src/Game.tsx：榜单打开时静默批量补昵称与头像
+const profiles = useBoardProfiles(rows.map(r => r.uid), { enabled: showBoard })
+```
 
 ## 房间和存档测试
 
