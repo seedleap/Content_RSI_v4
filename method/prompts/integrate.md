@@ -8,7 +8,7 @@ Within this same session, integrate the current networked multiplayer game into 
 
 Keep the existing gameplay, multiplayer interaction, control feel, and visuals. Replace the self-written networking service with the foundation's rooms. Players mainly play on a small 400×600 screen. Complete connection, synchronization, touch controls, languages, and verification according to INTEGRATION.md.
 
-Give this game's sound design careful attention. In loopit/, you can use `pnpm -s audio` to have Codex generate higher-quality sound effects and background music to replace the existing audio.
+Give this game's sound design careful attention. In loopit/, you can use `pnpm -s audio` to have Codex generate higher-quality sound effects and background music to replace the existing audio. If `pnpm -s audio` reports that the tool is unavailable (for example, quota exhausted, login expired, network failure, or Sound unavailable), stop retrying it, fall back to keeping the existing audio or synthesizing sound effects with Web Audio via `game.audioContext()`, and note the fallback in `loopit/README.md` before delivering normally.
 
 - **First-release experiment (optional)**: When no specific plan is provided with the task, integrate directly with the original experience; do not split into groups and do not ask. Only when you receive both an explicit plan and an injected `src/experiment.ts` should you integrate the grouping as this game requires and verify each group, the not-triggered case, and the fallback during playtesting. Do not connect any other data platform.
 
