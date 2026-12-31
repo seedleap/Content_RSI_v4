@@ -89,27 +89,28 @@ test('a timeout takes two off at once, and a slow run of games only stops the ri
   assert.equal(r.history.length,changes,'空着时不反复记')
 })
 
-test('making reopens at what is still running, never above the old level, and never below three',() => {
+test('making reopens at what is still running, never above the old level, and at least the opening count',() => {
   const back = (level:number, running:number, max=ceiling) => {
     const r:Ramp = {...fresh(30,0),level,full:0}
     reopened(r,{running,max,now:minute})
     return [r.level,r.full]
   }
   assert.deepEqual(back(37,34),[34,undefined],'一直在做的 34 款不受影响，做完一款补一款')
-  assert.deepEqual(back(37,1),[3,undefined],'全断了，只剩试跑的那款')
+  assert.deepEqual(back(37,1),[10,undefined],'全断了也至少保留起步 10 款，不暴砍到 3 款')
   assert.deepEqual(back(12,34),[12,undefined],'停下前已经减过的，不因恢复抬高')
+  assert.deepEqual(back(8,1),[8,undefined],'原本低于起步款数的，不因恢复抬高')
   assert.deepEqual(back(8,1,2),[2,undefined])
 })
 
-test('making reopens with three and grows as usual, and an old record starts again from ten',() => {
+test('making reopens at opening and grows as usual, and an old record starts again from ten',() => {
   const r:Ramp = {...fresh(30,0),level:12,full:0}
   reopened(r,{running:1,max:ceiling,now:minute})
   see(r,2)
-  assert.deepEqual([r.level,r.history.at(-1)?.why],[3,'恢复后重新加起'])
+  assert.deepEqual([r.level,r.history.at(-1)?.why],[10,'恢复后重新加起'])
   see(r,4.75)
-  assert.equal(r.level,3)
+  assert.equal(r.level,10)
   see(r,5)
-  assert.equal(r.level,6)
+  assert.equal(r.level,13)
   // 一直有余量时每三分钟加三款，直到上限。
   for (let at=5; at<60; at++) see(r,at)
   assert.equal(r.level,40)

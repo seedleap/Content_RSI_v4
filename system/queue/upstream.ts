@@ -10,6 +10,10 @@ import { offline } from '../release/diagnostics.ts'
 export const wrapped = (problem='') => /^Claude 回合未完成 Slot reached quota wrap threshold\b/i.test(problem)
 export const noSlot = (problem='') => /^Claude 回合未完成 Auto-pick failed: No eligible slot available\b/i.test(problem)
 export const namedSlot = (problem='') => /\bSlot (\d+) limited\b/i.exec(problem)?.[1]
+// 单槽并发上限已满或等待通道中断（Hub 会话仍在），属于瞬时调度问题，不应扣重跑次数或标失败。
+export const slotBusy = (problem='') =>
+  /(?:账号\s*(\d+)\s*已有\s*\d+\s*个会话正在启动或运行|\bSlot\s+(\d+)\s+already has\s+\d+\s+active sessions\b)/i.exec(problem)?.slice(1).find(Boolean)
+export const waiterCut = (problem='') => /\bWaiter interrupted; Claude session is still alive on hub\b/i.test(problem)
 
 // 已入队作品的工坊版本不变。只按作品的原会话编号读 Hub 的绑定，不查会话内容、不指定或改换槽位。
 export function sessionSlot(id:string) {

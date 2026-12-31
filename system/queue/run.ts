@@ -20,14 +20,19 @@ import { local, versionKey } from '../version.ts'
 import { gauge, usage, type Gauge } from './gauge.ts'
 import { calm, fill, lowest, observe, opening, paced, perGame, reopened, rested, restore, roomFor, slipped } from './ramp.ts'
 import type { Closed, Config, Item, Memory, Outage, Store } from './store.ts'
-import { cutOff, everyone, fullSlots, limited, namedSlot, noSlot, resetAt, sessionSlot, slotQuotas, troubleOf, troubles, wrapped, type SlotQuota, type Trouble } from './upstream.ts'
+import { cutOff, everyone, fullSlots, limited, namedSlot, noSlot, resetAt, sessionSlot, slotBusy, slotQuotas, troubleOf, troubles, waiterCut, wrapped, type SlotQuota, type Trouble } from './upstream.ts'
 
 const minute = 60*1000
 const retries = 2, strikes = 3
-// 起步 10 款之后，每 4 分钟最多新开 1 款，避免首轮同步扎堆转入接入；续办和人工立即补位不受限。
+// 电脑空闲且在制不到 10 款时每 2 分钟最多新开 1 款，其余每 4 分钟最多新开 1 款；续办和人工立即补位不受限。
+const defaultFastFreshGap = () => Number(process.env.CONTENT_RSI_V4_FAST_FRESH_GAP_MS ?? 2*minute)
 const freshGap = 4*minute
 // 原槽位距离限额重置超过 5 小时（典型 7d 周限额）时不等原槽，换健康槽位新开会话续办。
 const handoffWait = 5*60*minute
+// 单槽连续连接或启动异常超过 30 分钟仍未恢复时，换健康槽位新开会话续办，避免单槽拖死作品或全队。
+const slotOutageHandoff = 30*minute
+// 单槽并发上限已满或等待通道中断时的短冷却。
+const busyRest = 2*minute
 // 同时备几条素材。每条占一个浏览器窗口，不占制作名额。
 const fetching = 4
 // 封面没画成多半是绘制服务一时不通，隔几次再试。
@@ -63,6 +68,8 @@ export type Deps = {
   notify?:Report,
   // 自动跟进 Creator 新版。只有真实的队列才开，测试用的库不碰本机工具。
   creator?:boolean,
+  // 电脑空闲且在制不到 10 款时的新开间隔，默认 2 分钟。
+  fastFreshGap?:number,
 }
 // 这一条视频自己看不了，与环境和模型用量无关。网站的限流报错也会写着 429。
 const unwatchable = (problem:string) => problem.startsWith('测评无法观看：') && !browserDown(problem)
@@ -263,9 +270,9 @@ export function createRunner(library:string, store:Store, deps:Deps) {
   }
 
   // 十分钟内同一种问题出在哪几款上。封面用的是另一个账号，单独算。
-  function near(item:Item, kind:Trouble, from:string) {
+  function near(item:Item, kind:Trouble, from:string, slot?:string) {
     const now = deps.now()
-    memory.breaks = [...(memory.breaks ?? []).filter(b => b.item!==item.id && now-b.at<breakFor),{item:item.id,from,at:now,kind}]
+    memory.breaks = [...(memory.breaks ?? []).filter(b => b.item!==item.id && now-b.at<breakFor),{item:item.id,from,at:now,kind,...(slot ? {slot} : {})}]
     return memory.breaks.filter(b => (b.kind ?? 'network')===kind && (b.from==='cover')===(from==='cover'))
   }
   const clock = (at:number) => new Date(at).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
@@ -295,14 +302,17 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     else deps.log(stamp()+' '+text)
   }
   // 单独一款遇上，只等它自己。十分钟内又有一款，或明说整个账号用量到顶，才停下制作。只有一个网站连不上的，按网站暂缓。
-  // 没有别的作品在做、无从比较时，同一款连着两次就算。返回 true 表示已经停着，这次不记在条目名下。
-  function troubled(item:Item, kind:Trouble, problem:string, from='model', at=deps.now()) {
-    const probing = memory.trial?.item===item.id, breaks = near(item,kind,from), froms = new Set(breaks.map(b => b.from))
+  // 模型断线/启动异常若全部集中在同一个槽位，只隔离该槽位，不触发全局断网停产；跨 ≥2 个不同槽位或无槽位归属才判全队断网。
+  // 没有别的作品在做、无从比较时，同一款连着两次就算（单槽网络异常除外）。返回 true 表示已经停着，这次不记在条目名下。
+  function troubled(item:Item, kind:Trouble, problem:string, from='model', at=deps.now(), slot?:string) {
+    const probing = memory.trial?.item===item.id, breaks = near(item,kind,from,slot), froms = new Set(breaks.map(b => b.from))
     if (probing) memory.trial!.item = undefined
     // 这次试跑写过的东西不再算进展，下次从头看。
     if (memory.trial?.tried[item.id]!==undefined) memory.trial.tried[item.id] = deps.now()
-    const alone = from==='model' && !!item.cuts && !busy().some(i => i.id!==item.id)
-    if (probing || alone || (kind==='limit' && everyone(problem)) || (breaks.length>1 && (froms.has('model') || froms.size>1))) {
+    const distinctSlots = new Set(breaks.map(b => b.slot).filter(Boolean))
+    const singleSlotNet = kind==='network' && from==='model' && !!slot && froms.size===1 && breaks.every(b => b.slot===slot) && distinctSlots.size===1
+    const alone = from==='model' && !singleSlotNet && !!item.cuts && !busy().some(i => i.id!==item.id)
+    if (probing || alone || (kind==='limit' && everyone(problem)) || (!singleSlotNet && breaks.length>1 && (froms.has('model') || froms.size>1))) {
       wait(kind,problem,at,probing)
       for (const other of items.values()) if (other.cuts) save(other,{cuts:undefined,nextAt:undefined})
       // 先前单独交给人登录的，一并等着。
@@ -395,9 +405,14 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     const parsed = resetAt(problem,at)
     return Math.max(parsed && parsed>now ? parsed : 0,info?.blocked && info.resetsAt && info.resetsAt>now ? info.resetsAt : 0) || undefined
   }
-  function park(item:Item, problem:string, nextAt:number, key=slotOf(item,problem)) {
-    const slots = memory.slots ??= {}
-    slots[key] = {nextAt:Math.max(slots[key]?.nextAt ?? 0,nextAt)}
+  function park(item:Item, problem:string, nextAt:number, key=slotOf(item,problem), meta?:{since?:number, kind?:'limit'|'network'|'busy'}) {
+    const slots = memory.slots ??= {}, old = slots[key]
+    slots[key] = {
+      ...old,
+      nextAt:Math.max(old?.nextAt ?? 0,nextAt),
+      ...(meta?.kind ? {kind:meta.kind} : {}),
+      ...(meta?.since!==undefined ? {since:old?.kind===meta.kind && old.since!==undefined ? Math.min(old.since,meta.since) : meta.since} : {}),
+    }
   }
   function holdSlotLimit(item:Item, problem:string, state:'retry'|'waiting', at:number, key:string) {
     const now = deps.now(), reset = slotResetAt(key,problem,at,now)
@@ -415,9 +430,30 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       return save(item,{state,problem,fresh:true,cuts:undefined,nextAt:undefined})
     }
     const until = reset ? reset+minute : now+limitRest
-    park(item,problem,until,key)
+    park(item,problem,until,key,{kind:'limit'})
     if (memory.trial) delete memory.trial.tried[item.id]
     note(item,(wrapped(problem) ? '原槽位已收尾，' : '原槽位 '+key+' 已限额，')+(reset ? clock(until)+' 后再查' : '15 分钟后再查')+'：'+problem)
+    keep()
+    return save(item,{state,problem,cuts:undefined,nextAt:undefined})
+  }
+  function holdSlotOutage(item:Item, problem:string, state:'retry'|'waiting', key:string) {
+    const now = deps.now(), old = memory.slots?.[key]
+    if (state==='waiting') {
+      if (memory.trial) delete memory.trial.tried[item.id]
+      note(item,'制作槽位 '+key+' 连接或启动异常，稍后重选槽位：'+problem)
+      keep()
+      return save(item,{state,problem,cuts:undefined,nextAt:now+minute})
+    }
+    const since = old?.kind==='network' ? old.since ?? now : now
+    if (now-since>=slotOutageHandoff) {
+      if (memory.trial) delete memory.trial.tried[item.id]
+      note(item,'原槽位 '+key+' 连续异常超过 30 分钟，换新会话续办：'+problem)
+      keep()
+      return save(item,{state,problem,fresh:true,cuts:undefined,nextAt:undefined})
+    }
+    park(item,problem,now+networkGap,key,{since,kind:'network'})
+    if (memory.trial) delete memory.trial.tried[item.id]
+    note(item,'原槽位 '+key+' 连接或启动异常，5 分钟后再试（超 30 分钟自动换新会话）：'+problem)
     keep()
     return save(item,{state,problem,cuts:undefined,nextAt:undefined})
   }
@@ -426,6 +462,26 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     const problem = safeLine(reason || '制作没有完成'), state = ours(item) ? 'retry' : 'waiting'
     // 素材已经备好，以前版本的 make 仍说看不了的，按平常的中断计次。
     if (unwatchable(problem) && bare(item)) return unseen(item,problem)
+    const busyKey = slotBusy(problem)
+    if (busyKey) {
+      const now = deps.now()
+      if (memory.trial) delete memory.trial.tried[item.id]
+      if (state==='waiting') {
+        note(item,'制作槽位 '+busyKey+' 会话已满，稍后重选槽位：'+problem)
+        keep()
+        return save(item,{state,problem,cuts:undefined,nextAt:now+minute})
+      }
+      park(item,problem,now+busyRest,busyKey,{kind:'busy'})
+      note(item,'原槽位 '+busyKey+' 会话已满，2 分钟后再试：'+problem)
+      keep()
+      return save(item,{state,problem,cuts:undefined,nextAt:undefined})
+    }
+    if (waiterCut(problem)) {
+      if (memory.trial) delete memory.trial.tried[item.id]
+      note(item,'等待连接中断，2 分钟后自动续办：'+problem)
+      keep()
+      return save(item,{state,problem,cuts:undefined,nextAt:deps.now()+busyRest})
+    }
     if (wrapped(problem) || noSlot(problem)) {
       const now = deps.now()
       if (wrapped(problem)) return holdSlotLimit(item,problem,state,at,slotOf({...item,fresh:undefined},problem))
@@ -450,10 +506,13 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       }
     }
     if (kind) {
-      if (troubled(item,kind,problem,'model',at)) {
+      const key = kind==='network' ? slotOf({...item,fresh:undefined},problem) : undefined
+      const slotKey = key && /^\d+$/.test(key) ? key : undefined
+      if (troubled(item,kind,problem,'model',at,slotKey)) {
         note(item,troubles[kind]+'，恢复后按原编号续办：'+problem)
         return save(item,{state,problem,cuts:undefined,nextAt:undefined})
       }
+      if (kind==='network' && slotKey) return holdSlotOutage(item,problem,state,slotKey)
       if (kind==='auth') return handOver(item,'登录后用 queue retry 续办：'+problem)
       // 别的作品都正常、只有它反复断线或报错的，续办几次后交给人。用量总会恢复，一直等。
       const cuts = (item.cuts ?? 0)+1, gap = kind==='limit' ? limitRest : 5*minute
@@ -775,6 +834,23 @@ export function createRunner(library:string, store:Store, deps:Deps) {
         keep()
       }
     }
+    // 旧队列把单槽启动/连接异常记成了全局断网。若受影响条目全在同一槽位，拆回单槽隔离（超 30 分钟直接换新会话）。
+    if (waits?.network && deps.slot) {
+      const now = deps.now()
+      const netItems = [...items.values()].filter(i => i.state==='retry' && troubleOf(i.problem ?? '')==='network')
+      const netSlots = new Set(netItems.map(i => slotOf({...i,fresh:undefined},i.problem)))
+      const onlySlot = netItems.length>0 && netSlots.size===1 ? [...netSlots][0] : undefined
+      if (onlySlot && /^\d+$/.test(onlySlot)) {
+        for (const i of netItems) {
+          if (now-waits.network.at>=slotOutageHandoff) save(i,{fresh:true,nextAt:undefined})
+          else park(i,i.problem!,waits.network.nextAt ?? now+networkGap,onlySlot,{since:waits.network.at,kind:'network'})
+        }
+        delete waits.network
+        if (!Object.keys(waits).length) { memory.waits = undefined; memory.trial = undefined }
+        memory.breaks = memory.breaks?.filter(b => b.kind!=='network' || b.from!=='model')
+        keep()
+      }
+    }
     for (const r of store.take()) {
       if (r.op==='fill') {
         if (r.max===store.config().max) shift(() => fill(memory.ramp,r.max,deps.now()))
@@ -857,7 +933,7 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     keep()
   }
 
-  // 每个槽位到点只放一款。有交付或实际写入才恢复同槽其余作品。遇长期限额（>5h）的直接换新会话，不再干等或空转。
+  // 每个槽位到点只放一款。有交付或实际写入才恢复同槽其余作品。遇长期限额（>5h）或连续连接/启动异常（>30m）的直接换新会话，不再干等或空转。
   function checkSlots(now:number) {
     const slots = memory.slots
     if (!slots) return
@@ -867,7 +943,11 @@ export function createRunner(library:string, store:Store, deps:Deps) {
       if (item.state!=='retry' || item.fresh) continue
       const key = slotOf(item)
       if (!/^\d+$/.test(key) || !slots[key]) continue
-      if (longLimit(getQuotas()?.get(key),now) || slots[key].nextAt-minute-now>handoffWait) {
+      const stop = slots[key]
+      if (stop.kind==='network' && stop.since!==undefined && now-stop.since>=slotOutageHandoff) {
+        note(item,'原槽位 '+key+' 连续异常超过 30 分钟，切为换新会话续办')
+        save(item,{fresh:true,nextAt:undefined})
+      } else if (longLimit(getQuotas()?.get(key),now) || (stop.kind!=='network' && stop.kind!=='busy' && stop.nextAt-minute-now>handoffWait)) {
         note(item,'原槽位 '+key+' 长期限额，切为换新会话续办')
         save(item,{fresh:true,nextAt:undefined})
       }
@@ -956,17 +1036,18 @@ export function createRunner(library:string, store:Store, deps:Deps) {
     const resumable = all.filter(i => i.state==='retry' && available(i))
     const retry = resumable.filter(isDue), fresh = queued.filter(i => !bare(i) && available(i)), few = resumable.length<2
     const g = deps.gauge(), strain = strainOf(g,config), {ramp} = memory
-    const pacedAt = !ramp.fill && making.length>=opening && memory.lastFreshAt!==undefined && now<memory.lastFreshAt+freshGap
-      ? memory.lastFreshAt+freshGap : undefined
+    const load = Math.max(g.load,g.lately)
+    const fastGap = deps.fastFreshGap ?? defaultFastFreshGap()
+    const freshEvery = making.length<opening && !strain && load<calm(config.load) ? fastGap : freshGap
+    const pacedAt = !ramp.fill && making.length>0 && freshEvery>0 && memory.lastFreshAt!==undefined && now<memory.lastFreshAt+freshEvery
+      ? memory.lastFreshAt+freshEvery : undefined
     const next = memory.waits
       ? rotate([...retry,...(few ? fresh.slice(0,1) : [])],memory.trial?.tried ?? {})[0]
       : retry[0] ?? (pacedAt===undefined ? fresh[0] : undefined)
     const each = perGame(making.flatMap(i => using.get(i.id) ?? []))
-    // 立即增派时，已测到的制作按实际占用算。正在启动或还没测到的仍留足一份。
+    // 已测到的在途作品已反映在当前可用内存里，不再重复按 3 GB 叠加预留；只为启动中和还没测到的作品预留一份。
     if (ramp.level!==config.max) delete ramp.fill
-    const reserve = ramp.fill
-      ? making.filter(i => i.state==='starting' || !using.has(i.id)).map(() => 0)
-      : making.map(i => using.get(i.id) ?? 0)
+    const reserve = making.filter(i => i.state==='starting' || !using.has(i.id)).map(() => 0)
     const room = roomFor(g.freeGB,config.memory,each,reserve)
     const waiting = !!(retry[0] ?? fresh[0]) && !store.paused() && !memory.waits
     const full = shift(() => observe(ramp,{strain,load:Math.max(g.load,g.lately),limit:config.load,running:making.length,waiting,room,max:config.max,now}))
