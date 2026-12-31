@@ -37,8 +37,8 @@ test('底座按需调用 Sound，从 WAV 一次转成 MP3 并附体检摘要，�
   installBase(work)
   const script = JSON.parse(readFileSync(join(cwd,'package.json'),'utf8')).scripts.audio
   assert.equal(script, 'node scripts/audio.mjs')
-  const run = (request:string) => spawnSync(process.execPath, ['scripts/audio.mjs', request], {
-    cwd, encoding:'utf8', env:{HOME:work, CODEX_HOME:work, PATH:work, GH_TOKEN:'mock', LOOPIT_HOME:'mock'},
+  const run = (request:string, extraEnv:Record<string,string> = {}) => spawnSync(process.execPath, ['scripts/audio.mjs', request], {
+    cwd, encoding:'utf8', env:{HOME:work, CODEX_HOME:work, PATH:work, GH_TOKEN:'mock', LOOPIT_HOME:'mock', ...extraEnv},
   })
   const fake = join(work, 'codex')
   assert.match(run('').stderr, /pnpm -s audio/)
@@ -46,10 +46,13 @@ test('底座按需调用 Sound，从 WAV 一次转成 MP3 并附体检摘要，�
   writeFileSync(fake, `#!${process.execPath}
 const fs = require('node:fs')
 const args = process.argv, prompt = fs.readFileSync(0,'utf8')
+const wantModel = prompt.endsWith('override') ? 'gpt-6.2-sol' : 'gpt-6.3-astra'
+const wantEffort = prompt.endsWith('override') ? 'low' : 'high'
 if (!args.includes('exec') || args.includes('--ignore-user-config') || args[args.indexOf('--sandbox')+1] !== 'workspace-write' ||
+    args[args.indexOf('-m')+1] !== wantModel || args[args.indexOf('--effort')+1] !== wantEffort ||
     args[args.indexOf('--service-tier')+1] !== 'default' ||
     !prompt.includes('Sound') || !prompt.includes('PCM WAV') || !process.cwd().includes('/.tmp/audio-') ||
-    fs.realpathSync(process.env.CODEX_HOME) !== __dirname || process.env.GH_TOKEN || process.env.LOOPIT_HOME) process.exit(3)
+    fs.realpathSync(process.env.CODEX_HOME) !== __dirname || process.env.GH_TOKEN || process.env.LOOPIT_HOME || process.env.LP_AUDIO_MODEL) process.exit(3)
 fs.writeFileSync('original.wav','private')
 fs.writeFileSync('out/state.dat','private')
 fs.writeFileSync('out/empty.wav','')
@@ -120,12 +123,13 @@ if (src.endsWith('door.wav')) {
   assert.match(rainReport, /^1\.50s stereo \d+B mean=-18\.4dB peak=-1\.8dB lead=0\.35s$/)
   assert.ok(readFileSync(join(cwd,rain),'utf8').endsWith(request))
   assert.equal(run('more rain').status, 0)
+  assert.equal(run('override', {LP_AUDIO_MODEL:'gpt-6.2-sol', LP_AUDIO_EFFORT:'low'}).status, 0)
   const sealed = join(work,'sealed')
   copySource(cwd,sealed)
   assert.ok(readFileSync(join(sealed,rain),'utf8').endsWith(request))
   assert.ok(!readdirSync(sealed).includes('.tmp'))
   const sets = join(sealed,'public/assets/audio')
-  assert.equal(readdirSync(sets).length, 2)
+  assert.equal(readdirSync(sets).length, 3)
   for (const set of readdirSync(sets)) assert.deepEqual(readdirSync(join(sets,set)).sort(), ['door.mp3','rain.mp3'])
 })
 
