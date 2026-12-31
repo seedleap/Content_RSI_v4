@@ -8,7 +8,7 @@ Preserve its best interactions, look, and feel. Bring the world to life with fin
 
 Let me play out all the “what ifs” the video leaves me with. Turn more of what I see into new ways to play. Keep surprising me with discoveries and clever combinations worth showing a friend. Let chance encounters, rare events, and lucky finds change my plans. Let things grow to ridiculous extremes in ways that are fun to play with and impossible not to show off.
 
-Give me a story I can shape. Keep the HUD minimal. Use subtle in-world cues to show who did what, what changed, and what to try next.
+Keep the HUD minimal. Use subtle in-world cues to show who did what, what changed, and what to try next.
 
 One shared world, independent progress, no lobby or waiting. Let us team up, trade harmless pranks, and compete in ways that change each other’s next move. Do not make simulated players, except for gameplay that cannot start with a single player.
 
