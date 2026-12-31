@@ -10,6 +10,56 @@ const SAFE_DIR = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}(\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,6
 const BITRATES = new Set(['48k', '64k', '80k', '96k', '112k', '128k', '160k', '192k'])
 const PRIVATE_LINE = /:\/\/|\.dat\b|task[_ -]?id\b|token|password|api[_ -]?key|bearer|sk-/i
 const ENV_ALLOW = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_ALL|TMPDIR|TEMP|TMP|SystemRoot|ComSpec|PATHEXT|USERPROFILE|LOCALAPPDATA|APPDATA|CODEX_HOME|HTTPS?_PROXY|ALL_PROXY|NO_PROXY)$/i
+const FALLBACK_HINT = '请勿继续重试，直接降级保留现有音效或改用 Web Audio（game.audioContext()）合成音效，照常交付（不阻塞验收）。'
+const RETRY_FALLBACK_HINT = '若工具持续不可用请勿反复重试，直接降级保留现有音效或改用 Web Audio（game.audioContext()）合成音效后照常交付。'
+const FAILURE_RULES = [
+  {
+    kind: 'quota',
+    unavailable: true,
+    label: 'Codex 额度已用完或触发限流',
+    pattern: /usage limit|rate.?limit|limit (?:reached|exceeded|will reset)|(?:hit|reached) your .{0,48}limit|quota|credit balance|insufficient credits|resource_exhausted|\b(?:http|status|error)[ :]*429\b|too many requests|限额|额度/i,
+  },
+  {
+    kind: 'auth',
+    unavailable: true,
+    label: 'Codex 登录或授权失效',
+    pattern: /(?:requires|run) \/login|not logged in|sign in again|login required|invalid api key|authentication_error|permission_error|oauth token|refresh token|(?:api error|status|http)[ :(]*40[13]\b|(?:account|organization) (?:has been|is) (?:disabled|suspended)|未登录|登录失效|授权失效/i,
+  },
+  {
+    kind: 'plugin',
+    unavailable: true,
+    label: 'Codex Sound 插件不可用',
+    pattern: /(?:sound|audiogen|generate[_-]audio).{0,60}(?:unavailable|not available|missing|not installed|not connected|disabled|not enabled|not configured|unknown tool|not found|cannot access|no access|未安装|不可用|未启用|未连接)|(?:unavailable|missing|not installed|unknown tool).{0,40}(?:sound|audiogen|generate[_-]audio)|sound 插件不可用|音频插件不可用/i,
+  },
+  {
+    kind: 'network',
+    unavailable: true,
+    label: '网络或上游音频服务暂不可用',
+    pattern: /overloaded|(?:api error|status|http)[ :(]*5\d\d\b|internal server error|bad gateway|service unavailable|gateway time-?out|connection (?:refused|reset|failed|closed|error)|unable to connect|stream disconnected|error sending request|\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|SSL_ERROR_SYSCALL)\b/i,
+  },
+  {
+    kind: 'blocked',
+    unavailable: false,
+    label: '内容被 Sound 策略拦截',
+    pattern: /moderation_blocked|content_policy_violation|sound blocked this clip/i,
+  },
+]
+
+function classifyFailure(text) {
+  for (const rule of FAILURE_RULES) {
+    if (rule.pattern.test(text)) return rule
+  }
+  return undefined
+}
+
+function makeFailure(message, unavailableReason) {
+  const error = new Error(message)
+  if (unavailableReason) {
+    error.unavailable = true
+    error.unavailableReason = unavailableReason
+  }
+  return error
+}
 
 const brief = `Use the Sound plugin (audiogen:generate-audio) to create original game audio from the request below.
 If Sound is unavailable, report that and stop. Work only in this directory and do not use other apps.
@@ -106,8 +156,10 @@ async function runFfmpeg(args, env, source) {
   try {
     ;[status, signal] = await once(child, 'close')
   } catch (error) {
-    const reason = error?.code === 'ENOENT' ? '找不到 ffmpeg' : 'MP3 转码失败'
-    throw new Error(reason + '，已保留 ' + source)
+    if (error?.code === 'ENOENT') {
+      throw makeFailure('找不到 ffmpeg，音频转码不可用，已保留 ' + source + '。' + FALLBACK_HINT, '找不到 ffmpeg')
+    }
+    throw new Error('MP3 转码失败，已保留 ' + source)
   }
   if (status !== 0 || signal) {
     const empty = /Output file is empty/i.test(stderr) ? '（音频全静音或输出为空）' : ''
@@ -156,30 +208,66 @@ async function generateOne(request, options, commit) {
   ], { cwd: studio, env })
   child.stdin.on('error', () => {})
   child.stdin.end(brief + '\n\n' + request)
-  // 正常输出只有最终答复。诊断流可能很长，只摘启动错误，不转发工具日志。
+  // 正常输出只有最终答复。诊断流可能很长，只摘安全报错；原文仅在内存用于故障归类，不打印敏感行。
   let problem = ''
+  let matchedProblem = ''
+  let rawDiag = ''
+  const recordDiag = line => {
+    if (rawDiag.length < 65536) rawDiag += line + '\n'
+  }
   const summary = []
   createInterface({ input: child.stderr }).on('line', line => {
-    if (/^error[: ]/i.test(line) && !PRIVATE_LINE.test(line)) problem = line.slice(0, 240)
+    recordDiag(line)
+    if (PRIVATE_LINE.test(line)) return
+    if (/^error[: ]/i.test(line)) problem = line.slice(0, 240)
+    else if (!matchedProblem && classifyFailure(line)) matchedProblem = line.slice(0, 240)
   })
   createInterface({ input: child.stdout }).on('line', line => {
+    recordDiag(line)
     if (line && !PRIVATE_LINE.test(line)) summary.push(line)
   })
   let status, signal
   try {
     ;[status, signal] = await once(child, 'close')
   } catch (error) {
-    if (error?.code === 'ENOENT') throw new Error('找不到 codex 命令行')
+    if (error?.code === 'ENOENT') throw makeFailure('找不到 codex 命令行，音频生成不可用。' + FALLBACK_HINT, '找不到 codex 命令行')
     throw error
   }
-  if (status !== 0) throw new Error('Codex 音频生成未完成，' + (problem || signal || '退出码 ' + status))
+  if (status !== 0) {
+    const diagnosed = classifyFailure(rawDiag)
+    const detail = problem || matchedProblem || summary.at(-1)?.slice(0, 200) || ''
+    const suffix = detail || signal || ('退出码 ' + status)
+    if (diagnosed?.unavailable) {
+      throw makeFailure(
+        'Codex 音频生成未完成（' + diagnosed.label + '，当前工具不可用' + (detail ? '：' + detail : '，' + suffix) + '）。' + FALLBACK_HINT,
+        diagnosed.label,
+      )
+    }
+    if (diagnosed?.kind === 'blocked') {
+      throw new Error('Codex 音频生成未完成（' + diagnosed.label + (detail ? '：' + detail : '，' + suffix) + '）。请不要原样重试同一请求，调整描述或直接降级改用现有音效 / Web Audio（game.audioContext()）')
+    }
+    throw new Error('Codex 音频生成未完成，' + suffix + '。' + RETRY_FALLBACK_HINT)
+  }
 
   if (!lstatSync(out).isDirectory()) throw new Error('音频输出目录无效')
   const files = readdirSync(out).sort().filter(name => {
     const file = lstatSync(join(out, name))
     return file.isFile() && file.size > 0 && /\.wav$/i.test(name)
   })
-  if (!files.length) throw new Error('Codex 没有导出可用的 WAV 文件')
+  if (!files.length) {
+    const diagnosed = classifyFailure(rawDiag)
+    const note = summary.join(' ').replace(/\s+/g, ' ').trim().slice(0, 240)
+    if (diagnosed?.unavailable) {
+      throw makeFailure(
+        'Codex 没有导出可用的 WAV 文件（' + diagnosed.label + '，当前工具不可用' + (note ? '：' + note : '') + '）。' + FALLBACK_HINT,
+        diagnosed.label,
+      )
+    }
+    if (diagnosed?.kind === 'blocked') {
+      throw new Error('Codex 没有导出可用的 WAV 文件（' + diagnosed.label + (note ? '：' + note : '') + '）。请不要原样重试同一请求，调整描述或直接降级改用现有音效 / Web Audio（game.audioContext()）')
+    }
+    throw new Error('Codex 没有导出可用的 WAV 文件' + (note ? '（' + note + '）' : '') + '。' + RETRY_FALLBACK_HINT)
+  }
 
   // 从 WAV 一次编码（或按需拉齐响度）并附带体检摘要。整批成功后再移入游戏。
   const staged = mkdtempSync(join(studio, 'set-'))
@@ -426,8 +514,9 @@ async function runManifest(manifest) {
     return root
   }
   let cursor = 0
+  let abortedReason = ''
   const worker = async () => {
-    while (cursor < manifest.batches.length) {
+    while (cursor < manifest.batches.length && !abortedReason) {
       const index = cursor++
       const item = manifest.batches[index]
       const label = item.name || item.dir || '#' + (index + 1)
@@ -474,11 +563,17 @@ async function runManifest(manifest) {
       } catch (error) {
         failed++
         console.error('[' + label + '] ' + error.message)
+        if (error?.unavailable && !abortedReason) abortedReason = error.unavailableReason || '音频生成工具不可用'
       }
     }
   }
   await Promise.all(Array.from({ length: Math.min(MAX_CONCURRENCY, manifest.batches.length) }, worker))
+  const skipped = abortedReason ? manifest.batches.length - cursor : 0
   if (totalFiles > 0) console.log('total: ' + totalFiles + ' files, ' + formatSize(totalBytes))
+  if (abortedReason && skipped > 0) {
+    const kept = totalFiles > 0 ? '已生成的 ' + totalFiles + ' 个音频已保留，其余' : ''
+    console.error('音频工具当前不可用（' + abortedReason + '），已跳过其余 ' + skipped + ' 批。' + kept + FALLBACK_HINT)
+  }
   if (failed) process.exitCode = 1
 }
 
@@ -494,6 +589,6 @@ try {
     await runSingle(request)
   }
 } catch (error) {
-  console.error(error.syscall === 'spawn codex' && error.code === 'ENOENT' ? '找不到 codex 命令行' : error.message)
+  console.error(error.syscall === 'spawn codex' && error.code === 'ENOENT' ? '找不到 codex 命令行，音频生成不可用。' + FALLBACK_HINT : error.message)
   process.exitCode = 1
 }

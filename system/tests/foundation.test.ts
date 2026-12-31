@@ -393,6 +393,128 @@ if (prompt.includes('RICH_REAL')) {
   assert.match(outLines.at(-1) || '', /^total: 2 files, /)
 })
 
+test('底座音频工具不可用时明确归类、脱敏报错并提示降级，清单模式遇不可用立即跳过余批', {skip:process.platform==='win32'}, t => {
+  const work = fresh(t), cwd = join(work,'loopit')
+  installBase(work)
+  const callsLog = join(work, 'calls.log')
+  const env = {HOME:work, CODEX_HOME:work, PATH:work}
+  const runArgs = (args:string[], input?:string) => spawnSync(process.execPath, ['scripts/audio.mjs', ...args], {
+    cwd, encoding:'utf8', env, input,
+  })
+
+  // 找不到 codex 时直接说明不可用与降级路径
+  const noCodex = runArgs(['rain'])
+  assert.equal(noCodex.status, 1)
+  assert.match(noCodex.stderr, /找不到 codex 命令行，音频生成不可用/)
+  assert.match(noCodex.stderr, /game\.audioContext\(\)/)
+
+  writeFileSync(join(work,'codex'), `#!${process.execPath}
+const fs = require('node:fs')
+const prompt = fs.readFileSync(0,'utf8')
+const tag = (prompt.match(/CASE:([A-Z0-9_]+)/) || [])[1] || 'UNKNOWN'
+fs.appendFileSync(${JSON.stringify(callsLog)}, tag + '\\n')
+if (tag === 'QUOTA_PLAIN') {
+  console.error("You've hit your usage limit. Resets at 3pm.")
+  process.exit(1)
+}
+if (tag === 'AUTH_SECRET') {
+  console.error('Error: OAuth token sk-secret999 expired. Please run /login')
+  process.exit(1)
+}
+if (tag === 'PLUGIN_DOWN') {
+  console.log('Sound plugin (audiogen:generate-audio) is unavailable in this session.')
+  process.exit(0)
+}
+if (tag === 'NET_503') {
+  console.error('Error: API Error: 503 Service Unavailable')
+  process.exit(1)
+}
+if (tag === 'MOD_BLOCK') {
+  console.log('moderation_blocked: Sound blocked this clip.')
+  process.exit(0)
+}
+if (tag === 'OK_ONE') {
+  setTimeout(() => {
+    fs.writeFileSync('out/ok.wav', 'ok')
+    console.log('ok clip')
+    process.exit(0)
+  }, 20)
+}
+if (tag === 'QUOTA_BATCH_1') {
+  console.error('Error: 429 rate_limit_error')
+  process.exit(1)
+}
+if (tag.startsWith('QUOTA_BATCH_') && tag !== 'QUOTA_BATCH_1') {
+  setTimeout(() => {
+    console.error('Error: 429 rate_limit_error')
+    process.exit(1)
+  }, 60)
+}
+`,{mode:0o700})
+  writeFileSync(join(work,'ffmpeg'), `#!${process.execPath}
+const fs = require('node:fs')
+const args = process.argv, value = flag => args[args.indexOf(flag)+1]
+fs.writeFileSync(args.at(-1), fs.readFileSync(value('-i'),'utf8'))
+console.error('  Duration: 00:00:01.00, bitrate: 768 kb/s')
+console.error('  Stream #0:0: Audio: mp3, 48000 Hz, mono, s16p, 128 kb/s')
+console.error('[Parsed_volumedetect_0 @ 0x1] mean_volume: -16.0 dB')
+console.error('[Parsed_volumedetect_0 @ 0x1] max_volume: -2.0 dB')
+console.error('size= 16KiB time=00:00:01.00 bitrate= 128.0kbits/s speed=50x')
+`,{mode:0o700})
+
+  const quota = runArgs(['CASE:QUOTA_PLAIN'])
+  assert.equal(quota.status, 1)
+  assert.match(quota.stderr, /Codex 额度已用完或触发限流，当前工具不可用/)
+  assert.match(quota.stderr, /usage limit/)
+  assert.match(quota.stderr, /请勿继续重试.*game\.audioContext\(\)/)
+
+  const auth = runArgs(['CASE:AUTH_SECRET'])
+  assert.equal(auth.status, 1)
+  assert.match(auth.stderr, /Codex 登录或授权失效，当前工具不可用/)
+  assert.doesNotMatch(auth.stderr, /sk-secret999|token/i)
+  assert.match(auth.stderr, /请勿继续重试/)
+
+  const plugin = runArgs(['CASE:PLUGIN_DOWN'])
+  assert.equal(plugin.status, 1)
+  assert.match(plugin.stderr, /没有导出可用的 WAV 文件（Codex Sound 插件不可用，当前工具不可用/)
+  assert.match(plugin.stderr, /Sound plugin/)
+  assert.match(plugin.stderr, /请勿继续重试.*game\.audioContext\(\)/)
+
+  const net = runArgs(['CASE:NET_503'])
+  assert.equal(net.status, 1)
+  assert.match(net.stderr, /网络或上游音频服务暂不可用，当前工具不可用/)
+
+  // 单条内容被策略拦截不熔断后续批次
+  const blocked = runArgs(['--file', '-'], JSON.stringify({
+    batches: [
+      {name: 'b1', prompt: 'CASE:MOD_BLOCK'},
+      {name: 'b2', prompt: 'CASE:OK_ONE'},
+    ],
+  }))
+  assert.equal(blocked.status, 1)
+  assert.match(blocked.stderr, /\[b1\].*内容被 Sound 策略拦截.*不要原样重试同一请求/)
+  assert.match(blocked.stdout, /\[b2\][\s\S]*ok\.mp3\t/)
+
+  // 清单模式遇全局不可用（额度用完）：保留已完成音频，跳过其余未开始批次
+  writeFileSync(callsLog, '')
+  const manifestAbort = runArgs(['--file', '-'], JSON.stringify({
+    batches: [
+      {name: 'good', prompt: 'CASE:OK_ONE'},
+      {name: 'q1', prompt: 'CASE:QUOTA_BATCH_1'},
+      {name: 'q2', prompt: 'CASE:QUOTA_BATCH_2'},
+      {name: 'q3', prompt: 'CASE:QUOTA_BATCH_3'},
+      {name: 'later1', prompt: 'CASE:QUOTA_BATCH_4'},
+      {name: 'later2', prompt: 'CASE:QUOTA_BATCH_5'},
+    ],
+  }))
+  assert.equal(manifestAbort.status, 1)
+  assert.match(manifestAbort.stdout, /\[good\][\s\S]*ok\.mp3\t/)
+  assert.match(manifestAbort.stdout, /total: 1 files, /)
+  assert.match(manifestAbort.stderr, /音频工具当前不可用（Codex 额度已用完或触发限流），已跳过其余 \d+ 批。已生成的 1 个音频已保留，其余请勿继续重试/)
+  const called = readFileSync(callsLog, 'utf8').trim().split('\n').filter(Boolean)
+  assert.ok(!called.includes('QUOTA_BATCH_4') && !called.includes('QUOTA_BATCH_5'), '应跳过未开始的后续批次: ' + called.join(','))
+})
+
 test('base installation refuses to overwrite an existing integration or prototype', t => {
   const work = fresh(t)
   writeFileSync(join(work, 'index.html'), '<main>prototype</main>')
