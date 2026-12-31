@@ -45,7 +45,7 @@ play?.finish()  // 动作结束或取消时
 
 - 顶层支持共用默认值：`style`（风格说明）、`dir`（`public/assets/audio/` 下 1~3 层相对目录，不填时新建 `set-*/`；同名文件绝不覆盖）、`channels`（`mono` 或 `stereo`，不填保留原声道）、`bitrate`（`48k`~`192k`，默认 `128k`）、`trimLead`（`true` 时切掉开头 ≤ -50dB 静音，默认关闭）、`loudness`（目标平均响度 `-30`~`-6` dB，峰值自动限制 ≤ -1.5dB，默认关闭）、`duration`（目标时长说明或秒数）与 `maxDuration`（硬性时长上限秒数，超过即裁剪）。
 - `batches` 每组可覆盖以上参数，至少填 `prompt` 或结构化 `clips`（每条含 `file`、`desc`，可选 `duration`、`maxDuration`、`loop`）；填了 `clips` 时会在输出末尾提示缺失的预期文件名。部分组失败时保留已成功组并报错退出。
-- 命令用本机 `ffmpeg`（需支持 `libmp3lame`）从 WAV 一次直出 48 kHz MP3，每条路径后以制表符附带体检摘要（时长、声道、体积、平均/峰值响度、开头静音），清单模式末尾另附总文件数与总体积。游戏里引用时去掉 `public/` 前缀。
+- 命令用本机 `ffmpeg`（需支持 `libmp3lame`）从 WAV 一次直出 48 kHz MP3，每组完成后实时输出路径与体检摘要（时长、声道、体积、平均/峰值响度、开头静音，以制表符分隔），清单模式末尾另附总文件数与总体积。游戏里引用时去掉 `public/` 前缀。
 
 ## 试玩转正式
 

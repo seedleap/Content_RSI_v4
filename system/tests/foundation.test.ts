@@ -142,7 +142,18 @@ if (prompt.includes('FAIL_BATCH')) {
   console.error('Error: synthetic sound failure')
   process.exit(1)
 }
-if (prompt.includes('BGM_JOB')) {
+if (prompt.includes('SLOW_BGM')) {
+  const start = Date.now()
+  const wait = () => {
+    const base = '../../public/assets/audio'
+    const done = fs.existsSync(base) && fs.readdirSync(base).some(d => fs.existsSync(base + '/' + d + '/sfx/hit.mp3'))
+    if (done || Date.now() - start > 3000) {
+      fs.writeFileSync('out/bgm.wav', prompt)
+      console.log('slow bgm ready')
+    } else setTimeout(wait, 25)
+  }
+  wait()
+} else if (prompt.includes('BGM_JOB')) {
   fs.writeFileSync('out/bgm.wav', prompt)
   console.log('bgm ready')
 } else if (prompt.includes('SFX_JOB')) {
@@ -172,31 +183,32 @@ console.error('size= 32KiB time=00:00:02.00 bitrate= 128.0kbits/s speed=50x')
   assert.match(runArgs(['--file', '-'], JSON.stringify({batches:[{name:'../evil',prompt:'x'}]})).stderr, /批次名称/)
   assert.match(runArgs(['--file', '-'], JSON.stringify({batches:[{name:'sfx',prompt:'a'},{name:'SFX',prompt:'b'}]})).stderr, /重复的批次名称/)
 
-  // 正常清单：共用 style + 命名子目录 + 同一次 set-* 根目录
+  // 正常清单：共用 style + 命名子目录 + 同一次 set-* 根目录 + 先完成组先输出
   const manifestPath = join(cwd, '.tmp', 'manifest.json')
   mkdirSync(join(cwd, '.tmp'), {recursive:true})
   writeFileSync(manifestPath, JSON.stringify({
     style: 'Warm toy arcade style',
     batches: [
-      {name: 'music', prompt: 'BGM_JOB'},
+      {name: 'music', prompt: 'SLOW_BGM'},
       {name: 'sfx', prompt: 'SFX_JOB'},
     ],
   }))
   const ok = runArgs(['--file', manifestPath])
   assert.equal(ok.status, 0, ok.stderr)
   const lines = ok.stdout.trim().split('\n')
-  assert.equal(lines[0], '[music]')
-  assert.equal(lines[1], 'bgm ready')
-  const [bgmPath, bgmReport] = lines[2].split('\t')
+  const sfxIdx = lines.indexOf('[sfx]')
+  const musicIdx = lines.indexOf('[music]')
+  assert.ok(sfxIdx >= 0 && musicIdx > sfxIdx, ok.stdout)
+  assert.equal(lines[sfxIdx + 1], 'sfx ready')
+  const [hitPath] = lines[sfxIdx + 2].split('\t')
+  assert.match(hitPath, /^public\/assets\/audio\/set-[^/]+\/sfx\/hit\.mp3$/)
+  assert.equal(lines[musicIdx + 1], 'slow bgm ready')
+  const [bgmPath, bgmReport] = lines[musicIdx + 2].split('\t')
   assert.match(bgmPath, /^public\/assets\/audio\/set-[^/]+\/music\/bgm\.mp3$/)
   assert.match(bgmReport, /^2\.00s mono \d+B mean=-16\.0dB peak=-2\.0dB lead=0\.00s$/)
-  assert.equal(lines[3], '[sfx]')
-  assert.equal(lines[4], 'sfx ready')
-  const [hitPath] = lines[5].split('\t')
-  assert.match(hitPath, /^public\/assets\/audio\/set-[^/]+\/sfx\/hit\.mp3$/)
   assert.equal(bgmPath.split('/')[3], hitPath.split('/')[3])
-  assert.match(lines[6], /^total: 2 files, \d+/)
-  assert.match(readFileSync(join(cwd, bgmPath), 'utf8'), /Warm toy arcade style\n\nBGM_JOB$/)
+  assert.match(lines.at(-1) || '', /^total: 2 files, \d+/)
+  assert.match(readFileSync(join(cwd, bgmPath), 'utf8'), /Warm toy arcade style\n\nSLOW_BGM$/)
   assert.match(readFileSync(join(cwd, hitPath), 'utf8'), /Warm toy arcade style\n\nSFX_JOB$/)
 
   // --file - 标准输入 + 部分批次失败：保留成功组并非零退出
