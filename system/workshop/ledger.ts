@@ -83,8 +83,8 @@ const sameFoundation:Record<string,readonly string[]>={
   // 之后只加了可选的音频生成、转码命令和说明，旧作无需补文件。
   // 购买代码识别 Runtime 的未提交标记。补齐固定文件后重测过构建、首个核心操作、内购和未登录分享页。
   // 音频命令新增体检摘要与清单批量并行，仍属可选辅助脚本与说明，旧作无需补文件。
-  // 音频清单扩展声道、码率、去前导静音、响度拉齐、时长裁剪、自定义子目录与结构化 clips，并按组实时输出体检单，仍属可选辅助脚本与说明，旧作无需补文件。
-  '95afe99e13b4ed767765827e5528564f483f096d19e1c90b542a154b6574bbd5':['93ec8560bafa57ac91e2ecb0266d00d919470487572591006c91b0dcd1221c09'],
+  // 音频清单扩展声道、码率、去前导静音、响度拉齐、时长裁剪、自定义子目录与结构化 clips，按组实时输出体检单并默认走普通档位，仍属可选辅助脚本与说明，旧作无需补文件。
+  '6b639973c8a4cb076577085ae047b66bd631f726ff85bb786b8ddd9e96e9bb88':['93ec8560bafa57ac91e2ecb0266d00d919470487572591006c91b0dcd1221c09'],
 }
 export const priorFoundations=()=>sameFoundation[foundationDigest()]??[]
 export const knownFoundation=(hash:string)=>hash===foundationDigest() || priorFoundations().includes(hash)

@@ -149,10 +149,10 @@ async function generateOne(request, options, commit) {
   mkdirSync(out)
   // Sound 依赖本机插件配置。保留 Codex 的配置目录，不传入作品或发布账号的环境变量。
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => ENV_ALLOW.test(key)))
-  // 没有内置下载工具时，Sound 需要在工作目录里联网取回生成的文件。
+  // 没有内置下载工具时，Sound 需要在工作目录里联网取回生成的文件；显式走普通档位，不继承本机快速模式。
   const child = spawn('codex', [
     '-a', 'never', '-c', 'project_doc_max_bytes=0', '-c', 'sandbox_workspace_write.network_access=true',
-    '--disable', 'memories', 'exec', '--no-subagents', '--sandbox', 'workspace-write', '--skip-git-repo-check', '--ephemeral', '-',
+    '--disable', 'memories', 'exec', '--service-tier', 'default', '--no-subagents', '--sandbox', 'workspace-write', '--skip-git-repo-check', '--ephemeral', '-',
   ], { cwd: studio, env })
   child.stdin.on('error', () => {})
   child.stdin.end(brief + '\n\n' + request)

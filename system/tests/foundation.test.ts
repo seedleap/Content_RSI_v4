@@ -47,6 +47,7 @@ test('底座按需调用 Sound，从 WAV 一次转成 MP3 并附体检摘要，�
 const fs = require('node:fs')
 const args = process.argv, prompt = fs.readFileSync(0,'utf8')
 if (!args.includes('exec') || args.includes('--ignore-user-config') || args[args.indexOf('--sandbox')+1] !== 'workspace-write' ||
+    args[args.indexOf('--service-tier')+1] !== 'default' ||
     !prompt.includes('Sound') || !prompt.includes('PCM WAV') || !process.cwd().includes('/.tmp/audio-') ||
     fs.realpathSync(process.env.CODEX_HOME) !== __dirname || process.env.GH_TOKEN || process.env.LOOPIT_HOME) process.exit(3)
 fs.writeFileSync('original.wav','private')
