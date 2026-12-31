@@ -82,9 +82,9 @@ export function observe(r:Ramp, s:Reading):string|undefined {
 // 忙的时候出现验收或回合超时就减，不等一批做完。
 export const slipped = (r:Ramp, why:string, s:{running:number, max:number, now:number}) => lower(r,why,s)
 // 上游或网络恢复后，试跑的那一款有了进展才放开，再照常加。停着时一直在做的说明不了有问题，
-// 所以只收到在做的款数，全断了才从最低款数加起。停下前已经减过的不因恢复抬高。
+// 至少保住起步款数（不超过停下前的上限），避免把上限暴砍到最低 3 款。
 export function reopened(r:Ramp, {running, max, now}:{running:number, max:number, now:number}) {
-  move(r,Math.max(lowest(max),Math.min(r.level,running)),'恢复后重新加起',now)
+  move(r,Math.max(lowest(max),Math.min(max,r.level,Math.max(Math.min(opening,max),running))),'恢复后重新加起',now)
   delete r.full
 }
 export function paced(r:Ramp, pace:number) {

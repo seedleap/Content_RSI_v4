@@ -26,7 +26,7 @@ const minute = 60*1000
 const link = (n:number) => 'https://example.org/review/'+n
 const actor = {model:'claude-test',effort:'high'}
 
-function setup(t:TestContext, config:Partial<Config> = {}) {
+function setup(t:TestContext, config:Partial<Config> = {}, opts:{pacing?:boolean} = {}) {
   const library = realpathSync(mkdtempSync(join(tmpdir(),'v4-queue-')))
   t.after(() => rmSync(library,{recursive:true,force:true}))
   const store = openStore(library,{max:ceiling,publish:defaultPublish,draw:6,daily:null,memory:32,load:18,...config})
@@ -62,6 +62,7 @@ function setup(t:TestContext, config:Partial<Config> = {}) {
   const materials = openMaterials(join(store.dir,'materials'))
   const deps:Deps = {
     materials,
+    ...(opts.pacing ? {} : {fastFreshGap:0}),
     gauge:() => machine, usage:() => new Map(), now:() => now, log:s => log.push(s), notify:s => told.push(s),
     async call(args,_name,extra) {
       if (args[0]==='status') return {code:0,out:status.get(args[1])}
@@ -554,12 +555,10 @@ test('two games cut off together stop making without spending retries, each is t
   assert.ok(network(),'写了文件，但还没撑过三分钟')
   await f.tick(minute)
   assert.equal(network(),undefined)
-  assert.match(f.told.at(-1)!,/^制作已恢复，先同时做 4 款.*试跑有了进展/)
-  assert.equal(f.runner.memory.ramp.level,4,'断网时一直在做的三款加上试跑的')
+  assert.match(f.told.at(-1)!,/^制作已恢复，先同时做 10 款.*试跑有了进展/)
+  assert.equal(f.runner.memory.ramp.level,10,'恢复后至少保住起步 10 款，不暴砍到 4 款')
   await f.ticks(4)
-  assert.deepEqual(f.states(),['retry','retry','making','making','making','making'],'在途已有四款，先不加')
-  await f.ticks(8,minute)
-  assert.deepEqual(new Set(f.states()),new Set(['making']),'再按平常的规则加')
+  assert.deepEqual(new Set(f.states()),new Set(['making']),'恢复后其余条目立即接着跑')
 })
 
 test('a game that alone keeps losing its connection is left to a person in the end, not counted as a failure',async t => {
@@ -1152,7 +1151,7 @@ test('a usage limit without a time is tried every fifteen minutes in turn, a pau
   assert.deepEqual([f.store.paused()?.kind,waits(),calls()],['user',['limit'],before+3])
   f.store.unpause()
   await f.tick()
-  assert.deepEqual([waits(),f.runner.memory.ramp.level,f.runner.memory.ramp.history.at(-1)?.why],[[],5,'恢复后重新加起'],'一直在做的四款加上试跑的')
+  assert.deepEqual([waits(),f.runner.memory.ramp.level],[[],6],'原本上限 6 款，恢复时保住 6 款不暴砍')
 })
 
 test('a limit that names its reset time is tried then, while covers, publishing and running games go on',async t => {
@@ -1197,7 +1196,7 @@ test('a limit that names its reset time is tried then, while covers, publishing 
   // 交付一个回合就是进展。
   appendFileSync(join(f.dir(f.item(2).gameId!),'runs.jsonl'),JSON.stringify({action:'integrate',at:new Date(f.now).toISOString()})+'\n')
   await f.tick()
-  assert.deepEqual([waits(),f.runner.memory.ramp.level],[undefined,3])
+  assert.deepEqual([waits(),f.runner.memory.ramp.level],[undefined,10])
   assert.ok(f.store.list().every(i => i.retries===0 && i.state!=='failed'))
 })
 
@@ -1683,8 +1682,8 @@ test('stopped making is forgotten once no game is left to try',async t => {
   assert.deepEqual([f.runner.memory.waits,f.runner.memory.ramp.level],[undefined,10])
 })
 
-test('a batch opens with ten games, paces fresh starts to one every four minutes without delaying resumes, and a timeout only lowers while busy',async t => {
-  const f = setup(t,{max:20})
+test('a batch opens with ten games, paces fresh starts to 2m below ten when idle and 4m otherwise without delaying resumes, and a timeout only lowers while busy',async t => {
+  const f = setup(t,{max:20},{pacing:true})
   // 旧版队列减到 3 款后留下的记录，还在二十分钟不加款的时间里。更新后重新从 10 款起步，历史保留。
   const history = [{at:'2026-12-26T03:03:57.675Z',from:5,to:3,why:'负载 27.6，超过 18'}]
   const old = {level:3,since:f.now-minute,full:f.now,first:[100],recent:[],loweredAt:f.now-minute,holdUntil:f.now+19*minute,history}
@@ -1695,8 +1694,23 @@ test('a batch opens with ten games, paces fresh starts to one every four minutes
   assert.deepEqual(ramp.history.map(h => h.why),[history[0].why,'起步款数改为 10'])
   f.add(26)
   const making = () => f.states().filter(s => s==='making').length
-  await f.ticks(10)
-  assert.equal(making(),10,'起步 10 款每轮派一款，不到三分钟派满')
+  // 首款立即开工；电脑空闲且不到 10 款时，每 2 分钟最多新开 1 款。
+  await f.tick()
+  assert.equal(making(),1)
+  await f.ticks(4)
+  assert.equal(making(),1,'2 分钟内不再新开第 2 款')
+  assert.match(f.runner.memory.hold!,/^错峰发车，.* 后再开新款$/)
+  await f.tick(minute)
+  assert.equal(making(),2,'满 2 分钟放行第 2 款')
+  // 电脑较忙（负载达到加款线）时，不到 10 款也按 4 分钟错峰。
+  f.machine.lately = 12
+  await f.tick(2*minute)
+  assert.equal(making(),2,'忙时 2 分钟不放行')
+  await f.tick(2*minute)
+  assert.equal(making(),3,'忙时满 4 分钟放行第 3 款')
+  f.machine.lately = 1
+  for (let n=3; n<10; n++) await f.tick(2*minute)
+  assert.equal(making(),10,'空闲时每 2 分钟开一款，顺利补满 10 款')
   await f.ticks(12)
   assert.equal(making(),10)
   assert.match(f.runner.memory.hold!,/^同时 10 款，\d\d:\d\d 后再看能不能加$/)
@@ -1795,6 +1809,83 @@ test('turn lengths, timeouts and the peak use of each game are kept, and memory 
   assert.deepEqual(timings(slow),{turns:{create:8,integrate:9},late:2,pace:undefined})
 })
 
+test('单槽启动超时或断连只隔离该槽位不拖垮全队，超 30 分钟自动换新会话；跨多槽断连才全局停产',async t => {
+  const f = setup(t,{max:6})
+  f.add(6)
+  await f.ticks(4)
+  const ids = [1,2,3,4].map(n => f.item(n).gameId!)
+  f.deps.slot = id => id===ids[0] || id===ids[1] ? '16' : id===ids[2] ? '8' : '3'
+  for (const id of ids) {
+    const d = f.dir(id)
+    logState(d,{...readGame(d),threadId:id},'session')
+  }
+  // 同一槽位（16 号）两款连续报 Terminal did not reach ready state：只隔离 16 号，不触发全局断网停产，其余槽位照常开新作。
+  f.end(1,stopped(offline))
+  await f.tick()
+  f.end(2,stopped(offline))
+  await f.tick()
+  assert.equal(f.runner.memory.waits,undefined,'单槽异常绝不触发全局断网')
+  assert.equal(f.runner.memory.slots?.['16']?.kind,'network')
+  assert.equal(f.item(5).state,'making','其他健康槽位照常派发新作')
+  // 30 分钟内仅每 5 分钟在 16 号试跑一款，不换新会话。
+  await f.tick(5*minute)
+  assert.deepEqual(f.did('resume'),[['resume',ids[0],'--detach']])
+  f.end(1,stopped(offline))
+  await f.tick()
+  assert.equal(f.runner.memory.waits,undefined)
+  // 累计满 30 分钟仍未恢复，16 号全部在途续办自动切为 --fresh-session 换健康槽位续办。
+  await f.tick(25*minute)
+  await f.ticks(2)
+  assert.deepEqual(f.did('resume').slice(-2),[['resume',ids[0],'--fresh-session','--detach'],['resume',ids[1],'--fresh-session','--detach']])
+  assert.equal(f.runner.memory.slots,undefined)
+
+  // 若跨 ≥2 个不同槽位（8 号和 3 号）在 10 分钟内先后断连，则正常触发全局断网保护。
+  f.end(3,stopped(reset))
+  await f.tick()
+  assert.equal(f.runner.memory.waits,undefined,'仅一个槽位时不全局停产')
+  f.end(4,stopped(reset))
+  await f.tick()
+  assert.deepEqual(Object.keys(f.runner.memory.waits!),['network'],'跨两槽断连才触发全局断网')
+})
+
+test('单槽 6 会话上限与等待通道中断不扣重跑次数也不标失败，2 分钟后自动重排',async t => {
+  const f = setup(t,{max:4})
+  f.add(4)
+  await f.ticks(3)
+  const ids = [1,2,3].map(n => f.item(n).gameId!)
+  f.deps.slot = id => id===ids[0] ? '11' : id===ids[1] ? '8' : '7'
+  for (const id of ids) {
+    const d = f.dir(id)
+    logState(d,{...readGame(d),threadId:id},'session')
+  }
+  f.end(1,stopped('Claude 回合未完成 账号 11 已有 6 个会话正在启动或运行，请先关闭一个会话。'))
+  f.end(2,stopped('Claude 回合未完成 Slot 8 already has 6 active sessions (per-slot hard cap is 6).'))
+  f.end(3,stopped('Claude 回合未完成 Waiter interrupted; Claude session is still alive on hub (use result/status/stop)'))
+  await f.tick()
+  assert.deepEqual([f.item(1).state,f.item(2).state,f.item(3).state],['retry','retry','retry'])
+  assert.deepEqual([f.item(1).retries,f.item(2).retries,f.item(3).retries],[0,0,0])
+  assert.equal(f.runner.memory.waits,undefined)
+  assert.equal(f.runner.memory.fails.make,0)
+  // 2 分钟内不重派，满 2 分钟自动续办。
+  await f.tick(minute)
+  assert.equal(f.did('resume').length,0)
+  await f.ticks(3,minute)
+  assert.equal(f.did('resume').length,3)
+  assert.deepEqual([f.item(1).state,f.item(2).state,f.item(3).state],['making','making','making'])
+})
+
+test('已测到的低占用在途作品不再叠加 3 GB 虚拟预留，空闲内存充足时可继续加款到 35+',async t => {
+  const f = setup(t,{max:40,memory:12})
+  f.add(38)
+  f.runner.memory.ramp.level = 36
+  f.machine.freeGB = 57
+  // 模拟 34 款已测到实占 600 MB 的在途作品：旧算法会凭空锁死 34*(3-0.6)=81.6 GB，新算法只为未采样项预留，应顺利继续派发。
+  f.deps.usage = jobs => new Map(jobs.map(j => [j.id,{memoryMB:600,cores:0.5}]))
+  await f.ticks(36,4*minute)
+  assert.equal(f.states().filter(s => s==='making').length,36)
+  assert.ok(!f.runner.memory.hold?.includes('可用内存'))
+})
+
 const posix = {skip:process.platform==='win32' && '替身会话需要 POSIX'}
 test('the real commands: a queue stopped midway leaves its games running and picks them up again',posix,async t => {
   const home = realpathSync(mkdtempSync(join(tmpdir(),'v4-queue-cli-')))
@@ -1815,7 +1906,7 @@ look(3)
 })()
 `)
   const env = {HOME:home,PATH:home,TMPDIR:home,CONTENT_RSI_V4_GAMES_DIR:games,CONTENT_RSI_V4_ROOM_CHECK:room,
-    CONTENT_RSI_V4_MATERIALS_DIR:materials,CONTENT_RSI_V4_QUEUE_TICK_MS:'150'}
+    CONTENT_RSI_V4_MATERIALS_DIR:materials,CONTENT_RSI_V4_QUEUE_TICK_MS:'150',CONTENT_RSI_V4_FAST_FRESH_GAP_MS:'0'}
   const node = (args:string[]) => ['--experimental-strip-types',join(repo,'system/cli.ts'),...args]
   const cli = (exit:number, ...args:string[]) => {
     const r = spawnSync(process.execPath,node(args),{cwd:home,env,encoding:'utf8',timeout:40000})

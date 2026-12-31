@@ -45,18 +45,18 @@ export type Outage = {at:number, reason:string, failed:number, nextAt:number, pr
 export type Closed = {at:number, reason:string, failed:number, nextAt:number, probe?:string}
 // probe 请运行中的队列对停着的制作、封面、发布和暂缓的网站，马上各试一款。
 export type Request = {op:'drop'|'retry', item:string, version?:string, stagingOnly?:true}|{op:'probe'}|{op:'fill',max:number}
-// hold 是这一轮没有再开新作的原因。lastFreshAt 是上次新开首轮的时间，起步 10 款后每 4 分钟最多新开 1 款。
+// hold 是这一轮没有再开新作的原因。lastFreshAt 是上次新开首轮的时间，不到 10 款且电脑空闲每 2 分钟最多新开 1 款，其余每 4 分钟最多新开 1 款。
 export type Memory = {ramp:Ramp, fails:{make:number}, hold?:string, lastFreshAt?:number,
   // waits 是制作停着的原因，各记各的。trial 是正在试跑的条目，tried 是停着期间各款上次试跑的时间，用来轮换。
   waits?:Partial<Record<Trouble,Wait>>, trial?:{item?:string, tried:Record<string,number>},
-  // 原会话按槽位分别等。auto 表示暂时没有可选的新槽位。到点后各试一款。
-  slots?:Record<string,{nextAt:number,probe?:string}>,
+  // 原会话按槽位分别等。auto 表示暂时没有可选的新槽位。到点后各试一款；network 异常超过 30 分钟自动换新会话。
+  slots?:Record<string,{nextAt:number,probe?:string,since?:number,kind?:'limit'|'network'|'busy'}>,
   // 封面停着的原因。画封面用的是另一个账号，和制作分开停、分开恢复。coverAt 是更新前的记法。
   cover?:Wait&{kind:Trouble, tried:Record<string,number>}, coverAt?:number,
   // send 是降速后同时发布的款数，没有表示正常。cuts 是上次发成之后没发出去的条目，sentAt 是上次发成的时间。
   outage?:Outage, send?:number, cuts?:string[], sentAt?:number,
   // sites 是暂缓的网站，misses 是各网站连着没看成的条目。breaks 是最近的断线和上游报错，from 是出在哪里：model、cover 或某个网站。
-  sites?:Record<string,Closed>, misses?:Record<string,string[]>, breaks?:{item:string, from:string, at:number, kind?:Trouble}[],
+  sites?:Record<string,Closed>, misses?:Record<string,string[]>, breaks?:{item:string, from:string, at:number, kind?:Trouble, slot?:string}[],
   // 跟进 Creator 新版：nextAt 下次查，failed 连着没装成的次数，ready 已备好、等在发的作品发完就切换的版本。
   creator?:{nextAt:number, failed:number, ready?:string, problem?:string},
   // notice 是上次弹通知的时间，和之后攒着还没弹的几条。
