@@ -1,0 +1,30 @@
+{
+  "v4-steward": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "../system/steward/hook-gate.sh PreInvocation",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "../system/steward/hook-gate.sh PreToolUse",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "../system/steward/hook-gate.sh Stop",
+        "timeout": 10
+      }
+    ]
+  }
+}

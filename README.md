@@ -590,6 +590,23 @@ npm run -s v4 -- board --port 4780 --host 0.0.0.0 # 前台启动（可配合 mac
 - **飞书导入制作**　在顶栏粘贴飞书链接，调用本机已登录的 `lark-cli` 解析其中的公开视频链接（B 站、YouTube、抖音、TikTok 等）与多维表格视频附件，自动跳过队列中已有或已制作过的重复项。确认后把附件下载到 `选题/飞书-<标识>/视频/`，再通过 `queue add` 入队；队列未运行时自动执行 `queue run --detach`。
 - **单测与替换**　使用 `CONTENT_RSI_V4_LARK_BIN` 与 `CONTENT_RSI_V4_BOARD_V4_BIN` 可在测试里注入替身命令，不访问真实飞书或生产队列。
 
+## 飞书 RSI 总管
+
+通过本机 `lark-cli` 单长连接把飞书私聊和白名单群聊（需 `@机器人`）直连本机 `agy`（默认 `gemini-4-neon`、`xhigh`），运行在 V4 主目录，复用全部 V4 命令与本机 Skills。私有配置、会话和临时附件留在 `.Content_RSI_v4/steward/`，不进 Git。
+
+```sh
+npm run -s v4 -- steward init        # 生成私有配置模板（已存在时不覆盖）
+npm run -s v4 -- steward --check     # 离线校验配置与依赖路径
+npm run -s v4 -- steward             # 前台运行（推荐配合 macOS LaunchAgent 常驻）
+npm run -s v4 -- steward --detach    # 后台启动
+npm run -s v4 -- steward status      # 查看进程、连接与会话状态
+npm run -s v4 -- steward stop        # 停止后台总管
+```
+
+- **权限边界**　仅响应 `ownerOpenIds` 内的用户；私聊与本机终端同权，白名单群聊（`groups`）强制以 `agy --mode plan` 只读运行。
+- **轮中实时引导**　回复中途发送的新文字、图片、文件或引用，经 `.agents/hooks.json` 的 `PreInvocation` / `Stop` 钩子热插注入当前回合（不排队）；空闲连发自动合并；发 `停` / `/stop` 或撤回原消息立即中止。
+- **常用命令**　`/new` 开新对话、`/stop` 中止当前轮、`/compact` 压缩长上下文、`/model [档位]` 切档、`/status` 看运行状态。
+
 ## 文件与账号
 
 `method/prompts/` 存判断视频类型的提示词（`kind.md`）、两轮的首轮和接入提示词（游戏类 `create.md`、非游戏类 `create-non-game.md`，接入共用 `integrate.md`）、一步到位的完整提示词（`merged.md`）、盲玩提示词和封面提示词，都是英文。`docs/prompts-zh/` 是对应的中文版，只供查看，制作时不读取，入口是[产线提示词中文版](docs/prompts-zh/README.md)，代码里拼接的外层、续作、返修和内购等说明也列在里面。`method/foundation/1214/` 是完整底座，其中 `qa/` 是随底座交给每款作品的通用自测套件。每款作品都在 `games/<编号>/`，原型在 `prototype/`，工作副本在 `work/`，本作自存的底座在 `foundation/`，返修前的快照在 `snapshots/`，签收源码在 `current/`，回执和封面在 `releases/`。盲玩报告在 `runs/<运行号>/`。后台制作的输出和结果在 `detached.log` 与 `detached.json`。游戏库不进 Git，请单独备份。
