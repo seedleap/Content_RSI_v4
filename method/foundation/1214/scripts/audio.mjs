@@ -413,8 +413,10 @@ async function runSingle(request) {
 }
 
 async function runManifest(manifest) {
-  const results = new Array(manifest.batches.length)
   let root = ''
+  let failed = 0
+  let totalFiles = 0
+  let totalBytes = 0
   const committedPaths = new Set()
   const ensureRoot = () => {
     if (!root) {
@@ -463,29 +465,19 @@ async function runManifest(manifest) {
           rmSync(staged, { recursive: true, force: true })
           return encoded.map(({ track, report }) => join(targetDir, track) + '\t' + report)
         })
-        results[index] = { ok: true, label, ...res }
+        totalFiles += res.count
+        totalBytes += res.bytes
+        console.log('[' + label + ']')
+        for (const line of res.summary) console.log(line)
+        for (const line of res.tracks) console.log(line)
+        if (res.missing.length) console.log('missing: ' + res.missing.join(', '))
       } catch (error) {
-        results[index] = { ok: false, label, error: error.message }
+        failed++
+        console.error('[' + label + '] ' + error.message)
       }
     }
   }
   await Promise.all(Array.from({ length: Math.min(MAX_CONCURRENCY, manifest.batches.length) }, worker))
-  let failed = 0
-  let totalFiles = 0
-  let totalBytes = 0
-  for (const res of results) {
-    if (res.ok) {
-      totalFiles += res.count
-      totalBytes += res.bytes
-      console.log('[' + res.label + ']')
-      for (const line of res.summary) console.log(line)
-      for (const line of res.tracks) console.log(line)
-      if (res.missing.length) console.log('missing: ' + res.missing.join(', '))
-    } else {
-      failed++
-      console.error('[' + res.label + '] ' + res.error)
-    }
-  }
   if (totalFiles > 0) console.log('total: ' + totalFiles + ' files, ' + formatSize(totalBytes))
   if (failed) process.exitCode = 1
 }
