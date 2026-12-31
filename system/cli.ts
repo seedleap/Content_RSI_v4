@@ -33,6 +33,7 @@ import { settled, tidy } from './workshop/tidy.ts'
 import { browserDown, downloadReview, playReview, probeReview } from './review/client.ts'
 import { login, loginPage } from './review/login.ts'
 import { board } from './board/index.ts'
+import { steward } from './steward/index.ts'
 
 process.umask(0o077)
 const root = resolve(process.env.CONTENT_RSI_V4_GAMES_DIR || join(home, 'games'))
@@ -129,7 +130,9 @@ const help = `Content_RSI_v4 · npm run -s v4 -- <命令>
        --check 现在就取最新一版并用固定样例验收，约一分钟，没通过时退出码为 1
   login [网址]    打开工坊浏览器的窗口，人工登录 B 站等测评网站。之后制作在后台沿用这份登录
   board [--port 4780] [--host 0.0.0.0] [--detach | --status | --stop]
-       启动局域网制作进度与查收看板（含封面缩略图，并支持粘贴飞书表格链接导入新视频入队）`
+       启动局域网制作进度与查收看板（含封面缩略图，并支持粘贴飞书表格链接导入新视频入队）
+  steward [init | status | stop | --check | --detach] [--dir 目录]
+       运行 V4 飞书 RSI 总管（lark-cli 长连接直连本机 agy，支持流式卡片、轮中实时引导与群聊只读）`
 const log = (s:string) => console.error(safeLine(s))
 const message = (e:unknown) => e instanceof SyntaxError ? '本机记录解析失败，请核对档案' :
   safeLine(e instanceof Error ? e.message : String(e)).replace(/[\r\n]+/g,' ')
@@ -662,6 +665,11 @@ async function main([command,value,...args]:string[]) {
   if (command==='creator') return creator(value ? [value,...args] : [])
   if (command==='board') {
     const result = await board(root,value ? [value,...args] : [],signal,log)
+    if (result) console.log(JSON.stringify(result,null,process.stdout.isTTY ? 2 : undefined))
+    return
+  }
+  if (command==='steward') {
+    const result = await steward(value ? [value,...args] : [],signal,log)
     if (result) console.log(JSON.stringify(result,null,process.stdout.isTTY ? 2 : undefined))
     return
   }
